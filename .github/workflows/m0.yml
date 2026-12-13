@@ -74,6 +74,7 @@ jobs:
           docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
           docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
           docker compose version
+          docker buildx version
           docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
           docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
       - name: Verify prerequisites and sign the prepared build

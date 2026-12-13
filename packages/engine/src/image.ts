@@ -87,19 +87,41 @@ async function buildContext(dockerfile: string, bundle: Buffer) {
   await collect;
   return Buffer.concat(chunks);
 }
+// BuildKit exporters can omit the secondary configuration digest. Bind the
+// explicit IID to the exported digests, then require the exact runtime image
+// and validate its entire archive before signing the preparation receipt.
+export function buildReferences(metadata: unknown, iid: string) {
+  const id = validated(Digest, iid, 'BuildKit image ID');
+  const meta = validated(
+    z.object({
+      'containerimage.digest': Digest.optional(),
+      'containerimage.config.digest': Digest.optional(),
+    }),
+    metadata,
+    'BuildKit metadata',
+  );
+  const manifest = meta['containerimage.digest'];
+  const config = meta['containerimage.config.digest'];
+  if (manifest && config && id !== manifest && id !== config)
+    fail('ENV', 'BuildKit identity mismatch', 'Rebuild with a single-platform local exporter.');
+  return { manifest: manifest ?? id, config: config ?? id };
+}
 export async function buildCheckout(root: string, home: string, experimentId?: string) {
   const [{ layers }] = await Promise.all([inspectImage(BASE), inspectImage(POSTGRES)]);
   if (JSON.stringify(layers) !== JSON.stringify(baseDiffIds))
     fail('ENV', 'Wrong base layers', 'Install the pinned AMD64 Node image.');
   const { dockerfile, bundle, hashes } = await buildInputs(root);
-  const imageId = await withScratch(join(home, 'scratch'), async (dir) => {
+  const { imageId, reported } = await withScratch(join(home, 'scratch'), async (dir) => {
     const metadata = join(dir, 'build.json');
+    const iid = join(dir, 'image.id');
     await dockerText(
       [
         'build',
         ...(experimentId
           ? ['--label', 'io.freezeci.m0.experiment=' + z.uuidv4().parse(experimentId)]
           : []),
+        '--iidfile',
+        iid,
         '--metadata-file',
         metadata,
         '--platform',
@@ -115,24 +137,24 @@ export async function buildCheckout(root: string, home: string, experimentId?: s
       ],
       { input: await buildContext(dockerfile, bundle), timeout: 300_000 },
     );
-    const meta = validated(
-      z.object({ 'containerimage.digest': Digest, 'containerimage.config.digest': Digest }),
+    const { manifest, config } = buildReferences(
       json(await readBounded(metadata, 32768)),
-      'BuildKit metadata',
+      (await readBounded(iid, 128)).toString().trim(),
     );
     // Containerd identifies this image by its manifest, while classic stores use the configuration.
-    const manifest = meta['containerimage.digest'];
+    const reported = [manifest, config];
     try {
-      return (await inspectImage(manifest)).id;
-    } catch {
-      return (await inspectImage(meta['containerimage.config.digest'])).id;
+      return { imageId: (await inspectImage(manifest)).id, reported };
+    } catch (error) {
+      if (manifest === config) throw error;
+      return { imageId: (await inspectImage(config)).id, reported };
     }
   });
   const image = await inspectImage(imageId);
   assertLayers(image.layers);
   const build = AppBuild.parse({ ...hashes, base: BASE, imageId });
   await privateDir(join(home, 'build'));
-  const archive = await snapshotImage(build, home);
+  const archive = await snapshotImage(build, home, reported);
   const receipt = { build, archive };
   await atomicState(join(home, 'build', 'checkout.json'), {
     ...receipt,
@@ -215,7 +237,19 @@ export async function readTar(data: Buffer, limit: number, entryBytes: number) {
   }
   return files;
 }
-export async function validateImage(data: Buffer, build: AppBuild) {
+export function checkArchiveIds(manifest: string, config: string, expected: readonly string[]) {
+  if (expected.some((id) => id !== manifest && id !== config))
+    fail(
+      'PERM',
+      'Image identity absent from archive',
+      'Check the build and the local image store.',
+    );
+}
+export async function validateImage(
+  data: Buffer,
+  build: AppBuild,
+  reported: readonly string[] = [],
+) {
   if (data.length > MAX.imageBytes || data.length < 1024) rejectImage();
   const files = await readTar(data, 24, 90_000_000);
   const jsonFile = (name: string) => {
@@ -273,8 +307,8 @@ export async function validateImage(data: Buffer, build: AppBuild) {
     jsonFile(blob(descriptor.digest)),
     'single-platform image',
   );
+  checkArchiveIds(descriptor.digest, manifest.config.digest, [build.imageId, ...reported]);
   if (
-    (descriptor.digest !== build.imageId && manifest.config.digest !== build.imageId) ||
     legacy.Config !== blob(manifest.config.digest) ||
     manifest.layers.some((layer, i) => blob(layer.digest) !== legacy.Layers[i])
   )
@@ -328,12 +362,12 @@ const Archive = z.strictObject({
   sha256: Sha,
 });
 export type Archive = z.infer<typeof Archive>;
-async function snapshotImage(build: AppBuild, home: string) {
+async function snapshotImage(build: AppBuild, home: string, reported: readonly string[]) {
   return withScratch(join(home, 'scratch'), async (dir) => {
     const file = join(dir, 'checkout.tar');
     await docker(['image', 'save', '--output', file, build.imageId], { timeout: 420_000 });
     const tar = await readBounded(file, MAX.imageBytes);
-    await validateImage(tar, build);
+    await validateImage(tar, build, reported);
     const archive = { id: randomUUID(), bytes: tar.length, sha256: sha256(tar) };
     await rename(file, join(home, 'build', archive.id + '.tar'));
     return archive;

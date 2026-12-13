@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { initKeys } from '@freezeci/engine';
-import { readTar } from '../packages/engine/dist/image.js';
+import { buildReferences, checkArchiveIds, readTar } from '../packages/engine/dist/image.js';
 import { allocate, leasePath, readLease } from '../packages/engine/dist/docker.js';
 import { checkTrace } from '../packages/engine/dist/trace.js';
 import { execute } from '../packages/engine/dist/process.js';
@@ -30,6 +30,44 @@ function header(name: string, type = '0') {
 }
 const archive = (...entries: Buffer[]) => Buffer.concat([...entries, Buffer.alloc(1024)]);
 
+it('supports BuildKit exporters with one or both image digests', () => {
+  const manifest = 'sha256:' + '1'.repeat(64);
+  const config = 'sha256:' + '2'.repeat(64);
+  const meta = { 'containerimage.digest': manifest, 'containerimage.config.digest': config };
+  expect(buildReferences(meta, config)).toEqual({ manifest, config });
+  expect(buildReferences(meta, manifest)).toEqual({ manifest, config });
+  expect(buildReferences({ 'containerimage.digest': manifest }, manifest)).toEqual({
+    manifest,
+    config: manifest,
+  });
+  expect(buildReferences({ 'containerimage.digest': manifest }, config)).toEqual({
+    manifest,
+    config,
+  });
+  expect(buildReferences({}, manifest)).toEqual({ manifest, config: manifest });
+});
+it('requires every reported identity in the exact exported archive', () => {
+  const manifest = 'sha256:' + '1'.repeat(64);
+  const config = 'sha256:' + '2'.repeat(64);
+  expect(() => checkArchiveIds(manifest, config, [config, manifest])).not.toThrow();
+  expect(() => checkArchiveIds(manifest, config, [manifest, 'sha256:' + '3'.repeat(64)])).toThrow(
+    'FZ-PERM',
+  );
+});
+it('rejects malformed identifiers and contradictory BuildKit responses', () => {
+  const id = 'sha256:' + '1'.repeat(64);
+  for (const value of ['', 'latest', 'sha256:123', '--all']) {
+    expect(() => buildReferences({}, value)).toThrow('FZ-CFG');
+    expect(() => buildReferences({ 'containerimage.digest': value }, id)).toThrow('FZ-CFG');
+    expect(() => buildReferences({ 'containerimage.config.digest': value }, id)).toThrow('FZ-CFG');
+  }
+  expect(() =>
+    buildReferences(
+      { 'containerimage.digest': id, 'containerimage.config.digest': id },
+      'sha256:' + '2'.repeat(64),
+    ),
+  ).toThrow('FZ-ENV');
+});
 it('rejects UNC and special paths before any access', () => {
   for (const p of ['//remote/receipt', String.raw`\\remote\share\evidence`, 'name\0suffix'])
     expect(() => localPath(p)).toThrow('FZ-PERM');
