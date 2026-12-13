@@ -1,3 +1,4 @@
+import { controls } from './m13-controls.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -224,6 +225,20 @@ try {
     } catch (error) {
       errors.push(stage);
       console.log('M13 rejection', stage, reason(error));
+    }
+  }
+  if (!errors.length) {
+    stage = 'database-controls';
+    try {
+      await controls(revision);
+    } catch (error) {
+      errors.push(stage);
+      console.log(
+        'M13 rejection',
+        stage,
+        reason(error),
+        error instanceof Error && error.name === 'AssertionError' ? 'assert' : 'adapter',
+      );
     }
   }
   if (errors.length) process.exitCode = 1;
