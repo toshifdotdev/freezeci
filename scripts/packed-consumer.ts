@@ -35,9 +35,12 @@ try {
     assert.equal(meta.name, name);
     assert.equal(meta.version, version);
     const filename = name.replace('/', '-') + '.tgz';
+    // pnpm can share an inode for identical declarations with different names.
+    // Every consumer entry needs its own payload even when tar sees a hard link.
     run('tar', [
       '-czf',
       filename,
+      '--hard-dereference',
       '--exclude=./node_modules',
       '--transform=s,^\\.,package,',
       '-C',
@@ -89,6 +92,21 @@ try {
   );
   write('pnpm-workspace.yaml', stringify({ packages: [], overrides: { ...local, ...external } }));
   run('pnpm', ['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
+  const installedContracts = realpathSync(
+    join(dir, 'node_modules', '@freezeci', 'contracts', 'package.json'),
+  );
+  const installedZod = dirname(createRequire(installedContracts).resolve('zod/package.json'));
+  for (const path of [
+    'v4/core/standard-schema.d.cts',
+    'v4/locales/ar.d.cts',
+    'v4/locales/ar.d.ts',
+  ]) {
+    assert(
+      readFileSync(join(installedZod, path)).equals(
+        readFileSync(join('node_modules', 'zod', path)),
+      ),
+    );
+  }
   const bin = (name: string) => join(dir, 'node_modules', '.bin', name);
   write(
     'consumer.ts',
@@ -123,6 +141,31 @@ try {
     '--noEmit',
     'consumer.ts',
   ]);
+  write(
+    'browser.ts',
+    `import {parseDocument} from '@freezeci/contracts/browser';
+ import {discover} from '@freezeci/core';
+ // @ts-expect-error -- the Node-only conditional export must stay unreachable.
+ import type {inspectLegacy} from '@freezeci/contracts/node';
+ void parseDocument;
+ void discover;`,
+  );
+  write(
+    'tsconfig.browser.json',
+    JSON.stringify({
+      compilerOptions: {
+        module: 'esnext',
+        moduleResolution: 'bundler',
+        target: 'es2023',
+        lib: ['ES2023', 'DOM'],
+        types: [],
+        strict: true,
+        noEmit: true,
+      },
+      files: ['browser.ts'],
+    }),
+  );
+  run(resolve('node_modules/.bin/tsc'), ['--project', 'tsconfig.browser.json']);
   run(process.execPath, ['consumer.ts']);
   run(bin('freezeci'), ['--version']);
   run(bin('freezeci'), ['--help']);
