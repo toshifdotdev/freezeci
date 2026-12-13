@@ -1,3 +1,4 @@
+import type { Trust } from './states.js';
 import type {
   Attempt,
   Component,
@@ -53,7 +54,7 @@ export interface StorePort extends Adapter {
   reclaim(context: Context, id: Original, permit: Handle<'removal-grant'>): Promise<void>;
 }
 export interface TrustPort extends Adapter {
-  verify(context: Context, original: Original): Promise<import('./states.js').Trust>;
+  verify(context: Context, original: Original): Promise<Trust>;
   authorize(
     context: Context,
     plan: Immutable<Plan>,

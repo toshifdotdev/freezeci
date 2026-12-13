@@ -131,6 +131,11 @@ it.runIf(process.platform === 'linux')(
         expect(result.stderr).not.toContain('secret-canary');
       }
       expect(readdirSync(dir, { recursive: true })).toEqual(before);
+      execFileSync(process.execPath, [resolve('tests/fixtures/m1-ancestor.ts')], {
+        cwd: dir,
+        env: {},
+        timeout: 10000,
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

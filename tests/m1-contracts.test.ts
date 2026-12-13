@@ -139,9 +139,22 @@ it('bounds raw input, depth and UTF-8', async () => {
 it('rejects contradictory claims, missing values, scope expansion and policy drift', async () => {
   const a = m.attempt,
     c = m.components[0]!;
+  await expect(parseDocument(bytes({ ...m, attempt: { ...a, repeat: -1 } }))).rejects.toThrow(
+    'malformed-document',
+  );
+  const comparison = {
+    ...m,
+    attempt: { ...a, retry: 1 },
+    policy: { ...m.policy, capture: { ...m.policy.capture, retryComparison: true } },
+    comparisonOf: id(22),
+    outcome: { ...m.outcome, status: 'passed', assertion: 'matched' },
+  };
+  expect(Manifest.safeParse(comparison).success).toBe(true);
+  expect(Manifest.safeParse({ ...comparison, comparisonOf: a.investigationId }).success).toBe(
+    false,
+  );
   const bad = [
     { attempt: { ...a, captureId: a.projectId } },
-    { attempt: { ...a, repeat: -1 } },
     { attempt: { ...a, test: 'other' } },
     { outcome: { ...m.outcome, status: 'passed' } },
     { attempt: { ...a, origin: { ...a.origin, dirty: undefined } } },

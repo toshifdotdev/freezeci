@@ -1,6 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
-import { join, isAbsolute } from 'node:path';
+import { join, isAbsolute, dirname, resolve } from 'node:path';
+import { readFileSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { stringify } from 'yaml';
 import assert from 'node:assert/strict';
 
 const temp = process.env.RUNNER_TEMP;
@@ -18,6 +21,31 @@ const write = (name: string, content: string) =>
   writeFileSync(join(dir, name), content, { flag: 'wx' });
 try {
   const local: Record<string, string> = {};
+  // A frozen workspace install populates the content store but can omit
+  // registry metadata. Repack exactly the three lock-resolved external inputs.
+  const external: Record<string, string> = {};
+  const types = realpathSync('node_modules/@types/node/package.json');
+  const undici = createRequire(types).resolve('undici-types/package.json');
+  for (const [name, path, version] of [
+    ['@types/node', types, '22.20.8'],
+    ['undici-types', undici, '6.21.0'],
+    ['zod', realpathSync('node_modules/zod/package.json'), '4.6.7'],
+  ] as const) {
+    const meta = JSON.parse(readFileSync(path, 'utf8'));
+    assert.equal(meta.name, name);
+    assert.equal(meta.version, version);
+    const filename = name.replace('/', '-') + '.tgz';
+    run('tar', [
+      '-czf',
+      filename,
+      '--exclude=./node_modules',
+      '--transform=s,^\\.,package,',
+      '-C',
+      dirname(path),
+      '.',
+    ]);
+    external[name] = 'file:./' + filename;
+  }
   for (const pkg of ['contracts', 'core', 'runtime', 'local', 'cli']) {
     const cwd = join(process.cwd(), pkg === 'cli' ? 'apps' : 'packages', pkg);
     execFileSync('pnpm', ['pack', '--pack-destination', dir], { cwd, stdio: 'pipe' });
@@ -25,6 +53,28 @@ try {
       (name) => name.startsWith('freezeci-' + pkg + '-') && name.endsWith('.tgz'),
     );
     assert.equal(packed.length, 1);
+    const inventory = execFileSync('tar', ['-tzf', packed[0]!], { cwd: dir, encoding: 'utf8' })
+      .trim()
+      .split('\n');
+    const expected = ['package/package.json'];
+    for (const file of readdirSync(join(cwd, 'src'), { recursive: true, encoding: 'utf8' })) {
+      if (!file.endsWith('.ts') || (pkg === 'cli' && file === 'index.ts')) continue;
+      const base = 'package/dist/' + file.slice(0, -3);
+      expected.push(base + '.js');
+      if (pkg !== 'cli' || file !== 'main.ts') expected.push(base + '.d.ts');
+    }
+    assert.deepEqual(inventory.sort(), expected.sort());
+    const shipped = JSON.parse(
+      execFileSync('tar', ['-xOf', packed[0]!, 'package/package.json'], {
+        cwd: dir,
+        encoding: 'utf8',
+      }),
+    );
+    assert.equal(shipped.name, '@freezeci/' + pkg);
+    assert.equal(shipped.private, true);
+    assert.equal(shipped.version, '0.1.0-m1.1');
+    for (const [name, version] of Object.entries(shipped.dependencies))
+      assert.equal(version, name === 'zod' ? '4.6.7' : '0.1.0-m1.1');
     local['@freezeci/' + pkg] = 'file:./' + packed[0];
   }
   write(
@@ -34,11 +84,10 @@ try {
       private: true,
       type: 'module',
       dependencies: local,
-      devDependencies: { '@types/node': '22.20.8', typescript: '6.0.3' },
-      pnpm: { overrides: local },
+      devDependencies: { '@types/node': external['@types/node'] },
     }),
   );
-  write('pnpm-workspace.yaml', 'packages: []\n');
+  write('pnpm-workspace.yaml', stringify({ packages: [], overrides: { ...local, ...external } }));
   run('pnpm', ['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   const bin = (name: string) => join(dir, 'node_modules', '.bin', name);
   write(
@@ -62,7 +111,7 @@ try {
  assert.throws(()=>import.meta.resolve('@freezeci/engine'));
  `,
   );
-  run(bin('tsc'), [
+  run(resolve('node_modules/.bin/tsc'), [
     '--ignoreConfig',
     '--module',
     'nodenext',
