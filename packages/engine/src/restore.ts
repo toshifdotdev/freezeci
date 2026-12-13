@@ -63,6 +63,7 @@ export interface RestoreResult {
   startedAt: string;
   endedAt: string;
   durationMs: number;
+  phases?: { loadMs: number; databaseMs: number; importMs: number };
   capture: Manifest['capture'] | null;
   availability: AvailabilityMap | null;
   manifestSha256: string | null;
@@ -140,7 +141,8 @@ export async function restore(
     await initKeys(ws.home);
     await ensureDisk(ws.home, MAX.bundleBytes);
     pass('Pinned Linux AMD64 database image and local storage available.');
-    result.cache = await loadCheckout(manifest.build, parts.image);
+    const phases = { loadMs: 0, databaseMs: 0, importMs: 0 };
+    result.cache = await loadCheckout(manifest.build, parts.image, phases);
     delete parts.image;
     pass(manifest.build.imageId);
     lease = await allocate(ws.home, {
@@ -151,12 +153,15 @@ export async function restore(
     });
     result.project = lease.project;
     const secrets = freshSecrets();
+    const databaseStart = performance.now();
     const db = await start(lease, secrets, 'postgres');
     await initialize(db, 'restored', secrets);
     pass('Fresh project volume and non-superuser importer. No source credential reused.');
     await checkTools(db);
     pass('Exact server, pg_dump and pg_restore versions, UTF8, C locale, plpgsql.');
+    const importStart = performance.now();
     await importDatabase(db, parts.database);
+    phases.importMs = Math.round(performance.now() - importStart);
     pass('Single-transaction import, schema, constraints and ownership verified.');
     const rows = await readRows(db);
     if (!expectedRows(rows, manifest.attempt.marker))
@@ -166,6 +171,8 @@ export async function restore(
         'Check the source fixture and retry isolation.',
       );
     pass('Approved failed-attempt rows match. No other order or delivery present.');
+    phases.databaseMs = Math.round(performance.now() - databaseStart);
+    result.phases = phases;
     const app = await start(lease, secrets, 'checkout');
     pass('Running checkout image matches the capture.');
     await verifyNetwork(lease, db, app);

@@ -1,7 +1,7 @@
-/** Manual M0-B.1 adapter. No new destinations in the local engine or CLI. */
+/** Manual M0-B.1 and M0-B.3 adapter. No new destinations in the local engine or CLI. */
 import { strict as assert } from 'node:assert';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
-import { appendFile, lstat, readFile, readdir } from 'node:fs/promises';
+import { appendFile, lstat, readFile, readdir, unlink } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Id, MAX, type Origin } from '@freezeci/contracts';
@@ -26,12 +26,16 @@ import {
 import { encryptAge, decryptAge, checkCiphertext } from './m0b-transport.ts';
 import { dockerText } from '../packages/engine/dist/process.js';
 import { checkOriginal, materialize, receipt, signedBundle, type Receipt } from './m0b-bundle.ts';
-import { pins } from './m0b-keys.ts';
+import { pins as originalPins } from './m0b-keys.ts';
+import { measurePair, pairPins } from './m0b3.ts';
 import { restoreCopies } from './rehearsal.ts';
 import { checkedTrial, checkSignedAttempt, passingChecks } from './review-records.ts';
 
 const { root, home } = workspace(process.cwd());
 const env = process.env;
+const series =
+  env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0b3.yml@refs/heads/main';
+let pins: ReturnType<typeof pairPins> = originalPins;
 let stage = 'identity';
 const elapsed = (start: number) => Math.round(performance.now() - start);
 function metrics(name: string, values: Record<string, number | string | boolean>) {
@@ -84,12 +88,13 @@ async function seed() {
     signer.export({ format: 'pem', type: 'pkcs8' }),
   );
 }
-async function seal(origin: Origin, tmp: string) {
+async function seal(origin: Origin, tmp: string, selected?: string) {
   stage = 'trial review';
   await absent(join(home, 'authority', 'producer.key'));
   const ids = await readdir(join(home, 'runs'));
-  assert.equal(ids.length, 1);
-  const id = Id.parse(ids[0]);
+  assert.equal(ids.length, selected ? 2 : 1);
+  const id = Id.parse(selected ?? ids[0]);
+  assert(ids.includes(id));
   const record = checkedTrial(
     json(await readBounded(join(trialPath(home, id), 'summary.json'), 65536)),
     origin,
@@ -132,6 +137,8 @@ async function seal(origin: Origin, tmp: string) {
   assert(env.GITHUB_OUTPUT);
   await appendFile(env.GITHUB_OUTPUT, 'receipt=' + JSON.stringify(summary) + '\n');
   metrics('sealed', {
+    producerBoot: summary.producerBoot,
+    signer: pins.fingerprint,
     framedBytes: data.length,
     encryptedBytes: output.length,
     encryptMs,
@@ -151,6 +158,7 @@ async function fresh(expected: Receipt, tmp: string) {
   assert(!inventory.split(/\s+/).includes(expected.image));
   await ensureDisk(tmp, MAX.bundleBytes * 3);
   metrics('fresh', {
+    receiverBoot: await boot(),
     differentBoot: true,
     checkoutImageAbsent: true,
     ownedResources: 0,
@@ -217,7 +225,10 @@ async function receive(expected: Receipt, origin: Origin, tmp: string) {
       assert.equal(r.cache, count === 0 ? 'image-load' : 'warm');
       assert.equal(r.captureId, expected.capture);
       assert.equal(r.exit, 0);
+      assert(r.phases);
       metrics('restore', {
+        ...r.phases,
+        request: r.requestId,
         copy: ++count,
         checks: checks.length,
         cache: r.cache,
@@ -231,6 +242,7 @@ async function receive(expected: Receipt, origin: Origin, tmp: string) {
   await emptyResources();
   metrics('isolation', {
     fetchMs: result.fetchMs,
+    cleanupMs: result.cleanupTiming.ms,
     mutatedOnlyFirst: result.mutatedOnlyFirst,
     originalIntact: result.originalIntact,
     ownedResources: 0,
@@ -241,14 +253,22 @@ async function main() {
   assert(
     origin.kind === 'github-actions' &&
       origin.repository === 'toshifdotdev/freezeci' &&
-      env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0b.yml@refs/heads/main',
+      (series ||
+        env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/m0.yml@refs/heads/main'),
   );
+  if (series) pins = pairPins(env);
   const tmp = env.RUNNER_TEMP;
   assert(tmp && isAbsolute(tmp));
   const command = process.argv[2];
   if (origin.job === 'producer') {
     if (command === 'seed') return seed();
-    if (command === 'seal') return seal(origin, tmp);
+    if (command === 'pair' && series) {
+      const id = await measurePair({ root, home }, origin, env.B3_PAIR!);
+      await unlink(join(home, 'authority', 'producer.key'));
+      return seal(origin, tmp, id);
+    }
+    if (command === 'seal' && !series) return seal(origin, tmp);
   } else if (origin.job === 'receiver') {
     const expected = receipt.parse(json(env.RECEIPT ?? ''));
     if (command === 'fresh') return fresh(expected, tmp);

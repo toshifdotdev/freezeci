@@ -23,7 +23,12 @@ function authorizedRef(env: NodeJS.ProcessEnv, checkout: string | null): boolean
         (env.GITHUB_WORKFLOW_REF ===
           'toshifdotdev/freezeci/.github/workflows/m0b2.yml@refs/heads/main' &&
           env.GITHUB_JOB === 'producer' &&
-          env.FREEZECI_M0B2_APPROVED === '1')) &&
+          env.FREEZECI_M0B2_APPROVED === '1') ||
+        (env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/m0b3.yml@refs/heads/main' &&
+          (env.GITHUB_JOB === 'producer' || env.GITHUB_JOB === 'receiver') &&
+          /^(0[1-9]|1[0-9]|20)$/.test(env.B3_PAIR ?? '') &&
+          env.B3_SERIES === 'm0b3-20261213')) &&
         env.GITHUB_RUN_ATTEMPT === '1' &&
         env.FREEZECI_M0B_APPROVED === '1')) &&
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&

@@ -102,6 +102,7 @@ export async function restoreCopies(
   const fetchMs = Math.round(performance.now() - start);
   assert.equal(received.manifestSha256, review.manifestSha256);
   const copies: string[] = [];
+  const cleanupTiming = { ms: 0 };
   const open = async () => {
     const result = await restore(target, id, key, true);
     if (result.project && result.status === 'verified') copies.push(result.project);
@@ -141,6 +142,7 @@ export async function restoreCopies(
     }
     return {
       fetchMs,
+      cleanupTiming,
       first: a,
       second: b,
       mutatedOnlyFirst: true,
@@ -148,9 +150,11 @@ export async function restoreCopies(
       verifiedRowsSha256: originalHash,
     };
   } finally {
+    const cleanupStart = performance.now();
     const removed = await Promise.allSettled(
       copies.reverse().map((project) => cleanup(target, project, true)),
     );
+    cleanupTiming.ms = Math.round(performance.now() - cleanupStart);
     assert(
       removed.every((v) => v.status === 'fulfilled'),
       'Working copy cleanup failed',

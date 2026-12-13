@@ -382,7 +382,7 @@ export async function stagedImage(home: string, archive: Archive, maxBytes: numb
   if (tar.length !== archive.bytes || sha256(tar) !== archive.sha256) rejectImage();
   return tar;
 }
-export async function loadCheckout(build: AppBuild, tar: Buffer) {
+export async function loadCheckout(build: AppBuild, tar: Buffer, timing?: { loadMs: number }) {
   await validateImage(tar, build);
   let cached = false;
   try {
@@ -390,7 +390,11 @@ export async function loadCheckout(build: AppBuild, tar: Buffer) {
   } catch {
     /* loading is explicit */
   }
-  if (!cached) await docker(['image', 'load', '--quiet'], { input: tar, timeout: 240_000 });
+  if (!cached) {
+    const started = performance.now();
+    await docker(['image', 'load', '--quiet'], { input: tar, timeout: 240_000 });
+    if (timing) timing.loadMs = Math.round(performance.now() - started);
+  }
   assertLayers((await inspectImage(build.imageId)).layers);
   return cached ? 'warm' : 'image-load';
 }
