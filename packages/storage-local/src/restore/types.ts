@@ -58,6 +58,7 @@ export type Work = {
   promoted: boolean;
   verified: boolean;
   facts: string;
+  schemaDigest: string;
   originalChecks: Check[];
   checks: Check[];
   result: Outcome | null;
