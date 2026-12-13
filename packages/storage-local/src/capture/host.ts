@@ -82,21 +82,29 @@ async function child(
       },
     },
   );
-  const stop = () => {
+  let kill: NodeJS.Timeout | undefined;
+  const terminate = (sig: NodeJS.Signals) => {
     if (c.pid)
       try {
-        process.kill(-c.pid, 'SIGTERM');
+        process.kill(-c.pid, sig);
       } catch {
         /* already closed */
       }
   };
+  const stop = () => {
+    terminate('SIGTERM');
+    kill = setTimeout(() => terminate('SIGKILL'), 3000);
+    kill.unref();
+  };
   signal.addEventListener('abort', stop, { once: true });
+  if (signal.aborted) stop();
   try {
     const [code, sig] = await once(c, 'close');
     return childResult(code, sig);
   } catch {
     return { kind: 'unknown' };
   } finally {
+    clearTimeout(kill);
     signal.removeEventListener('abort', stop);
   }
 }
@@ -110,31 +118,102 @@ export async function supervise(
   const started = performance.now();
   const initial = context ? usage(context.s.root, context.s.state).physical : 0;
   const p = await prepare(e, dir);
+  if (signal.aborted) reject('aborted');
   const preparation = elapsed(started);
   const rows = new Map<string, Row>(),
     reports = new Map<string, Report>(),
     errors = new Set<string>();
+  if (blocked) errors.add(blocked);
   const wire = path(dir, 'capture.sock');
   requireCheck(wire.length < 106, 'profile');
-  let corrupt = false;
+  let parent: string | null = null;
+  const conflicts = new Set<string>();
+  const completed = new Map<string, { capture: string; record: PublicationResult | null }>();
+  async function seal(key: string, row: Row) {
+    if (completed.has(key)) return;
+    const report = reports.get(key);
+    const { reservation: r, services, result } = row;
+    let capture = blocked ?? 'disabled',
+      record: PublicationResult | null = null;
+    try {
+      if (conflicts.has(key)) reject('conflict');
+      const outcome = join(row.before, report);
+      requireCheck(report && services && result, 'boundary');
+      const action = decision(
+        outcome.status,
+        outcome.expected,
+        !!parent && e.policy.capture.retryComparison,
+      );
+      if (action === 'skip') capture = 'skipped';
+      else if (action === 'unjoined') capture = 'unjoined';
+      else if (row.issue) {
+        capture = row.issue;
+        errors.add(capture);
+      } else if (context && r) {
+        record = await finalize(
+          context.s,
+          e,
+          p,
+          r,
+          context.producer,
+          services,
+          result,
+          outcome,
+          report,
+          row.browser,
+          action === 'comparison' ? parent : null,
+          row.timing,
+        );
+        capture = record.completeness;
+        if (!parent && action === 'unexpected') parent = record.id;
+      }
+    } catch (err) {
+      capture = reason(err);
+      errors.add(capture);
+    } finally {
+      if (r && context) {
+        const { s } = context;
+        try {
+          if (s.state.ops.get(r.claim.nonce)?.status === 'claimed') {
+            append(s, { type: 'abort', nonce: r.claim.nonce });
+            update(s.root, s.state);
+          }
+        } catch {
+          errors.add('publication');
+        }
+      }
+    }
+
+    completed.set(key, { capture, record });
+  }
+  async function flushJoined() {
+    for (const [key, row] of rows) {
+      if (!reports.has(key) || !row.before) break;
+      await seal(key, row);
+    }
+  }
   async function dispatch(msg: Event) {
     const key = JSON.stringify(msg.key);
     if (msg.kind === 'report') {
       try {
         register(reports, msg);
       } catch {
-        corrupt = true;
+        conflicts.add(key);
         reject('conflict');
       }
       return '';
     }
     if (msg.kind === 'begin') {
+      await flushJoined();
       requireCheck(
         !rows.has(key) &&
           rows.size <= e.target.retries &&
-          msg.key.retry === rows.size &&
-          msg.key.repeat === 0 &&
-          [...rows.values()].every((row) => row.key.testId === msg.key.testId),
+          [...rows.values()].every(
+            (row) =>
+              row.key.testId === msg.key.testId &&
+              row.key.repeat === msg.key.repeat &&
+              row.key.retry < msg.key.retry,
+          ),
         'identity',
       );
       const attempt = allocate(e, msg.key),
@@ -150,7 +229,7 @@ export async function supervise(
         disposed: false,
       };
       rows.set(key, row);
-      if (context) {
+      if (context && !signal.aborted) {
         const now = performance.now();
         try {
           row.reservation = await reserve(context.s, e, p, l, msg.key, attempt, context.producer);
@@ -178,7 +257,10 @@ export async function supervise(
     );
     const action = decision(msg.status, msg.expected, prior && e.policy.capture.retryComparison);
     const writer =
-      context && row.reservation && (action === 'unexpected' || action === 'comparison')
+      !signal.aborted &&
+      context &&
+      row.reservation &&
+      (action === 'unexpected' || action === 'comparison')
         ? { s: context.s, r: row.reservation }
         : undefined;
     row.result = await boundary(e, p, row.lease, row.services, msg, row.timing, writer);
@@ -215,9 +297,11 @@ export async function supervise(
   await once(server, 'listening');
   const began = performance.now();
   let exit: RunResult;
+  let childMs: number;
   try {
     exit = await child(e, dir, wire, signal);
   } finally {
+    childMs = elapsed(began);
     server.close();
     await chain;
     for (const row of rows.values()) {
@@ -229,62 +313,25 @@ export async function supervise(
       }
     }
   }
-  const childMs = elapsed(began);
+
   const results: AttemptResult[] = [];
-  let parent: string | null = null;
-  if ([...reports.keys()].some((key) => !rows.has(key))) corrupt = true;
-  if (!rows.size) errors.add('framework');
-  for (const [key, row] of rows) {
-    const report = reports.get(key);
-    const { reservation: r, services, result } = row;
-    let capture = blocked ?? 'disabled',
-      record: PublicationResult | null = null;
-    try {
-      if (corrupt) reject('conflict');
-      const outcome = join(row.before, report);
-      requireCheck(report && services && result, 'boundary');
-      const action = decision(
-        outcome.status,
-        outcome.expected,
-        !!parent && e.policy.capture.retryComparison,
-      );
-      if (action === 'skip') capture = 'skipped';
-      else if (action === 'unjoined') capture = 'unjoined';
-      else if (row.issue) capture = row.issue;
-      else if (context && r) {
-        record = await finalize(
-          context.s,
-          e,
-          p,
-          r,
-          context.producer,
-          services,
-          result,
-          outcome,
-          report,
-          row.browser,
-          action === 'comparison' ? parent : null,
-          row.timing,
-        );
-        capture = record.completeness;
-        if (!parent && action === 'unexpected') parent = record.id;
-      }
-    } catch (err) {
-      capture = reason(err);
-      errors.add(capture);
-    } finally {
-      if (r && context) {
-        const { s } = context;
-        try {
-          if (s.state.ops.get(r.claim.nonce)?.status === 'claimed') {
-            append(s, { type: 'abort', nonce: r.claim.nonce });
-            update(s.root, s.state);
-          }
-        } catch {
-          errors.add('publication');
-        }
-      }
+  const observations = [];
+  for (const [key, r] of reports)
+    if (!rows.has(key)) {
+      const skip = r.status === 'skipped';
+      observations.push({
+        retry: r.key.retry,
+        status: r.status,
+        capture: skip ? 'skipped' : 'unjoined',
+      });
+      if (!skip) errors.add('reporter');
     }
+  if (!rows.size && !observations.length) errors.add('framework');
+  for (const [key, row] of rows) {
+    await seal(key, row);
+    const report = reports.get(key),
+      result = row.result,
+      { capture, record } = completed.get(key)!;
     results.push({
       id: row.attempt.captureId,
       retry: row.key.retry,
@@ -312,6 +359,7 @@ export async function supervise(
     shard: e.target.shard,
     child: exit,
     attempts: results,
+    observations,
     issues: [...errors],
     physical,
     preparation,

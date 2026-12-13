@@ -15,6 +15,9 @@ import { reviewTarget, type Target } from './profile.js';
 import { supervise, type Context } from './host.js';
 import { reason, requireCheck, CaptureError } from './process.js';
 
+function sanitizedFailure(code: string): never {
+  throw Error(code);
+}
 export type SampleOptions = Target & { home: string; provider: Provider; enabled: boolean };
 export async function previewCapture(input: SampleOptions) {
   const e = await reviewTarget(input);
@@ -112,10 +115,16 @@ export async function captureSample(
         ? { s, producer: { key, approval, expires, signer: s.ring.signer.id, library: s.id } }
         : undefined;
       const scratch = mkdtempSync(join(tmpdir(), 'fz13-'));
+      let summary: Awaited<ReturnType<typeof supervise>> | undefined;
       try {
-        return await supervise(e, scratch, signal, ctx, blocked);
+        summary = await supervise(e, scratch, signal, ctx, blocked);
+        return summary;
       } finally {
-        rmSync(scratch, { recursive: true, force: true });
+        try {
+          rmSync(scratch, { recursive: true, force: true });
+        } catch {
+          summary?.issues.push('cleanup');
+        }
       }
     }
     if (!input.enabled) return await proceed();
@@ -135,6 +144,6 @@ export async function captureSample(
     }
   } catch (error) {
     if (error instanceof CaptureError) throw error;
-    throw Error(reason(error), { cause: undefined });
+    return sanitizedFailure(reason(error));
   }
 }
