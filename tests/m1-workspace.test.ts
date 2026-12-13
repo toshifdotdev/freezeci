@@ -97,7 +97,7 @@ it.runIf(process.platform === 'linux')(
       execFileSync('mkfifo', [join(dir, 'fifo.json')]);
       const before = readdirSync(dir, { recursive: true });
       expect(run('--help').stdout).toContain('schema preview');
-      expect(run('--version').stdout.trim()).toBe('0.1.0-m1.2');
+      expect(run('--version').stdout.trim()).toBe('0.1.0-m1.4');
       const ok = run('schema', 'preview', 'nested/example.json', '--json');
       expect(ok.status).toBe(0);
       expect(JSON.parse(ok.stdout)).toEqual({
