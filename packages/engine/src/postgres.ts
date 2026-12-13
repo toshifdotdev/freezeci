@@ -80,7 +80,32 @@ async function grantApplication(db: string, mode: 'source' | 'restored') {
     GRANT SELECT${mode === 'source' ? ', INSERT' : ''} ON ALL TABLES IN SCHEMA checkout TO checkout_app;
   `,
   );
-  await sql(db, 'REVOKE CREATE ON DATABASE fixture FROM fixture_owner;', 'postgres');
+  const grants = await sql(
+    db,
+    `
+      REVOKE CREATE ON DATABASE fixture FROM fixture_owner;
+      SELECT json_build_object(
+        'readOnlyExceptInsert',bool_and(
+          has_table_privilege('checkout_app', oid, 'SELECT') AND
+          NOT has_table_privilege('checkout_app', oid, 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+        ),
+        'insert',bool_and(has_table_privilege('checkout_app', oid, 'INSERT')=${mode === 'source' ? 'true' : 'false'}),
+        'roles',(SELECT count(*) FROM pg_roles WHERE rolname IN ('checkout_app','fixture_owner') AND
+          NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls) AND
+          NOT has_database_privilege(rolname,'fixture','CREATE'))
+      ) FROM pg_class WHERE relnamespace='checkout'::regnamespace AND relkind='r';
+    `,
+    'postgres',
+  );
+  validated(
+    z.strictObject({
+      readOnlyExceptInsert: z.literal(true),
+      insert: z.literal(true),
+      roles: z.literal(2),
+    }),
+    json(grants),
+    'fixture role permissions',
+  );
 }
 
 export async function checkTools(db: string) {
@@ -178,9 +203,18 @@ export async function checkSchema(db: string) {
     db,
     `
     SELECT json_build_object(
-      'columns',(SELECT json_agg(table_name||'.'||column_name||':'||data_type ORDER BY table_name,ordinal_position)
-       FROM information_schema.columns WHERE table_schema='checkout' AND is_nullable='NO'),
-      'constraints',(SELECT json_agg(contype ORDER BY contype) FROM pg_constraint WHERE connamespace='checkout'::regnamespace),
+      'columns',(SELECT json_agg(table_name||'.'||column_name||':'||data_type ORDER BY table_name COLLATE "C",ordinal_position)
+       FROM information_schema.columns WHERE table_schema='checkout'),
+      'required',(SELECT bool_and(is_nullable='NO' AND column_default IS NULL AND is_identity='NO' AND is_generated='NEVER')
+       FROM information_schema.columns WHERE table_schema='checkout'),
+      'constraints',(SELECT json_agg(definition ORDER BY definition COLLATE "C") FROM (
+        SELECT c.relname||':'||pg_get_constraintdef(k.oid,false) AS definition
+        FROM pg_constraint k JOIN pg_class c ON c.oid=k.conrelid
+        WHERE k.connamespace='checkout'::regnamespace AND k.convalidated
+       ) AS definitions),
+      'indexes',(SELECT count(*) FROM pg_class WHERE relnamespace='checkout'::regnamespace AND relkind='i'),
+      'policies',(SELECT count(*) FROM pg_policies WHERE schemaname='checkout'),
+      'schemaOwner',(SELECT nspowner='fixture_owner'::regrole FROM pg_namespace WHERE nspname='checkout'),
       'tables',(SELECT count(*) FROM pg_class WHERE relnamespace='checkout'::regnamespace AND relkind='r'),
       'extra',(SELECT count(*) FROM pg_class WHERE relnamespace='checkout'::regnamespace AND relkind NOT IN ('r','i')),
       'procedures',(SELECT count(*) FROM pg_proc WHERE pronamespace='checkout'::regnamespace),
@@ -202,9 +236,26 @@ export async function checkSchema(db: string) {
           'payments.event_id:text',
         ]),
       ),
+      required: z.literal(true),
       constraints: z.literal(
-        JSON.stringify(['c', 'c', 'c', 'c', 'c', 'c', 'f', 'f', 'p', 'p', 'p', 'u']),
+        JSON.stringify([
+          'deliveries:CHECK (((delivery >= 1) AND (delivery <= 3)))',
+          'deliveries:FOREIGN KEY (marker, event_id) REFERENCES checkout.payments(marker, event_id) ON DELETE CASCADE',
+          'deliveries:PRIMARY KEY (marker, delivery)',
+          'orders:CHECK ((amount_cents = 2400))',
+          "orders:CHECK ((marker ~ '^pr184-[a-f0-9]{32}-[01]$'::text))",
+          "orders:CHECK ((status = ANY (ARRAY['pending'::text, 'confirmed'::text])))",
+          'orders:PRIMARY KEY (marker)',
+          "payments:CHECK ((event_id = 'evt_pr184'::text))",
+          "payments:CHECK ((status = 'succeeded'::text))",
+          'payments:FOREIGN KEY (marker) REFERENCES checkout.orders(marker) ON DELETE CASCADE',
+          'payments:PRIMARY KEY (marker)',
+          'payments:UNIQUE (marker, event_id)',
+        ]),
       ),
+      indexes: z.literal(4),
+      policies: z.literal(0),
+      schemaOwner: z.literal(true),
       tables: z.literal(3),
       extra: z.literal(0),
       procedures: z.literal(0),

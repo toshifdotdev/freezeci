@@ -1,4 +1,5 @@
-import { dirname, join, relative, resolve, isAbsolute } from 'node:path';
+import { crc32 } from 'node:zlib';
+import { basename, dirname, join, relative, resolve, isAbsolute } from 'node:path';
 import { Marker } from '@freezeci/contracts';
 import { zipSync } from 'fflate';
 import { fromBuffer } from 'yauzl';
@@ -72,9 +73,10 @@ export async function checkTrace(bytes: Buffer, origin: string, marker: string) 
         chunks.push(chunk as Buffer);
       }
       const body = Buffer.concat(chunks);
-      if (body.length !== entry.uncompressedSize) refused();
+      if (body.length !== entry.uncompressedSize || crc32(body) !== entry.crc32) refused();
       if (/\.jpe?g$/.test(name)) {
-        if (body[0] !== 255 || body[1] !== 216) refused();
+        if (body[0] !== 255 || body[1] !== 216 || body.at(-2) !== 255 || body.at(-1) !== 217)
+          refused();
         cleaned[name] = body;
         return;
       }
@@ -139,7 +141,7 @@ export async function approvedTrace(
 ) {
   const root = resolve(join(dir, 'browser'));
   const rel = relative(root, path);
-  if (!rel || rel.startsWith('..') || isAbsolute(rel) || !rel.endsWith('trace.zip')) refused();
+  if (!rel || rel.startsWith('..') || isAbsolute(rel) || basename(path) !== 'trace.zip') refused();
   await safeDir(dirname(path));
   const bytes = await readBounded(path, limit);
   const approved = await checkTrace(bytes, origin, marker);

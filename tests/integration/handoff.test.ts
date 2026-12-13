@@ -1,3 +1,14 @@
+import { randomUUID } from 'node:crypto';
+import {
+  allocate,
+  checkDaemon,
+  freshSecrets,
+  removeOwned,
+  start,
+} from '../../packages/engine/dist/docker.js';
+import { prepared } from '../../packages/engine/dist/image.js';
+import { checkSchema, initialize } from '../../packages/engine/dist/postgres.js';
+import { dockerText } from '../../packages/engine/dist/process.js';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { chromium } from '@playwright/test';
@@ -69,3 +80,50 @@ it('executes the paired M0 rehearsal and destroys the source before two independ
   expect(opened).toBe(true);
   expect(pair.mutatedOnlyFirst && pair.originalIntact).toBe(true);
 }, 1_800_000);
+
+it('rejects additional nullable columns and a different check constraint with the same count', async () => {
+  requireApproval(process.env.FREEZECI_M0_APPROVE === '1');
+  const ws = workspace(process.cwd());
+  await checkDaemon();
+  const { build } = await prepared(ws.root, ws.home);
+  const lease = await allocate(ws.home, {
+    mode: 'source',
+    image: build.imageId,
+    runId: randomUUID(),
+    captureId: null,
+  });
+  try {
+    const secrets = freshSecrets();
+    const db = await start(lease, secrets, 'postgres');
+    await initialize(db, 'source', secrets);
+    await checkSchema(db);
+    const ddl = async (input: string) =>
+      dockerText(
+        [
+          'exec',
+          '-i',
+          db,
+          'psql',
+          '-X',
+          '-qAt',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-U',
+          'fixture_owner',
+          '-d',
+          'fixture',
+        ],
+        { input },
+      );
+    await ddl('ALTER TABLE checkout.orders ADD COLUMN unexpected text;');
+    await expect(checkSchema(db)).rejects.toThrow('FZ-CFG');
+    await ddl('ALTER TABLE checkout.orders DROP COLUMN unexpected;');
+    await checkSchema(db);
+    await ddl(
+      'ALTER TABLE checkout.orders DROP CONSTRAINT orders_amount_cents_check, ADD CHECK (amount_cents > 0);',
+    );
+    await expect(checkSchema(db)).rejects.toThrow('FZ-CFG');
+  } finally {
+    await removeOwned(lease);
+  }
+}, 600_000);

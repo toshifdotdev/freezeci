@@ -29,6 +29,17 @@ it('repackages only the approved local synthetic trace without its original abso
   );
   expect(Buffer.from(trace['0-trace.network']!).toString()).toContain(marker);
 });
+it('rejects a damaged entry checksum before signing a repacked trace', async () => {
+  const data = sample({ url });
+  const offset = data.indexOf(Buffer.from([80, 75, 1, 2]));
+  expect(offset).toBeGreaterThan(0);
+  data.writeUInt32LE((data.readUInt32LE(offset + 16) ^ 1) >>> 0, offset + 16);
+  await expect(checkTrace(data, origin, marker)).rejects.toThrow('FZ-PERM');
+});
+it('rejects a clipped JPEG with a valid zip checksum', async () => {
+  const data = sample({ url }, { 'screencast/page@ab-123.jpeg': Buffer.from([255, 216, 0]) });
+  await expect(checkTrace(data, origin, marker)).rejects.toThrow('FZ-PERM');
+});
 it.each([
   { url: origin + '/checkout/' + marker.slice(0, -1) + '1' },
   { url: origin + '/checkout/' + markerFor(randomUUID(), 0) },
