@@ -34,7 +34,7 @@ export async function command(argv: readonly string[]) {
     }
     if (isLibrary(args) && !args.includes('--approve')) {
       process.once('SIGINT', stop);
-      return storageCommand(argv, abort.signal);
+      return await storageCommand(argv, abort.signal);
     }
     if (
       !args.some((a) => ['config', 'init', 'status', 'doctor', 'prepare'].includes(a)) ||

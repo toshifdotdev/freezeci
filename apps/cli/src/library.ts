@@ -11,7 +11,7 @@ import {
 export const libraryHelp = `
 Local evidence library · supply --home /private/path --provider secret-service|headless|protected-file
   storage init | usage | check | reconcile | rebuild | migrate | operations
-  storage limits <capacityBytes> <minimumFreeBytes> <days>
+  storage limits <capacityBytes> <minimumFreeBytes> <days> [warningPercent criticalPercent]
   list | inspect ID | verify ID | compare ID ID | pin ID | unpin ID | cleanup --capture ID
   trust list | rotate-signing | rotate-encryption | rewrap | revoke FINGERPRINT
   trust backup | verify-backup ID | recover ID
@@ -34,7 +34,13 @@ export async function storageCommand(tokens: readonly string[], signal: AbortSig
   const json = args.includes('--json');
   function reply(value: unknown, exit = 0) {
     const output = json
-      ? JSON.stringify({ schema: 'freezeci.library-cli/1', ok: !exit, data: value })
+      ? JSON.stringify({
+          schema: 'freezeci.cli/1',
+          ok: !exit,
+          ...(exit && typeof value === 'object' && value && 'reason' in value
+            ? { problem: value }
+            : { data: value }),
+        })
       : JSON.stringify(value, null, 2);
     return { exit, stdout: exit && !json ? '' : output, stderr: exit && !json ? output : '' };
   }
@@ -112,10 +118,15 @@ export async function storageCommand(tokens: readonly string[], signal: AbortSig
         input = { action: verb, target: sub! };
       if (verb === 'cleanup' && sub === '--capture' && args.length === 3)
         input = { action: 'remove', target: id! };
-      if (verb === 'storage' && sub === 'limits' && args.length === 5)
+      if (verb === 'storage' && sub === 'limits' && (args.length === 5 || args.length === 7))
         input = {
           action: 'limits',
-          limits: { capacity: Number(id), minimumFree: Number(args[3]), days: Number(args[4]) },
+          limits: {
+            capacity: Number(id),
+            minimumFree: Number(args[3]),
+            days: Number(args[4]),
+            ...(args.length === 7 ? { warning: Number(args[5]), critical: Number(args[6]) } : {}),
+          },
         };
       if (verb === 'trust' && sub === 'revoke' && args.length === 3)
         input = { action: 'revoke', target: id! };

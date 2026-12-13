@@ -79,7 +79,7 @@ export function library(options: Options) {
       review: Review,
       approve: Confirmation,
       parts?: Publication['parts'],
-      signal = new AbortController().signal,
+      signal: AbortSignal = new AbortController().signal,
     ) {
       const known = views.get(review.nonce);
       if (!known || (await fingerprint(known.review)) !== (await fingerprint(review)))
