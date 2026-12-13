@@ -32,6 +32,9 @@ importers:
       '@freezeci/runtime':
         specifier: workspace:*
         version: link:packages/runtime
+      '@freezeci/sdk':
+        specifier: workspace:*
+        version: link:packages/sdk
       '@freezeci/storage-local':
         specifier: workspace:*
         version: link:packages/storage-local
@@ -225,6 +228,15 @@ importers:
       '@freezeci/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/sdk:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@freezeci/local':
+        specifier: workspace:*
+        version: link:../local
 
   packages/storage-local:
     dependencies:

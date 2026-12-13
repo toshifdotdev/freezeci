@@ -37,6 +37,7 @@ const edges: Record<string, string[]> = {
     '@freezeci/core',
     '@freezeci/runtime',
   ],
+  sdk: ['@freezeci/contracts', '@freezeci/local'],
   cli: ['@freezeci/local', '@freezeci/contracts'],
   engine: ['@freezeci/contracts', 'fflate', 'tar-stream', 'yaml', 'yauzl', 'zod'],
   reservation: ['express', 'pg', 'zod'],
@@ -54,7 +55,9 @@ export function allowed(owner: string, specifier: string) {
     );
   if (specifier === '@freezeci/contracts/m0') return owner === 'config';
   if (specifier === '@freezeci/contracts/v1')
-    return ['storage-local', 'config', 'trust', 'core', 'local', 'runtime', 'cli'].includes(owner);
+    return ['storage-local', 'config', 'trust', 'core', 'local', 'runtime', 'cli', 'sdk'].includes(
+      owner,
+    );
   if (specifier === '@freezeci/contracts') return false;
   return (edges[owner] ?? []).includes(specifier);
 }

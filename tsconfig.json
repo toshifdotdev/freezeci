@@ -23,6 +23,9 @@
       "path": "packages/local"
     },
     {
+      "path": "packages/sdk"
+    },
+    {
       "path": "packages/config"
     },
     {

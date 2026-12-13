@@ -47,6 +47,7 @@
     "@freezeci/core": "workspace:*",
     "@freezeci/runtime": "workspace:*",
     "@freezeci/local": "workspace:*",
+    "@freezeci/sdk": "workspace:*",
     "esbuild": "0.28.2",
     "@freezeci/config": "workspace:*",
     "@freezeci/trust": "workspace:*",
