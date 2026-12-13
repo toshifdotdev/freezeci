@@ -10,7 +10,7 @@ On the implementation machine, see the [Windows rehearsal notes](docs/windows.md
 
 **Contributing?** Use the [manual GitHub Actions workflow](ci/README.md) for Docker, integration and performance tests. The commands below describe the controlled fixture and are also used for approved independent evaluation.
 
-[M0-B.1](ci/m0b.md) documents the separate, one-time encrypted cross-runner experiment. [M0-B.2](ci/m0b2.md) covers failure recovery. [M0-B.3](ci/m0b3.md) records the completed 20-pair series and all workflow references. The local CLI has no upload command.
+[M0-B.1](ci/m0b.md) documents the separate, one-time encrypted cross-runner experiment. [M0-B.2](ci/m0b2.md) covers failure recovery. [M0-B.3](ci/m0b3.md) records the completed 20-pair series and all workflow references. [M0-C.1](ci/m0c1.md) records the restricted provider experiment, cleanup and limits of the AI rehearsal. The local CLI has no upload command.
 
 ## Prepare the synthetic source
 
