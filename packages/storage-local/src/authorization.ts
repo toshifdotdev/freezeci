@@ -130,10 +130,14 @@ export async function effects(s: Session, input: Command, nonce: string) {
     epoch: s.ring.epoch,
   };
 }
-export async function propose(s: Session, input: Command) {
-  const nonce = randomUUID();
+export async function propose(
+  s: Session,
+  input: Command,
+  seed?: { nonce: string; issued: number },
+) {
+  const nonce = seed?.nonce ?? randomUUID();
   const details = await effects(s, input, nonce);
-  const issuedMs = Date.now();
+  const issuedMs = seed?.issued ?? Date.now();
   const data = {
     schema: 'freezeci.library-plan/1' as const,
     revision: s.state.seq,

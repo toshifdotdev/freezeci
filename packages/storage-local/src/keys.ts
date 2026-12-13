@@ -10,6 +10,7 @@ import {
   createDecipheriv,
   timingSafeEqual,
 } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { readSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { Hash } from '@freezeci/contracts/v1';
@@ -112,7 +113,7 @@ export function validateRing(r: Ring) {
   }
   for (let i = 1; i <= r.epoch; i++) wrapping(r, i).fill(0);
 }
-export function descriptor(fd: 3 | 4) {
+export function descriptor(fd: 3 | 4 | 5) {
   // Exactly 32 random bytes from a trusted provider. Never argv or environment.
   const key = Buffer.alloc(32);
   try {
@@ -160,6 +161,16 @@ function native(id: string, store?: Buffer) {
   if (!Hash.safeParse(result.stdout.trim()).success) fail('missing-key');
   return Buffer.from(result.stdout.trim(), 'hex');
 }
+const inputKey = new AsyncLocalStorage<Buffer>();
+export async function withProvider<T>(provider: Provider, run: () => Promise<T>) {
+  if (provider !== 'headless' && provider !== 'protected-file') return run();
+  const data = descriptor(3);
+  try {
+    return await inputKey.run(data, run);
+  } finally {
+    data.fill(0);
+  }
+}
 export function unlock(provider: Provider, id: string, create = false) {
   if (provider === 'disposable') {
     if (create) transient.set(id, secret());
@@ -167,7 +178,8 @@ export function unlock(provider: Provider, id: string, create = false) {
     if (!k) fail('missing-key');
     return Buffer.from(k);
   }
-  if (provider === 'headless' || provider === 'protected-file') return descriptor(3);
+  if (provider === 'headless' || provider === 'protected-file')
+    return inputKey.getStore() ? Buffer.from(inputKey.getStore()!) : descriptor(3);
   if (provider !== 'secret-service') fail('unsupported');
   if (!create) return native(id);
   const master = secret();

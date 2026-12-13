@@ -189,6 +189,9 @@ function blocked(error: unknown) {
   };
 }
 export function environments(options: { home: string; provider: Provider }) {
+  return restoring(options);
+}
+export function restoring(options: { home: string; provider: Provider }, binding?: Saved['seed']) {
   const { home, provider } = options;
   let key: Buffer | undefined,
     closed = false;
@@ -209,7 +212,7 @@ export function environments(options: { home: string; provider: Provider }) {
       demand(parsed.success, 'mode');
       const intent = parsed.data as Experiment;
       return await access(false, async (s) => {
-        const seed = {
+        const seed = binding ?? {
           operation: randomUUID(),
           copy: intent.action === 'restore' ? randomUUID() : intent.copy,
           owner: intent.action === 'restore' ? randomUUID() : prepare(intent, s)!.owner,

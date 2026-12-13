@@ -95,22 +95,27 @@ export async function profile(doc: Manifest) {
   if (a.origin.kind === 'github-actions')
     demand(
       a.origin.repositoryId === '1494777878' &&
-        ['m1-3.yml', 'm1-5.yml'].includes(a.origin.workflow) &&
+        ['m1-3.yml', 'm1-5.yml', 'm1-6.yml'].includes(a.origin.workflow) &&
         a.origin.branch === 'main' &&
         a.origin.job === 'check' &&
         a.origin.workflowAttempt === 1,
       'provenance',
     );
   const expected = await Promise.all(
-    [0, 1, 2].map((initialFailures) =>
-      fingerprint({
-        profile: d.definition,
-        initialFailures,
-        source: d.source,
-        lock: '47254cbd463e8f2e37408f54d9d488dc708df8aacfc29f8d68da3069ead71ab8',
-        integration,
-        revision: a.origin.checkout,
-      }),
+    [
+      '47254cbd463e8f2e37408f54d9d488dc708df8aacfc29f8d68da3069ead71ab8',
+      'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a',
+    ].flatMap((lock) =>
+      [0, 1, 2].map((initialFailures) =>
+        fingerprint({
+          profile: d.definition,
+          initialFailures,
+          source: d.source,
+          lock,
+          integration,
+          revision: a.origin.checkout,
+        }),
+      ),
     ),
   );
   demand(expected.includes(doc.profileDigest), 'profile');

@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { type Stage } from '@freezeci/contracts/v1';
+export const progress = new AsyncLocalStorage<(stage: Stage) => void>();
 import { StorageError } from '../errors.js';
 import { CaptureError } from '../capture/process.js';
 import type { Session } from '../ledger.js';
@@ -105,9 +108,10 @@ export function guard(w: Work, signal: AbortSignal) {
   if (signal.aborted) refuse('cancelled');
   demand(Date.now() < w.expiry, 'expiry');
 }
-export async function observe<T>(w: Work, name: string, fn: () => Promise<T>, skip = false) {
+export async function observe<T>(w: Work, name: Stage, fn: () => Promise<T>, skip = false) {
   const begin = performance.now();
   try {
+    if (!skip) progress.getStore()?.(name);
     const result = await fn();
     w.checks.push({
       name,

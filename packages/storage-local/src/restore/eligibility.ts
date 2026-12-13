@@ -12,7 +12,7 @@ import { free } from '../files.js';
 import { ArchiveCheck, databaseBase, recipe } from '../capture/archive.js';
 import { docker, inspect, version, dockerArgs, run } from '../capture/process.js';
 import { profile } from './profiles.js';
-import { demand, elapsed, type Mode } from './types.js';
+import { demand, elapsed, progress, type Mode } from './types.js';
 
 export function capacity(disk: number, required: number, reserve: number) {
   demand(disk >= required + reserve + 4194304, 'capacity');
@@ -144,6 +144,7 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
     !c.fixture && c.producer && s.state.ops.get(c.producer.grant)?.status === 'committed',
     'provenance',
   );
+  progress.getStore()?.('authentication');
   const doc = await verifyCapture(s, c);
   demand(c.completeness === doc.completeness, 'provenance');
   const approved = await profile(doc);
@@ -159,6 +160,7 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
   const db = String(base.Id);
   qualify(doc, mode, db);
   const begin = performance.now();
+  progress.getStore()?.('decryption');
   const part = c.parts.find((x) => x.role === 'database')!;
   demand(part.size <= 1048576, 'dump');
   const chunks: Buffer[] = [];
