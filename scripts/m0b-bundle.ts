@@ -1,4 +1,4 @@
-/** M0-B.1 only. One ordered record with five bounded fields and no path names.
+/** M0-B only. One ordered record with five bounded fields and no path names.
  * The transport layer never enumerates an arbitrary tree or extracts a tar. */
 import { strict as assert } from 'node:assert';
 import { join } from 'node:path';
@@ -6,6 +6,11 @@ import { FileNames, MAX, type Origin, Id, Sha, Digest, ordered } from '@freezeci
 import { z } from 'zod';
 import { type examine, writeNew } from '@freezeci/engine';
 import { privateDir } from '../packages/engine/dist/files.js';
+
+export class TransferError extends Error {}
+export function requireTransfer(condition: boolean, reason: string): asserts condition {
+  if (!condition) throw new TransferError(reason);
+}
 
 const magic = Buffer.from('FreezeCI/M0-B.1\n');
 const fields = [
@@ -50,20 +55,20 @@ export function signedBundle({ bytes, signature, parts, review }: Examination) {
 
 export function decodeFields(data: Buffer) {
   let offset = magic.length + fields.length * 4;
-  assert(
-    data.length <= wireLimit &&
-      data.length >= offset &&
-      data.subarray(0, magic.length).equals(magic),
-  );
+  requireTransfer(data.length <= wireLimit, 'wire-limit');
+  requireTransfer(data.length >= offset, 'frame-header');
+  requireTransfer(data.subarray(0, magic.length).equals(magic), 'frame-version');
   const entries = fields.map(([name, limit], i) => {
     const length = data.readUInt32BE(magic.length + 4 * i);
-    assert(length > 0 && length <= limit && offset + length <= data.length);
-    if (i === 1) assert.equal(length, 64);
+    requireTransfer(length > 0, 'empty-' + name);
+    requireTransfer(length <= limit, 'oversize-' + name);
+    requireTransfer(offset + length <= data.length, 'truncated-' + name);
+    if (i === 1) requireTransfer(length === 64, 'signature-length');
     const bytes = data.subarray(offset, offset + length);
     offset += length;
     return { name, bytes };
   });
-  assert.equal(offset, data.length);
+  requireTransfer(offset === data.length, 'trailing-bytes');
   return entries;
 }
 export async function materialize(dir: string, data: Buffer) {
@@ -74,19 +79,45 @@ export async function materialize(dir: string, data: Buffer) {
 
 export function checkOriginal(review: Examination['review'], expected: Receipt, receiver: Origin) {
   const m = review.manifest;
-  assert.equal(receiver.kind, 'github-actions');
-  assert.equal(receiver.job, 'receiver');
-  assert.deepEqual(m.origin, { ...receiver, job: 'producer' });
-  assert(review.authenticated && review.manifestSha256 === expected.manifest);
-  assert.equal(m.attempt.runId, expected.trial);
-  assert.equal(m.attempt.captureId, expected.capture);
-  assert.equal(m.build.imageId, expected.image);
-  assert(m.attempt.retry === 0 && m.outcome === 'failed' && m.assertionReached);
-  assert(m.runExit === 0 && m.retryOutcome === 'passed' && m.fault === 'none');
-  assert(m.capture === 'complete' && ordered(m.timing) && m.timing.writes === 'fixture-idle');
-  assert.deepEqual(review.availability, {
-    image: 'available',
-    database: 'available',
-    trace: 'available',
-  });
+  requireTransfer(
+    receiver.kind === 'github-actions' && receiver.job === 'receiver',
+    'receiver-identity',
+  );
+  requireTransfer(review.authenticated, 'unsigned');
+  for (const field of [
+    'kind',
+    'repository',
+    'checkout',
+    'branch',
+    'providerRun',
+    'workflowAttempt',
+    'matrix',
+    'shard',
+    'pullRequest',
+    'scenario',
+  ] as const)
+    requireTransfer(m.origin[field] === receiver[field], 'origin-' + field);
+  requireTransfer(m.origin.job === 'producer', 'origin-job');
+  requireTransfer(m.attempt.runId === expected.trial, 'trial-id');
+  requireTransfer(m.attempt.captureId === expected.capture, 'capture-id');
+  requireTransfer(m.attempt.retry === 0, 'retry-index');
+  requireTransfer(review.manifestSha256 === expected.manifest, 'manifest-digest');
+  requireTransfer(m.build.imageId === expected.image, 'image-id');
+  requireTransfer(
+    m.outcome === 'failed' &&
+      m.assertionReached &&
+      m.runExit === 0 &&
+      m.retryOutcome === 'passed' &&
+      m.fault === 'none',
+    'test-outcome',
+  );
+  requireTransfer(
+    m.capture === 'complete' && ordered(m.timing) && m.timing.writes === 'fixture-idle',
+    'capture-state',
+  );
+  for (const part of ['database', 'image', 'trace'] as const)
+    requireTransfer(
+      review.availability[part] === 'available',
+      part + '-' + review.availability[part],
+    );
 }

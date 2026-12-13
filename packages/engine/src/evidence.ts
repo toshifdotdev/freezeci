@@ -106,7 +106,8 @@ export async function examine(dir: string, keyPath: string | undefined, keep = f
   let bytes: Buffer;
   try {
     bytes = await readBounded(join(dir, manifestFile), MAX.manifestBytes);
-  } catch {
+  } catch (error) {
+    if (error instanceof FreezeError) throw error;
     fail(
       'STO',
       'Manifest unavailable',
@@ -121,8 +122,10 @@ export async function examine(dir: string, keyPath: string | undefined, keep = f
   let signature: Buffer | undefined;
   try {
     signature = await readBounded(join(dir, signatureFile), 64);
-  } catch {
-    /* unfinalized */
+  } catch (error) {
+    if (error instanceof FreezeError) throw error;
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      fail('STO', 'Signature unavailable', 'Check access to the selected signature.');
   }
   let fingerprint: string | null = null;
   if (keyPath) {

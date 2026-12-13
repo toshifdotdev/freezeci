@@ -17,11 +17,15 @@ function authorizedRef(env: NodeJS.ProcessEnv, checkout: string | null): boolean
     env.GITHUB_REF === 'refs/heads/main' &&
     env.GITHUB_REF_NAME === 'main' &&
     (env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0.yml@refs/heads/main' ||
-      (env.GITHUB_WORKFLOW_REF ===
+      (((env.GITHUB_WORKFLOW_REF ===
         'toshifdotdev/freezeci/.github/workflows/m0b.yml@refs/heads/main' &&
+        (env.GITHUB_JOB === 'producer' || env.GITHUB_JOB === 'receiver')) ||
+        (env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/m0b2.yml@refs/heads/main' &&
+          env.GITHUB_JOB === 'producer' &&
+          env.FREEZECI_M0B2_APPROVED === '1')) &&
         env.GITHUB_RUN_ATTEMPT === '1' &&
-        env.FREEZECI_M0B_APPROVED === '1' &&
-        (env.GITHUB_JOB === 'producer' || env.GITHUB_JOB === 'receiver'))) &&
+        env.FREEZECI_M0B_APPROVED === '1')) &&
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     checkout !== null &&
     /^[a-f0-9]{40}$/.test(checkout) &&

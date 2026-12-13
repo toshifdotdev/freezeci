@@ -23,15 +23,9 @@ import {
   readBounded,
   safeDir,
 } from '../packages/engine/dist/files.js';
-import { dockerText, execute } from '../packages/engine/dist/process.js';
-import {
-  checkOriginal,
-  materialize,
-  receipt,
-  signedBundle,
-  wireLimit,
-  type Receipt,
-} from './m0b-bundle.ts';
+import { encryptAge, decryptAge, checkCiphertext } from './m0b-transport.ts';
+import { dockerText } from '../packages/engine/dist/process.js';
+import { checkOriginal, materialize, receipt, signedBundle, type Receipt } from './m0b-bundle.ts';
 import { pins } from './m0b-keys.ts';
 import { restoreCopies } from './rehearsal.ts';
 import { checkedTrial, checkSignedAttempt, passingChecks } from './review-records.ts';
@@ -122,18 +116,8 @@ async function seal(origin: Origin, tmp: string) {
   });
   stage = 'encrypt';
   const start = performance.now();
-  const { output } = await execute(join(tmp, 'age', 'age'), ['-e', '-r', pins.recipient], {
-    input: data,
-    maxBytes: wireLimit,
-    timeout: 90000,
-  });
+  const output = await encryptAge(tmp, data, pins.recipient);
   const encryptMs = elapsed(start);
-  const header = output.subarray(0, 1024).toString('latin1');
-  assert(
-    output.length > data.length &&
-      header.startsWith('age-encryption.org/v1\n') &&
-      header.includes('\n-> X25519 '),
-  );
   const summary = receipt.parse({
     trial: id,
     capture,
@@ -177,27 +161,21 @@ async function decrypt(expected: Receipt, tmp: string) {
   stage = 'ciphertext integrity';
   const identity = env.FREEZECI_M0B_AGE_PRIVATE_KEY?.trim();
   delete env.FREEZECI_M0B_AGE_PRIVATE_KEY;
-  assert(identity && /^AGE-SECRET-KEY-1[A-Z0-9]+$/.test(identity));
   const dir = await safeDir(join(tmp, 'incoming'));
   const files = await readdir(dir);
   assert(files.length === 1 && files[0]);
   const path = join(dir, files[0]);
-  const input = await readBounded(path, expected.size);
-  assert(input.length === expected.size && sha256(input) === expected.ciphertext);
-  // Only authenticated, completed output is materialized. No identity file.
+  await checkCiphertext(path, expected);
   stage = 'decrypt';
   const start = performance.now();
-  const { output } = await execute(join(tmp, 'age', 'age'), ['-d', '-i', '-', path], {
-    input: identity + '\n',
-    maxBytes: wireLimit,
-    timeout: 90000,
-  });
+  const output = await decryptAge(tmp, path, identity);
+  await checkCiphertext(path, expected);
   const decryptMs = elapsed(start);
   stage = 'materialize';
   const base = await privateDir(join(tmp, 'm0b-private'), true);
   await materialize(join(base, expected.capture), output);
   metrics('received', {
-    bytes: input.length,
+    bytes: expected.size,
     sha256: expected.ciphertext,
     decryptMs,
     framedBytes: output.length,
