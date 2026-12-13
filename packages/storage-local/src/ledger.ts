@@ -34,6 +34,23 @@ function body(id: string, seq: number, previous: string, data: string) {
   return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
 }
 function advance(state: State, e: Event, validate = false) {
+  if (e.type === 'work') {
+    const w = e.value,
+      old = state.work.get(w.copy);
+    if (
+      !state.captures.has(w.capture) ||
+      (old &&
+        (old.generation !== w.generation ||
+          old.owner !== w.owner ||
+          old.capture !== w.capture ||
+          old.mode !== w.mode ||
+          old.machine !== w.machine ||
+          old.phase === 'removed'))
+    )
+      fail('conflict');
+    if (!validate) state.work.set(w.copy, w);
+    return;
+  }
   if (e.type === 'claim') {
     if (
       state.ops.has(e.claim.nonce) ||

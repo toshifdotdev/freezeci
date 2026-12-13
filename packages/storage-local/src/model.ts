@@ -65,6 +65,7 @@ export type Claim = {
   reclaim: string[];
 };
 export type Event =
+  | { type: 'work'; value: import('./restore/types.js').Work }
   | { type: 'claim'; claim: Claim }
   | { type: 'commit'; nonce: string; capture: Capture }
   | { type: 'abort'; nonce: string }
@@ -77,6 +78,7 @@ export function empty() {
   return {
     seq: 0,
     hash: '0'.repeat(64),
+    work: new Map<string, import('./restore/types.js').Work>(),
     captures: new Map<string, Capture>(),
     pins: new Set<string>(),
     dead: new Set<string>(),

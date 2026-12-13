@@ -30,6 +30,7 @@ export type Target = {
   initialFailures?: number;
   omitComparison?: true;
   manualCleanup?: true;
+  omitImage?: true;
 };
 export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin'] {
   if (input.mode === 'local')
@@ -58,8 +59,11 @@ export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin']
       env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
       env.GITHUB_SHA === input.revision &&
       env.FREEZECI_APPROVED_SHA === input.revision &&
-      env.GITHUB_WORKFLOW_REF ===
-        'toshifdotdev/freezeci/.github/workflows/m1-3.yml@refs/heads/main' &&
+      ['m1-3.yml', 'm1-5.yml'].some(
+        (name) =>
+          env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/' + name + '@refs/heads/main',
+      ) &&
       job === 'check' &&
       runId &&
       /^[1-9][0-9]{0,23}$/.test(runId) &&
@@ -72,7 +76,9 @@ export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin']
     branch: 'main',
     repositoryId: id,
     runId,
-    workflow: 'm1-3.yml',
+    workflow: env.GITHUB_WORKFLOW_REF?.endsWith('/m1-5.yml@refs/heads/main')
+      ? 'm1-5.yml'
+      : 'm1-3.yml',
     workflowAttempt: 1,
     job,
     matrix: null,
@@ -99,7 +105,8 @@ export async function reviewTarget(target: Target) {
   );
   const initialFailures = target.initialFailures ?? 1;
   requireCheck(
-    [0, 1, 2].includes(initialFailures) &&
+    (target.omitImage === undefined || target.omitImage === true) &&
+      [0, 1, 2].includes(initialFailures) &&
       (target.omitComparison === undefined || target.omitComparison === true),
     'profile',
   );

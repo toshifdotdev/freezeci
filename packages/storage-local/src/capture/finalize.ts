@@ -66,7 +66,8 @@ export async function finalize(
       .filter((c) => !c.fixture && c.producer?.image === p.image.slice(7))
       .flatMap((c) => c.parts)
       .find((o) => o.role === 'image' && o.scope === r.image.scope && o.epoch === s.ring.epoch);
-  if (b.identity) {
+  if (e.target.omitImage) imageIssue = 'omitted';
+  else if (b.identity) {
     try {
       if (shared) {
         const parent = live(s.state).find((c) => c.parts.some((o) => o.file === shared.file));
@@ -112,7 +113,7 @@ export async function finalize(
     }),
     component('image', r.image.component, image, {
       state: 'failed',
-      reason: imageIssue === 'limit' ? 'limit' : 'unsafe',
+      reason: imageIssue === 'omitted' ? 'missing' : imageIssue === 'limit' ? 'limit' : 'unsafe',
     }),
     component(
       'trace',
@@ -135,7 +136,7 @@ export async function finalize(
         config,
         layers: p.layers.map((x) => x.slice(7)),
       }
-    : { state: 'unavailable', reason: 'unsafe' };
+    : { state: 'unavailable', reason: imageIssue === 'omitted' ? 'missing' : 'unsafe' };
   const source = services.source;
   const release = '0.1.0-m1.3';
   const runtime = {
@@ -155,7 +156,7 @@ export async function finalize(
     locale: 'C',
     schemaFingerprint: source.fingerprint,
   };
-  const recipe: Manifest['recipe'] =
+  let recipe: Manifest['recipe'] =
     !image || !b.db || timing.order !== 'proved'
       ? { mode: 'absent', reason: 'unavailable' }
       : {
@@ -188,6 +189,28 @@ export async function finalize(
             },
           ],
         };
+  if (e.target.omitImage && b.db && timing.order === 'proved') {
+    recipe = {
+      mode: 'database-only',
+      schema: 'freezeci.recipe/1',
+      network: 'internal',
+      outbound: 'denied',
+      ports: 'loopback-random',
+      smoke: 'readonly',
+      services: [
+        {
+          name: policy.data.service,
+          role: 'database',
+          image: p.database.slice(7),
+          dependsOn: [],
+          health: 'ready',
+          memoryBytes: 402653184,
+          pids: 96,
+          cpuMilli: 1000,
+        },
+      ],
+    };
+  }
   const doc = Manifest.parse({
     schema: 'freezeci.capture/1',
     attempt: r.attempt,

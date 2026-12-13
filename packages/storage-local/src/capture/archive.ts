@@ -246,7 +246,7 @@ export class ArchiveCheck {
       }
     }
   }
-  finish(p: Prepared) {
+  finish(p: Prepared, record?: (id: string) => void) {
     check(!this.pending.length && !this.left && !this.pad && this.ends >= 2);
     const get = (name: string) => {
       const b = this.members.get(name);
@@ -316,6 +316,10 @@ export class ArchiveCheck {
         sha(raw.subarray(512, 512 + file.size)) === p.bundle &&
         !raw.subarray(512 + file.size).some(Boolean),
     );
+    if (record) {
+      check(!index.manifests[0].annotations && !m.subject && !m.artifactType);
+      record(manifest);
+    }
     return String(m.config.digest);
   }
 }

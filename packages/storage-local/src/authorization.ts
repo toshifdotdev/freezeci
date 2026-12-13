@@ -65,6 +65,11 @@ export async function effects(s: Session, input: Command, nonce: string) {
       fail('reserve');
   }
   const c = hasCapture ? find(s, input.target!) : undefined;
+  if (
+    action === 'remove' &&
+    [...s.state.work.values()].some((w) => w.capture === c!.id && w.phase !== 'removed')
+  )
+    fail('pinned');
   if (action === 'remove' && s.state.pins.has(c!.id)) fail('pinned');
   if (
     action === 'revoke' &&
