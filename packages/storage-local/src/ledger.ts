@@ -25,10 +25,45 @@ function witness(
   provider: Provider,
   expected: string,
   head: string,
+  activity?: string,
 ) {
   return Buffer.from(
-    'freezeci.head/1/' + JSON.stringify([id, principal, uid(), provider, expected, head]),
+    'freezeci.head/1/' +
+      JSON.stringify([
+        id,
+        principal,
+        uid(),
+        provider,
+        expected,
+        head,
+        ...(activity ? [activity] : []),
+      ]),
   );
+}
+function activityHead(db: DatabaseSync) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").get())
+    return;
+  const rows = db.prepare('SELECT id,proof FROM activity ORDER BY id LIMIT 4097').all();
+  if (rows.length > 4096) fail('quota');
+  return rows.length ? sha(JSON.stringify(rows)) : undefined;
+}
+// Authenticate the mutable activity index independently of the plan's evidence revision.
+export function protect(s: Session) {
+  const { db, id, principal, provider, ring } = s;
+  if (!db.isTransaction) fail('denied');
+  const row = db.prepare('SELECT head,expected,proof FROM vault WHERE id=?').get(id);
+  if (!row) fail('untrusted');
+  const current = () =>
+    witness(id, principal, provider, String(row.expected), String(row.head), activityHead(db));
+  if (!authenticated(ring.ledger.pub, current(), String(row.proof))) fail('untrusted');
+  return () => {
+    if (
+      db
+        .prepare('UPDATE vault SET proof=? WHERE id=? AND proof=?')
+        .run(signature(ring.ledger.private, current()), id, String(row.proof)).changes !== 1
+    )
+      fail('conflict');
+  };
 }
 function body(id: string, seq: number, previous: string, data: string) {
   return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
@@ -135,6 +170,7 @@ export function append(s: Session, event: Event, keysChanged = false) {
   const head = sha(record);
   advance(state, event, true);
   transaction(db, () => {
+    protect(s);
     if (keysChanged) {
       const vault = encodeRing(master, ring, id);
       decodeRing(master, vault, id);
@@ -146,7 +182,7 @@ export function append(s: Session, event: Event, keysChanged = false) {
     }
     const proof = signature(
       ring.ledger.private,
-      witness(id, s.principal, s.provider, sha(JSON.stringify(ring)), head),
+      witness(id, s.principal, s.provider, sha(JSON.stringify(ring)), head, activityHead(db)),
     );
     if (
       db
@@ -221,7 +257,7 @@ export async function session<T>(
     if (
       !authenticated(
         ring.ledger.pub,
-        witness(id, principal, provider, expected, Hash.parse(v.head)),
+        witness(id, principal, provider, expected, Hash.parse(v.head), activityHead(db)),
         String(v.proof),
       )
     )

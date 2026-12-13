@@ -145,7 +145,9 @@ async function preparePlan(
           : intent.action === 'restore'
             ? 'persist-until-explicit-removal'
             : 'scoped-' + intent.action,
-    compensation: 'unpublished-resources-only-within-two-minutes-after-expiry',
+    compensation: ['inspect', 'promote', 'resume'].includes(intent.action)
+      ? 'stop-exact-generation-on-failed-revalidation-preserve-volume'
+      : 'unpublished-resources-only-within-two-minutes-after-expiry',
     recovery: 'review-ownership-before-discard',
     original: 'immutable',
   };

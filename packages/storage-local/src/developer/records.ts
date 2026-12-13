@@ -1,4 +1,5 @@
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { fstatSync } from 'node:fs';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   Id,
   canonical,
@@ -9,7 +10,7 @@ import {
 } from '@freezeci/contracts/v1';
 import { transaction } from '../database.js';
 import { sha, authenticated, signature, descriptor } from '../keys.js';
-import type { Session } from '../ledger.js';
+import { protect, type Session } from '../ledger.js';
 import { fail } from '../errors.js';
 
 export type Activity = {
@@ -62,6 +63,7 @@ export function get(s: Session, id: string) {
   return row ? decode(s, id, row) : undefined;
 }
 function put(s: Session, row: RecordValue) {
+  const seal = protect(s);
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS activity(id TEXT PRIMARY KEY,data TEXT NOT NULL,proof TEXT NOT NULL) STRICT',
   );
@@ -72,11 +74,12 @@ function put(s: Session, row: RecordValue) {
       'INSERT INTO activity VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, proof=excluded.proof',
     )
     .run(row.id, data, signature(s.ring.ledger.private, bytes(s, data)));
+  seal();
 }
 export function history(s: Session) {
   if (!table(s)) return [];
   return s.db
-    .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 20001')
+    .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 4096')
     .all()
     .map((r) => decode(s, String(r.id), r));
 }
@@ -104,19 +107,32 @@ export function brief(row: RecordValue) {
   };
 }
 function keyProof(s: Session, id: string, digest: string) {
+  try {
+    const file = fstatSync(5);
+    if (
+      !file.isFile() ||
+      file.nlink > 1 ||
+      file.uid !== process.getuid?.() ||
+      file.mode & 0o077 ||
+      file.size !== 32
+    )
+      fail('denied');
+  } catch {
+    fail('denied');
+  }
   const key = descriptor(5);
   try {
     if (timingSafeEqual(key, s.master)) fail('denied');
-    return sha(
-      Buffer.concat([Buffer.from('freezeci.grant/1/' + s.id + '/' + id + '/' + digest), key]),
-    );
+    return createHash('sha256')
+      .update('freezeci.grant/1/' + s.id + '/' + id + '/' + digest)
+      .update(key)
+      .digest('hex');
   } finally {
     key.fill(0);
   }
 }
 export function eligible(plan: Envelope) {
-  if (!['restore', 'env inspect', 'capture run', 'ci run'].includes(plan.action.command))
-    fail('denied');
+  if (!['restore', 'capture run', 'ci run'].includes(plan.action.command)) fail('denied');
 }
 export function valid(s: Session, p: Envelope) {
   if (

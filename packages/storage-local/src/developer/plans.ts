@@ -73,6 +73,7 @@ async function prepare(o: Store, s: Session, a: Change, b: Seed) {
             Date.now() < created + 300000,
           signal,
           id,
+          created,
         );
       },
     };
@@ -240,11 +241,12 @@ export function notify(onEvent: Observer | undefined, event: Notice) {
 export async function perform(
   o: Store,
   value: Envelope,
-  run: Run,
+  options: Run,
   resolve: (v: LiveResult) => Response,
   reject: (error: unknown) => Response,
 ) {
   const p = Envelope.parse(value);
+  const run = { ...options };
   if (!!run.decide === (run.grant !== undefined)) fail('denied');
   if (run.grant !== undefined) {
     Id.parse(run.grant);

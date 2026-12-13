@@ -84,6 +84,7 @@ export async function captureSelected(
   approve: (review: SampleReview) => Promise<boolean>,
   signal: AbortSignal,
   id?: string,
+  issued?: number,
 ) {
   const input = structuredClone(options);
   validate(input);
@@ -127,7 +128,7 @@ export async function captureSelected(
           blocked = reason(error);
         }
       }
-      const issuedMs = Date.now(),
+      const issuedMs = issued ?? Date.now(),
         expires = issuedMs + 300000;
       const review: SampleReview = {
         ...plan,
@@ -170,6 +171,7 @@ export async function captureSelected(
             current.profileDigest === e.profileDigest,
           'identity',
         );
+        requireCheck(Date.now() >= issuedMs && Date.now() < expires, 'approval');
         take(ch.digest);
         const ctx: Context | undefined = s
           ? { s, producer: { key, approval, expires, signer: s.ring.signer.id, library: s.id } }

@@ -149,6 +149,13 @@ export async function reviewTarget(target: Target) {
   const source = await tracked(root + '/src/live.ts');
   const lock = await tracked('pnpm-lock.yaml', 150000);
   const capture = policy.capture;
+  const expected =
+    target.project === 'checkout'
+      ? '31cf5c24-4121-4d8a-9e63-c9a0f314c066'
+      : target.project === 'reservation'
+        ? 'fbb8d7c2-18af-4f4a-a204-4117cf06dde0'
+        : null;
+  requireCheck(expected === profile.projectId, 'profile');
   requireCheck(
     policy.project === target.project &&
       policy.profile === target.project + '-pg17' &&

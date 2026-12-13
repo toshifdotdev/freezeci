@@ -229,7 +229,7 @@ export const capabilities = () =>
   inventoryCommands.map((command) => ({
     command,
     transport: 'local' as const,
-    automation: ['restore', 'env inspect', 'ci run', 'capture run'].includes(command),
+    automation: ['restore', 'ci run', 'capture run'].includes(command),
   }));
 export function eventReader(id: string, after = 0) {
   let position = after,
