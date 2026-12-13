@@ -163,7 +163,8 @@ function native(id: string, store?: Buffer) {
 }
 const inputKey = new AsyncLocalStorage<Buffer>();
 export async function withProvider<T>(provider: Provider, run: () => Promise<T>) {
-  if (provider !== 'headless' && provider !== 'protected-file') return run();
+  if ((provider !== 'headless' && provider !== 'protected-file') || inputKey.getStore())
+    return run();
   const data = descriptor(3);
   try {
     return await inputKey.run(data, run);

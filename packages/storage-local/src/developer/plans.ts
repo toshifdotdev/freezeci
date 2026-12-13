@@ -270,6 +270,7 @@ export async function perform(
     fail(run.signal.aborted ? 'cancelled' : 'denied');
   return access(o, true, async (s) => {
     validate(s, p);
+    if (run.signal.aborted) fail('cancelled');
     const prepared = await prepare(o, s, p.action, p);
     try {
       if (prepared.project !== p.project || canonical(prepared.details) !== canonical(p.details))
@@ -308,6 +309,7 @@ export async function perform(
         let answer: Response;
         try {
           emit('authorized');
+          if (signal.aborted) fail('cancelled');
           const data = await progress.run(emit, () => prepared.run(signal));
           answer = resolve(data);
         } catch (error) {

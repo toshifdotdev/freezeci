@@ -31,6 +31,7 @@ assert(
     process.env.GITHUB_WORKFLOW_REF ===
       'toshifdotdev/freezeci/.github/workflows/m1-6.yml@refs/heads/main',
 );
+const escapes = new RegExp(String.fromCharCode(27) + '\\[[0-9;?]*[A-Za-z]', 'g');
 const cli = resolve('apps/cli/dist/main.js');
 const mode = process.argv[2];
 const dir = mode ? process.argv[3]! : mkdtempSync(join(tmpdir(), 'fz16-live-'));
@@ -69,7 +70,7 @@ function json(args: string[], expected = 0) {
 }
 // Human review samples come only from the trusted synthetic journey. Never forward a complete process log.
 function screen(name: string, output: string, select: RegExp) {
-  const clean = output.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replaceAll('\r', '');
+  const clean = output.replace(escapes, '').replaceAll('\r', '');
   const lines = clean
     .split('\n')
     .filter((l) => select.test(l) && l.length < 150)
@@ -116,7 +117,7 @@ async function tty(args: string[], answers: string[], cwd = process.cwd(), expec
         child.kill();
         return;
       }
-      const current = out.slice(seen).replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
+      const current = out.slice(seen).replace(escapes, '');
       if (/to approve >|Enter to cancel >|\[no\]:/.test(current) && answers.length) {
         seen = out.length;
         child.stdin.write(answers.shift() + '\n');
@@ -403,6 +404,21 @@ async function main(client: LocalClient) {
   assert.equal(unwrap(await client.environments.list()).total, 0);
   assert.equal(unwrap(await client.investigations.verify(capture)).status, 'verified');
   console.log('M16 interrupted import recovery original reverified');
+  stage = 'execution cancellation';
+  const cancel = unwrap(await client.restores.plan(capture, 'database-only'));
+  const abort = new AbortController();
+  const cancelled = await client.operations.execute(cancel, {
+    decide: fixed,
+    signal: abort.signal,
+    onEvent: (n) => {
+      if (n.stage === 'import') abort.abort();
+    },
+  });
+  assert.equal(cancelled.exit, 130);
+  assert.equal(cancelled.status, 'cancelled');
+  assert.equal(unwrap(await client.environments.list()).total, 0);
+  assert.equal(unwrap(await client.operations.show(cancel.id)).result?.status, 'cancelled');
+  console.log('M16 interrupted execution cancellation and disposal verified');
   stage = 'reservation CI';
   const ci = unwrap(
     await client.captures.plan({

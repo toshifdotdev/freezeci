@@ -181,6 +181,13 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
           ...lines,
           e.code + ' / ' + e.reason,
           e.why,
+          ...(d.child ? ['Test outcome   ' + value(d.child)] : []),
+          ...(d.copy
+            ? [
+                'Working copy   ' + d.copy + '   generation ' + d.generation + '   ' + d.phase,
+                warning,
+              ]
+            : []),
           'Changes    ' + e.changed + '    Original    ' + e.original,
           'Recovery   ' + (e.recovery ? 'review required' : 'no action recorded'),
           'Request    ' + r.requestId,
@@ -285,7 +292,27 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
         ...list(d.attempts).map((x) => x.id + '  ' + x.status + '   ' + x.capture),
         'Next    freezeci list',
       );
-    else if (d.human) lines.push(value(d.human));
+    else if (r.command === 'operation show' || r.command === 'operation watch') {
+      lines.push(
+        'Operation    ' + value(d.id ?? list(d.events)[0]?.operation),
+        'State        ' + value(d.status ?? (d.terminal ? 'finished' : 'snapshot')),
+      );
+      for (const n of list(d.events))
+        lines.push(value(n.sequence).padStart(3) + '   ' + n.stage + '   ' + n.elapsedMs + ' ms');
+      if (d.cursor) lines.push('Resume     --cursor ' + d.cursor);
+      if (d.status === 'pending' || d.status === 'outcome-unknown')
+        lines.push(
+          'No confirmed terminal receipt. Never repeat automatically.',
+          'Next    freezeci operation recover ' + d.id,
+        );
+    } else if (r.command === 'storage init') {
+      lines.push(
+        'Home        ' + value(d.home ?? input.v('home') ?? '~/.freezeci'),
+        'Provider    ' + d.provider,
+        'Encrypted   ' + d.encrypted,
+        'Next    ' + (d.initialized ? 'freezeci trust list' : 'freezeci storage init --apply'),
+      );
+    } else if (d.human) lines.push(value(d.human));
     else lines.push(...fields(d));
     if (input.has('verbose')) lines.push('', 'Details', ...fields(d));
     return render(lines.join('\n'), '32');

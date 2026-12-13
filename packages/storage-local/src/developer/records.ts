@@ -137,6 +137,7 @@ export function eligible(plan: Envelope) {
 export function valid(s: Session, p: Envelope) {
   if (
     p.head !== s.state.hash ||
+    s.db.prepare('SELECT head FROM vault WHERE id=?').get(s.id)?.head !== p.head ||
     s.ring.epoch !== p.epoch ||
     s.principal !== p.principal ||
     s.id !== p.library
@@ -252,7 +253,8 @@ export function mark(s: Session, id: string, action: 'cancel' | 'revoke', digest
   return transaction(s.db, () => {
     const row = get(s, id);
     if (!row || row.digest !== digest) fail('conflict');
-    if (action === 'cancel' && row.kind === 'operation' && !row.result) row.cancel = true;
+    if (action === 'cancel' && row.kind === 'operation' && !row.result && Date.now() < row.expires)
+      row.cancel = true;
     else if (action === 'revoke' && row.kind === 'grant' && row.state === 'active')
       row.state = 'revoked';
     else fail('conflict');

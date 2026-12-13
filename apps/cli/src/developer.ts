@@ -320,7 +320,10 @@ async function invoke(
     }
   }
   try {
-    return await route();
+    return await (has('provider') &&
+    !['storage init', 'trust recover', 'operation apply', 'automation enroll'].includes(cmd)
+      ? api.usingLibrary(route)
+      : route());
   } finally {
     api.close();
   }
@@ -404,6 +407,11 @@ export async function developer(argv: readonly string[], version: string) {
       ? JSON.stringify(result)
       : ui.result(result);
   return {
+    wrapper:
+      ['capture run', 'ci run'].includes(result.command) &&
+      !!result.data &&
+      typeof result.data === 'object' &&
+      'child' in result.data,
     exit: result.exit,
     stdout: result.ok || argv.includes('--json') ? message : '',
     stderr: result.ok || argv.includes('--json') ? '' : message,

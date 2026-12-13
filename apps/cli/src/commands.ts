@@ -1,20 +1,21 @@
 import { developer } from './developer.js';
-import { options as setupOptions } from './setup.js';
+import { display } from './display.js';
+import { parse } from './interface.js';
 import { randomUUID } from 'node:crypto';
 import { failure, openService, Rejection } from '@freezeci/local';
 import { Notice, Id } from '@freezeci/contracts/v1';
-import { environmentCommand, environmentHelp } from './environments.js';
+import { environmentCommand } from './environments.js';
 import { createInterface } from 'node:readline/promises';
 import { captureSample, previewCapture, type SampleOptions } from '@freezeci/local';
-import { storageCommand, isLibrary, libraryHelp } from './library.js';
+
 import { ContractError } from '@freezeci/contracts/v1';
 import { preview, sanitized, projects, SetupError, advice, editorSchema } from '@freezeci/local';
-import { options, guide } from './setup.js';
+import { options } from './setup.js';
 export const version = '0.1.0-m1.4';
 export async function command(argv: readonly string[]) {
   const [first, second, third] = argv.filter((x) => x !== '--json');
   const setup =
-    first !== 'help' &&
+    !argv.includes('help') &&
     argv.some((x) => ['config', 'init', 'doctor', 'prepare', 'status'].includes(x)) &&
     !argv.some((x) => ['--help', '-h'].includes(x));
   if (
@@ -34,16 +35,21 @@ export async function command(argv: readonly string[]) {
     try {
       const index = argv.indexOf('--request-id');
       if (index >= 0) id = Id.parse(argv[index + 1]);
-      if ((argv.includes('--events') && argv.includes('--json')) || argv.includes('--apply'))
+      if (
+        argv.some((x, i) => x.startsWith('--') && argv.indexOf(x) !== i) ||
+        (argv.includes('--color') && argv.includes('--no-color')) ||
+        (argv.includes('--events') && argv.includes('--json')) ||
+        argv.includes('--apply')
+      )
         throw new Rejection('usage');
-      const options = setupOptions(
+      const chosen = options(
         argv.filter(
           (x, i) =>
             !(index >= 0 && (i === index || i === index + 1)) &&
             !['--events', '--verbose', '--ascii', '--color'].includes(x),
         ),
       );
-      const result = await api.projects(options, {
+      const result = await api.projects(chosen, {
         requestId: id,
         onEvent: (n) => {
           if (events) output += JSON.stringify(n) + '\n';
@@ -52,7 +58,16 @@ export async function command(argv: readonly string[]) {
       const json = argv.includes('--json');
       return {
         exit: result.exit,
-        stdout: events ? output.trim() : json ? JSON.stringify(result) : (result.data?.human ?? ''),
+        stdout: events
+          ? output.trim()
+          : json
+            ? JSON.stringify(result)
+            : display(
+                parse([
+                  '--help',
+                  ...argv.filter((x) => ['--ascii', '--color', '--no-color'].includes(x)),
+                ]),
+              ).result(result),
         stderr: events || json ? '' : (result.problem?.next ?? ''),
       };
     } catch (error) {
@@ -108,26 +123,6 @@ export async function command(argv: readonly string[]) {
   const abort = new AbortController();
   const stop = () => abort.abort();
   try {
-    if (
-      !args.length ||
-      (args.length === 1 && ['--help', 'help', '-h'].includes(args[0]!)) ||
-      (args.length === 2 &&
-        args[1] === '--help' &&
-        ['init', 'config', 'doctor', 'prepare', 'status'].includes(args[0]!))
-    )
-      return success(
-        guide +
-          libraryHelp +
-          environmentHelp +
-          '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
-        {
-          help:
-            guide +
-            libraryHelp +
-            environmentHelp +
-            '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
-        },
-      );
     if (args.length === 1 && ['--version', 'version', '-V'].includes(args[0]!))
       return success(version, { version });
     if (args.length === 2 && args[0] === 'config' && args[1] === 'schema')
@@ -195,16 +190,13 @@ export async function command(argv: readonly string[]) {
         result.child.kind === 'exit' ? result.child.code : result.child.kind === 'signal' ? 130 : 4,
       );
     }
-    if (isLibrary(args) && !args.includes('--approve')) {
-      process.once('SIGINT', stop);
-      return await storageCommand(argv, abort.signal);
-    }
     if (
       !args.some((a) => ['config', 'init', 'status', 'doctor', 'prepare'].includes(a)) ||
       args.includes('--approve')
     )
       throw new ContractError('unavailable-operation');
     const request = options(argv);
+    if (process.env.CI) request.interactive = false;
     process.once('SIGINT', stop);
     const result = await projects(request, abort.signal);
     return success(result.human, result.data, result.exit);

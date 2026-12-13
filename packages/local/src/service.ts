@@ -139,7 +139,11 @@ export function openService(options: LocalOptions = {}) {
       'preview',
     );
   }
-  async function apply(value: Envelope, opt: Execution = {}): Promise<Response> {
+  async function apply(
+    value: Envelope,
+    opt: Execution = {},
+    scope?: 'capture' | 'restore' | 'env',
+  ): Promise<Response> {
     const args = { ...opt };
     let id = identity(),
       command = 'operation apply';
@@ -158,6 +162,15 @@ export function openService(options: LocalOptions = {}) {
       const p = Envelope.parse(structuredClone(value));
       id = p.id;
       command = p.action.command;
+      if (
+        scope &&
+        !(scope === 'capture'
+          ? command === 'capture run' || command === 'ci run'
+          : scope === 'env'
+            ? command.startsWith('env ')
+            : command === 'restore')
+      )
+        throw new Rejection('denied');
       if (args.requestId !== undefined && args.requestId !== id) throw new Rejection('conflict');
       out = await withProvider(store.provider, () =>
         perform(
@@ -225,6 +238,7 @@ export function openService(options: LocalOptions = {}) {
     },
     capabilities,
     settings: () => ({ ...store }),
+    usingLibrary: <T>(fn: () => Promise<T>) => withProvider(store.provider, fn),
     projects: (o: ProjectOptions, opt: Owner = {}) =>
       read(
         'project',

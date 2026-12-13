@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { mkdtempSync, existsSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -46,6 +46,19 @@ describe('Local developer contract', () => {
     } finally {
       client.close();
     }
+  });
+  it('treats closed stdout as transport failure without retrying or throwing', async () => {
+    const child = spawn(process.execPath, ['apps/cli/dist/main.js', 'help', '--events'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const result = new Promise<number | null>((ok) => child.once('close', ok));
+    let errors = '';
+    child.stderr.on('data', (chunk) => {
+      errors += String(chunk);
+    });
+    child.stdout.destroy();
+    expect(await result).toBe(5);
+    expect(errors).not.toContain('EPIPE');
   });
   it('rejects unsafe flags and args before reading any credentials', () => {
     for (const line of [
@@ -146,9 +159,9 @@ describe('Local developer contract', () => {
       expect(() => accept(frames[0])).toThrow('cursor');
       const bad = await client.storage.initialize({
         requestId: 'private-canary',
-        onEvent: async () => {
+        onEvent: (async () => {
           throw Error('private-canary');
-        },
+        }) as unknown as (n: Notice) => void,
       });
       expect(JSON.stringify(bad)).not.toContain('private-canary');
       const ctrl = new AbortController();
@@ -216,6 +229,7 @@ describe('Local developer contract', () => {
       expect(
         (await client.operations.execute(p, { decide: turn, requestId: randomUUID() })).exit,
       ).toBe(6);
+      expect((await client.restores.execute(p, { decide: turn })).exit).toBe(3);
       expect(turn).not.toHaveBeenCalled();
       const now = vi.spyOn(Date, 'now').mockReturnValue(p.expires + 1);
       try {

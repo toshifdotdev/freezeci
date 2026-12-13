@@ -1,11 +1,12 @@
 import {
   openService,
   type Call,
+  type Execution,
   type Owner,
   type LocalOptions,
   type ProjectOptions,
 } from '@freezeci/local';
-import type { Change, Response, Issue } from '@freezeci/contracts/v1';
+import type { Change, Response, Issue, Envelope } from '@freezeci/contracts/v1';
 export type { Call, Execution, Owner, LocalOptions, ProjectOptions } from '@freezeci/local';
 export {
   Envelope,
@@ -49,6 +50,9 @@ export type Sample = {
 type Environment = Extract<Change, { generation: number }>;
 export function openLocal(options: LocalOptions = {}) {
   const service = openService(options);
+  const execute =
+    (group?: 'capture' | 'env' | 'restore') => (plan: Envelope, options?: Execution) =>
+      service.apply(plan, options, group);
   function project(command: string, settings: Project = {}, call: Owner = {}) {
     return service.projects(
       {
@@ -89,7 +93,7 @@ export function openLocal(options: LocalOptions = {}) {
           },
           c,
         ),
-      execute: service.apply,
+      execute: execute('capture'),
     },
     investigations: {
       list: service.investigations,
@@ -100,11 +104,11 @@ export function openLocal(options: LocalOptions = {}) {
       pin: (target: string, c?: Call) => service.plan({ command: 'pin', target }, c),
       unpin: (target: string, c?: Call) => service.plan({ command: 'unpin', target }, c),
     },
-    restores: { plan: service.restore, execute: service.apply },
+    restores: { plan: service.restore, execute: execute('restore') },
     environments: {
       list: service.copies,
       plan: (request: Environment, opt?: Call) => service.plan(request, opt),
-      execute: service.apply,
+      execute: execute('env'),
     },
     storage: {
       initialize: service.initialize,
@@ -121,7 +125,7 @@ export function openLocal(options: LocalOptions = {}) {
     automation: { enroll: service.enroll, revoke: service.revoke, list: service.grants },
     operations: {
       plan: service.plan,
-      execute: service.apply,
+      execute: execute(),
       list: service.activity,
       show: service.show,
       watch: service.watch,

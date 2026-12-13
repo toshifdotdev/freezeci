@@ -188,6 +188,13 @@ export function failure(
           : error instanceof Error && error.name === 'ZodError'
             ? 'usage'
             : 'internal';
+  if (
+    error instanceof Error &&
+    'code' in error &&
+    ['ENOENT', 'ENOTDIR', 'EACCES'].includes(String(error.code))
+  )
+    reason = 'unavailable';
+  if (['malformed-document', 'limit-exceeded'].includes(reason)) reason = 'usage';
   let [exit, code, , why, next] = groups.find((g) => g[2].includes(reason)) ?? groups.at(-1)!;
   if (error instanceof SetupError) {
     exit = 2;
@@ -196,6 +203,20 @@ export function failure(
     next = advice[error.issue];
   } else if (error instanceof StorageError) next = problem(error).action;
   else if (!groups.some((g) => g[2].includes(reason))) reason = 'internal';
+  if (reason === 'ambiguous') {
+    why = 'More than one item matches that name or prefix.';
+    next = 'Run freezeci list or freezeci env list and choose an exact ID.';
+  }
+  if (reason === 'missing-target') {
+    why = 'This action needs an explicit target outside a terminal.';
+    next = 'Select an exact ID from freezeci list or freezeci env list.';
+  }
+  if (reason === 'denied' && command === 'operation apply')
+    next = 'Check the exact plan, approval digest, unspent grant and protected handle.';
+  if (reason === 'unavailable' && command === 'list')
+    next = 'Check the selected library. Preview freezeci storage init only for a new library.';
+  if (reason === 'unavailable' && command === 'operation recover')
+    next = 'Use freezeci operation list to find the recorded request.';
   let status: OutcomeCode =
     exit === 130 ? 'cancelled' : exit === 6 ? 'conflict' : started ? 'failed' : 'blocked';
   if (['receipt-recovery', 'outcome-unknown', 'projection-repair'].includes(reason))
