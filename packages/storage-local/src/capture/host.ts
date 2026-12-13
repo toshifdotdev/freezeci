@@ -144,7 +144,7 @@ export async function supervise(
         outcome.expected,
         !!parent && e.policy.capture.retryComparison,
       );
-      if (action === 'skip') capture = 'skipped';
+      if (action === 'skip') capture = blocked ?? 'skipped';
       else if (action === 'unjoined') capture = 'unjoined';
       else if (row.issue) {
         capture = row.issue;
@@ -164,7 +164,8 @@ export async function supervise(
           action === 'comparison' ? parent : null,
           row.timing,
         );
-        capture = record.completeness;
+        capture = record.projected ? record.completeness : 'committed-repair-required';
+        if (!record.projected) errors.add('catalog');
         if (!parent && action === 'unexpected') parent = record.id;
       }
     } catch (err) {

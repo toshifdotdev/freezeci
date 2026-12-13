@@ -86,6 +86,7 @@ export async function verifyCapture(s: Session, c: Capture) {
       op.request.policyDigest !== c.policy ||
       op.selection !== sha(p.key) ||
       op.payload !== p.attempt ||
+      p.attempt !== c.attempt ||
       !authenticated(
         p.key,
         Buffer.from('freezeci.producer/1/' + op.digest + '/' + c.manifest),
@@ -116,6 +117,8 @@ export async function verifyCapture(s: Session, c: Capture) {
     !c.fixture &&
     (!c.producer ||
       doc.attempt.origin.checkout !== c.producer.revision ||
+      (doc.attempt.origin.kind === 'github-actions' &&
+        doc.attempt.origin.shard !== c.producer.shard) ||
       (doc.build.state === 'verified' &&
         (doc.build.image !== c.producer.image || doc.build.config !== c.producer.config)))
   )

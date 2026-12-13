@@ -83,7 +83,7 @@ export async function reserve(
     scope,
   });
   const db = make('database', Math.min(e.policy.limits.captureBytes, 24000000)),
-    image = make('image', 200000000),
+    image = make('image', Math.min(e.policy.limits.captureBytes, 200000000)),
     manifest = make('manifest', 262144, attempt.captureId);
   const prior = live(s.state).find(
     (c) =>
@@ -94,7 +94,9 @@ export async function reserve(
   const reuse = prior?.parts.find((b) => b.role === 'image');
   if (reuse) verifyObject(s.root, s.ring, reuse);
   const peak =
-    sizeOnDisk(manifest.size) + sizeOnDisk(db.size) + (reuse ? 0 : sizeOnDisk(image.size));
+    sizeOnDisk(manifest.size) +
+    sizeOnDisk(db.size) +
+    (reuse ? 0 : sizeOnDisk(Math.min(image.size, e.policy.limits.captureBytes - db.size)));
   room(s.root, s.state, peak);
   const binding = {
     approval: producer.approval,

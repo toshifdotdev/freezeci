@@ -49,7 +49,7 @@ async function checkStored(input: SampleOptions, ids: string[]) {
             doc.timing.before &&
               !doc.timing.after &&
               doc.timing.order === 'proved' &&
-              doc.timing.snapshotAt &&
+              doc.timing.snapshotAt === null &&
               doc.attempt.origin.checkout === revision,
             'timing',
           );
@@ -179,6 +179,8 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
   witness(
     a?.record &&
       b?.record &&
+      a.record.snapshotReceipt &&
+      b.record.snapshotReceipt &&
       a.record.completeness === 'complete' &&
       b.record.comparisonOf === a.record.id &&
       b.record.completeness === 'complete' &&

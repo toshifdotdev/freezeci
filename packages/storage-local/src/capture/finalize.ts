@@ -11,7 +11,7 @@ import { fail } from '../errors.js';
 import { attestation, type Producer, type Reservation } from './reserve.js';
 import { archive, type Prepared } from './archive.js';
 import type { boundary, Services, Metrics } from './boundary.js';
-import { elapsed, reason, stamp } from './process.js';
+import { elapsed, reason, stamp, reject } from './process.js';
 import type { Enrollment } from './profile.js';
 import type { Report } from './join.js';
 
@@ -75,16 +75,18 @@ export async function finalize(
         image = { ...shared, component: r.image.component };
       } else {
         const t = performance.now();
-        image = await store(
-          s.root,
-          s.ring,
-          r.image,
-          archive(p, (d) => {
+        const maximum = Math.min(r.image.size, policy.limits.captureBytes - (b.db?.size ?? 0));
+        if (maximum <= 0) reject('limit');
+        async function* bounded() {
+          let bytes = 0;
+          for await (const chunk of archive(p, (d) => {
             config = d.slice(7);
-          }),
-          nonce,
-          true,
-        );
+          })) {
+            if ((bytes += chunk.length) > maximum) reject('limit');
+            yield chunk;
+          }
+        }
+        image = await store(s.root, s.ring, { ...r.image, size: maximum }, bounded(), nonce, true);
         m.archive = elapsed(t);
       }
     } catch (error) {
@@ -224,20 +226,27 @@ export async function finalize(
   };
   await verifyCapture(s, capture);
   append(s, { type: 'commit', nonce, capture });
-  update(s.root, s.state);
-  if (drift(s.root, s.state) !== 'ok') fail('catalog');
+  let projected = false;
+  try {
+    update(s.root, s.state);
+    projected = drift(s.root, s.state) === 'ok';
+  } catch {
+    projected = false;
+  }
   m.publication = elapsed(publish);
   m.finalize = elapsed(start);
   return {
     id: capture.id,
     investigation: capture.investigation,
     comparisonOf,
+    projected,
+    snapshotReceipt: !!b.observed,
     completeness: doc.completeness,
     componentStatus: components.map((c) => ({
       role: c.role,
       ...(c.result.state === 'saved' ? { state: 'saved', size: c.result.bytes } : { ...c.result }),
     })),
-    issue: b.issue ?? imageIssue ?? null,
+    issue: projected ? (b.issue ?? imageIssue ?? null) : 'catalog',
     signature: 'verified',
     availability: 'verified-saved-components',
     logical: parts.reduce((n, x) => n + x.size, 0),

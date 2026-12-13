@@ -5,8 +5,12 @@ import { once } from 'node:events';
 import { childResult } from '../../packages/storage-local/dist/capture/host.js';
 
 const approve = async () => true;
+let phase = 'init';
 function check(actual: unknown): asserts actual {
-  if (!actual) throw Error('outcome-control');
+  if (!actual) {
+    console.log('M13 control mismatch', phase);
+    throw Error('outcome-control');
+  }
 }
 export async function outcomes(root: string, revision: string) {
   const config: SampleOptions = {
@@ -22,14 +26,25 @@ export async function outcomes(root: string, revision: string) {
   await initialize(config, approve);
   const api = library(config);
   try {
+    phase = 'limits';
     const plan = await api.plan({
       action: 'limits',
       limits: { capacity: 1024, minimumFree: 536870912, days: 7 },
     });
     await api.execute(plan, approve);
+    phase = 'baseline';
     const off = await captureSample({ ...config, enabled: false }, approve);
+    phase = 'quota';
     const on = await captureSample(config, approve);
     for (const observation of [off, on]) {
+      console.log(
+        'M13 control child',
+        observation.child.kind,
+        observation.child.kind === 'exit' ? observation.child.code : -1,
+        observation.attempts
+          .map((a) => [a.capture, a.status, a.cleanup, a.disposal].join('/'))
+          .join(','),
+      );
       check(observation.child.kind === 'exit' && observation.child.code === 1);
       check(
         observation.attempts.length === 1 &&
@@ -39,12 +54,19 @@ export async function outcomes(root: string, revision: string) {
       );
     }
     check(on.attempts[0]?.capture === 'quota' && !on.attempts[0].record);
+    phase = 'accounting';
     check(
       (await api.check()).healthy && !(await api.list()).length && !(await api.usage()).reserved,
     );
+    phase = 'custody';
     const locked = await captureSample(
       { ...config, retries: 1, provider: 'secret-service' },
       approve,
+    );
+    console.log(
+      'M13 control refusal',
+      locked.child.kind,
+      locked.attempts.map((a) => [a.status, a.capture].join('/')).join(','),
     );
     check(
       locked.child.kind === 'exit' &&
@@ -60,6 +82,9 @@ export async function outcomes(root: string, revision: string) {
     console.log(
       'M13 outcome zero-retry exit 1 and green-retry exit 0 retained with quota and provider refusal',
     );
+  } catch (err) {
+    console.log('M13 control failure', phase);
+    throw err;
   } finally {
     api.close();
   }

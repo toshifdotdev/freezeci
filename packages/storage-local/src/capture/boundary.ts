@@ -58,6 +58,7 @@ export async function boundary(
     order: 'unproved',
   };
   const start = performance.now();
+  let observed: string | null = null;
   let db: BlobRef | undefined,
     issue: string | undefined,
     identity = false;
@@ -71,7 +72,7 @@ export async function boundary(
       identity = true;
       db = await snapshot(services.source, abort, async (data, instant) => {
         timing.before = true;
-        timing.snapshotAt = instant;
+        observed = instant;
         const t = performance.now();
         const result = await store(s.root, s.ring, r.db, data, r.claim.nonce, true);
         m.encrypt = elapsed(t);
@@ -98,5 +99,5 @@ export async function boundary(
     timing.cleanupEnd = stamp();
     m.boundary = elapsed(start);
   }
-  return { timing, db, issue, identity };
+  return { timing, db, issue, identity, observed };
 }
