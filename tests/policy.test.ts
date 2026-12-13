@@ -68,6 +68,43 @@ describe('closed M0 policy', () => {
   ])('blocks untrusted workflow %o', (change) => {
     expect(() => originFrom({ ...approved, ...change }, sha, null)).toThrow('FZ-PERM');
   });
+  const dispatch = {
+    ...approved,
+    GITHUB_REPOSITORY: 'toshifdotdev/freezeci',
+    FREEZECI_APPROVED_REPOSITORY: 'toshifdotdev/freezeci',
+    GITHUB_REPOSITORY_ID: '1494777878',
+    GITHUB_REPOSITORY_OWNER_ID: '222249489',
+    GITHUB_ACTOR_ID: '222249489',
+    GITHUB_ACTOR: 'toshifdotdev',
+    GITHUB_TRIGGERING_ACTOR: 'toshifdotdev',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_REF_PROTECTED: 'false',
+    GITHUB_WORKFLOW_REF: 'toshifdotdev/freezeci/.github/workflows/m0.yml@refs/heads/main',
+    RUNNER_ENVIRONMENT: 'github-hosted',
+    FREEZECI_APPROVED_SHA: sha,
+  };
+  it('accepts a reviewed public M0 revision on the owner dispatch', () => {
+    expect(originFrom(dispatch, sha, 'main')).toMatchObject({
+      kind: 'github-actions',
+      checkout: sha,
+      branch: 'main',
+    });
+  });
+  it.each([
+    { GITHUB_REPOSITORY_ID: '1' },
+    { GITHUB_REPOSITORY_OWNER_ID: '1' },
+    { GITHUB_ACTOR_ID: '1' },
+    { GITHUB_ACTOR: 'other' },
+    { GITHUB_TRIGGERING_ACTOR: 'other', GITHUB_REF_PROTECTED: 'true' },
+    { GITHUB_EVENT_NAME: 'pull_request_target' },
+    { GITHUB_REF: 'refs/heads/other' },
+    { GITHUB_WORKFLOW_REF: 'unrelated' },
+    { RUNNER_ENVIRONMENT: 'self-hosted' },
+    { FREEZECI_APPROVED_SHA: '' },
+    { FREEZECI_APPROVED_SHA: 'b'.repeat(40) },
+  ])('rejects changed public workflow identity %o', (change) => {
+    expect(() => originFrom({ ...dispatch, ...change }, sha, 'main')).toThrow('FZ-PERM');
+  });
   it('excludes ambient credentials and overrides', () => {
     expect(Object.keys(cleanEnvironment())).not.toContain('GITHUB_TOKEN');
     expect(cleanEnvironment()).not.toHaveProperty('DOCKER_HOST');

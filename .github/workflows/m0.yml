@@ -1,0 +1,119 @@
+name: M0 handoff
+run-name: M0 synthetic handoff at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed main commit (full 40-character SHA)
+        type: string
+        required: true
+      approve:
+        description: Run the synthetic capture and restoration suite on this runner
+        type: boolean
+        required: true
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m0-public-proof
+  cancel-in-progress: false
+
+jobs:
+  handoff:
+    if: >-
+      inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      FREEZECI_APPROVED_REPOSITORY: toshifdotdev/freezeci
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m0-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build, typecheck, lint, format and unit test
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm check
+      - name: Install the pinned headless browser
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Prepare the disposable runner's Docker image store
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            file=/etc/docker/daemon.json
+            if sudo test -f "$file"; then sudo cat "$file"; else echo '{}'; fi |
+              jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+            sudo dockerd --validate --config-file="$RUNNER_TEMP/daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+            sudo systemctl restart docker
+          fi
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
+          docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+          docker compose version
+          docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify prerequisites and sign the prepared build
+        run: |
+          node apps/cli/dist/index.js doctor --json
+          node apps/cli/dist/index.js prepare --approve --json
+      - name: Capture attempt zero and preserve the test exit
+        id: capture
+        run: node apps/cli/dist/index.js capture --approve --json > "$RUNNER_TEMP/capture.json"
+      - name: Check the signature and Actions attempt separately
+        if: ${{ !cancelled() && steps.capture.outcome != 'skipped' }}
+        run: node scripts/runner-review.ts
+      - name: Exercise the full handoff, viewer and schema rejection
+        env:
+          FREEZECI_M0_APPROVE: '1'
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          pnpm test:integration
+      - name: Run live negative controls
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          node scripts/faults.ts --approve
+      - name: Warm up one unmeasured pair
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          node scripts/proof.ts --approve --pairs 1
+      - name: Measure twenty pairs and forty restores
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          node scripts/proof.ts --approve --pairs 20
+      - name: Recheck signed copies and report aggregate measurements
+        run: |
+          series="$(jq -r 'select(.count == 20) | .experiment' .m0/series/*/results.json)"
+          node scripts/review-proof.ts --series "$series" > "$RUNNER_TEMP/review.json"
+          jq -e '.count == 20 and .verifiedReports == 40 and .recheckedSignedCopies == 40' "$RUNNER_TEMP/review.json"
+          {
+            echo '### M0 synthetic measurements'
+            echo 'Single runner, local copies, durations in milliseconds and sizes in bytes.'
+            echo
+            echo '```json'
+            jq '{count,startedAt,endedAt,reportSha256,verifiedReports,recheckedSignedCopies,metrics,details}' "$RUNNER_TEMP/review.json"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"

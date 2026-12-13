@@ -19,3 +19,47 @@ it('keeps CI opt-in, read-only, pinned and local', () => {
   expect(text).toContain(POSTGRES);
   expect(job.steps.at(-1)['continue-on-error']).toBe(true);
 });
+
+it('limits costly CI to the owner, public repository and reviewed main revision', () => {
+  const source = readFileSync('.github/workflows/m0.yml', 'utf8');
+  const workflow = parse(source);
+  expect(Object.keys(workflow.on)).toEqual(['workflow_dispatch']);
+  expect(workflow.on.workflow_dispatch.inputs.approve.default).toBe(false);
+  expect(workflow.on.workflow_dispatch.inputs.revision.required).toBe(true);
+  expect(workflow.permissions).toEqual({ contents: 'read' });
+  expect(Object.keys(workflow.jobs)).toEqual(['handoff']);
+  const job = workflow.jobs.handoff;
+  expect(job['runs-on']).toBe('ubuntu-24.04');
+  for (const guard of [
+    'inputs.approve',
+    'inputs.revision == github.sha',
+    "github.ref == 'refs/heads/main'",
+    "github.repository == 'toshifdotdev/freezeci'",
+    "github.repository_id == '1494777878'",
+    "github.repository_owner_id == '222249489'",
+    'github.event.repository.private == false',
+    'github.actor_id == github.repository_owner_id',
+    "github.actor == 'toshifdotdev'",
+    'github.triggering_actor == github.actor',
+  ])
+    expect(job.if).toContain(guard);
+  for (const step of job.steps) {
+    if (step.uses) expect(step.uses).toMatch(/^actions\/(checkout|setup-node)@[a-f0-9]{40}$/);
+    expect(step['continue-on-error']).toBeUndefined();
+  }
+  expect(job.steps[0].with['persist-credentials']).toBe(false);
+  expect(job.steps[1].with['package-manager-cache']).toBe(false);
+  expect(source).not.toMatch(
+    /upload-artifact|pull_request|secrets\.|id-token:|actions\/cache|docker push/,
+  );
+  for (const term of [
+    BASE,
+    POSTGRES,
+    'pnpm check',
+    'pnpm test:integration',
+    'scripts/faults.ts',
+    '--pairs 20',
+    'scripts/review-proof.ts',
+  ])
+    expect(source).toContain(term);
+});

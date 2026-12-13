@@ -3,6 +3,27 @@ import { execute } from './process.js';
 import { fail } from './errors.js';
 import { validated } from './files.js';
 
+// Restrict the public proof to an owner-dispatched, reviewed commit. Other
+// deployments retain the protected-branch requirement. These checks catch
+// accidental runs. The workflow must enforce the same boundary before checkout.
+function authorizedRef(env: NodeJS.ProcessEnv, checkout: string | null): boolean {
+  if (env.GITHUB_REPOSITORY !== 'toshifdotdev/freezeci') return env.GITHUB_REF_PROTECTED === 'true';
+  return (
+    env.GITHUB_REPOSITORY_ID === '1494777878' &&
+    env.GITHUB_REPOSITORY_OWNER_ID === '222249489' &&
+    env.GITHUB_ACTOR_ID === env.GITHUB_REPOSITORY_OWNER_ID &&
+    env.GITHUB_ACTOR === 'toshifdotdev' &&
+    env.GITHUB_TRIGGERING_ACTOR === env.GITHUB_ACTOR &&
+    env.GITHUB_REF === 'refs/heads/main' &&
+    env.GITHUB_REF_NAME === 'main' &&
+    env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0.yml@refs/heads/main' &&
+    env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    checkout !== null &&
+    /^[a-f0-9]{40}$/.test(checkout) &&
+    env.FREEZECI_APPROVED_SHA === checkout
+  );
+}
+
 export function originFrom(
   env: NodeJS.ProcessEnv,
   checkout: string | null,
@@ -29,7 +50,7 @@ export function originFrom(
   if (
     env.GITHUB_ACTIONS !== 'true' ||
     env.GITHUB_EVENT_NAME !== 'workflow_dispatch' ||
-    env.GITHUB_REF_PROTECTED !== 'true' ||
+    !authorizedRef(env, checkout) ||
     env.GITHUB_REF_TYPE !== 'branch' ||
     env.GITHUB_SHA !== checkout ||
     env.RUNNER_OS !== 'Linux' ||
@@ -40,7 +61,7 @@ export function originFrom(
     fail(
       'PERM',
       'Untrusted workflow',
-      'Require an explicitly approved protected-branch manual workflow with a matching checkout.',
+      'Require a trusted manual workflow and matching checkout on the approved ref.',
     );
   return validated(
     Origin,
