@@ -1,0 +1,327 @@
+import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import {
+  Change,
+  Envelope,
+  canonical,
+  Id,
+  type Decision,
+  type Confirm,
+  type Response,
+  type Observer,
+  type Stage,
+  Notice,
+} from '@freezeci/contracts/v1';
+import { restoring } from '../restore/api.js';
+import { progress, type Experiment } from '../restore/types.js';
+import { projects } from '../restore/profiles.js';
+import { origin } from '../capture/profile.js';
+import { captureSelected, previewCapture, type SampleOptions } from '../capture/sample.js';
+import { propose, claimFor, type Command } from '../authorization.js';
+import { execute } from '../mutations.js';
+import { authenticated, signature, sha, unlock, type Provider } from '../keys.js';
+import { homePath } from '../files.js';
+import { session, type Session } from '../ledger.js';
+import { locked } from '../database.js';
+import { fail } from '../errors.js';
+import { get, permission, register, mark, brief, start, push, valid, eligible } from './records.js';
+export type Store = { home: string; provider: Provider };
+export type Run = { decide?: Decision; grant?: string; onEvent?: Observer; signal: AbortSignal };
+type Seed = Pick<Envelope, 'id' | 'scope' | 'created' | 'owner'>;
+export function access<T>(o: Store, write: boolean, fn: (s: Session) => Promise<T>) {
+  const root = homePath(o.home);
+  return session(root, o.provider, write, fn, (id) => unlock(o.provider, id));
+}
+const machine = () => sha(readFileSync('/etc/machine-id'));
+const proof = (digest: string) => Buffer.from('freezeci.local-plan/1/' + digest);
+const admin = (a: Change): Command['action'] =>
+  a.command === 'cleanup' ? 'remove' : (a.command.split(' ').at(-1) as Command['action']);
+async function prepare(o: Store, s: Session, a: Change, b: Seed) {
+  const { id, scope, owner, created } = b;
+  if (a.command === 'capture run' || a.command === 'ci run') {
+    const input: SampleOptions = {
+      ...o,
+      project: a.project,
+      revision: a.revision,
+      mode: a.command === 'ci run' ? 'ci' : 'local',
+      retries: a.retries,
+      shard: a.shard,
+      enabled: true,
+    };
+    const { home, ...plan } = await previewCapture(input);
+    if (home !== s.root || s.ring.revoked.includes(s.ring.signer.id)) fail('denied');
+    const source = input.mode === 'ci' ? origin(input, process.env) : null;
+    const details = { ...plan, source, signer: s.ring.signer.id, execution: id };
+    return {
+      details,
+      project: projects[a.project].definition.projectId,
+      run: async (signal: AbortSignal) => {
+        progress.getStore()?.('capture');
+        return captureSelected(
+          input,
+          async (review) =>
+            review.enabled &&
+            review.principal === s.principal &&
+            review.library === s.id &&
+            review.head === s.state.hash &&
+            review.epoch === s.ring.epoch &&
+            review.signer === details.signer &&
+            review.profile === plan.profile &&
+            review.policy === plan.policy &&
+            review.execution === id &&
+            (!source || canonical(source) === canonical(review.source)) &&
+            Date.now() < created + 300000,
+          signal,
+          id,
+        );
+      },
+    };
+  }
+  if (a.command === 'restore' || a.command.startsWith('env ')) {
+    const intent: Experiment =
+      a.command === 'restore'
+        ? { action: 'restore', capture: a.target, mode: a.mode, idleMinutes: a.idleMinutes }
+        : 'generation' in a
+          ? {
+              action: a.command.slice(4) as Exclude<Experiment['action'], 'restore'>,
+              copy: a.target,
+              generation: a.generation,
+            }
+          : fail('unsupported');
+    const api = restoring(o, { operation: id, copy: scope, issued: created, owner });
+    const view = await api.preview(intent);
+    if (view.result !== 'preview') {
+      api.close();
+      throw new Rejection(view.reason);
+    }
+    return {
+      project: view.plan.project,
+      details: view.plan,
+      run: async (signal: AbortSignal) => {
+        try {
+          return await api.apply(
+            view.plan,
+            async (actual) => actual.digest === view.plan.digest,
+            signal,
+          );
+        } finally {
+          api.close();
+        }
+      },
+      close: () => api.close(),
+    };
+  }
+  const cmd: Command = {
+    action: admin(a),
+    requestId: id,
+    ...('target' in a ? { target: a.target } : {}),
+    ...('limits' in a ? { limits: a.limits } : {}),
+  };
+  const plan = await propose(s, cmd, { nonce: id, issued: created });
+  return {
+    details: plan,
+    project: plan.details.project,
+    run: async (signal: AbortSignal) => {
+      const authorize = await claimFor(plan, async () => true, signal);
+      return locked(o.home, true, () =>
+        access(o, true, (current) => execute(current, plan, cmd, authorize)),
+      );
+    },
+  };
+}
+export class Rejection extends Error {
+  constructor(public readonly reason: string) {
+    super(reason);
+  }
+}
+function validate(s: Session, p: Envelope) {
+  const { digest, signature: seal, ...body } = p;
+  if (sha(canonical(body)) !== digest || !authenticated(s.ring.ledger.pub, proof(digest), seal))
+    fail('untrusted');
+  if (p.home !== sha(s.root) || p.machine !== machine()) fail('denied');
+  valid(s, p);
+}
+function seed(s: Session, a: Change, id: string): Seed {
+  const existing = 'generation' in a ? s.state.work.get(a.target) : undefined;
+  return {
+    id,
+    created: Date.now(),
+    scope:
+      existing?.copy ??
+      (a.command === 'restore'
+        ? randomUUID()
+        : 'target' in a && Id.safeParse(a.target).success
+          ? a.target
+          : id),
+    owner: existing?.owner ?? randomUUID(),
+  };
+}
+export async function proposeChange(o: Store, value: Change, id: string) {
+  const a = Change.parse(value);
+  Id.parse(id);
+  return access(o, false, async (s) => {
+    if (get(s, id)) fail('conflict');
+    const b = seed(s, a, id);
+    const prep = await prepare(o, s, a, b);
+    prep.close?.();
+    const body = {
+      schema: 'freezeci.local-plan/1',
+      ...b,
+      action: a,
+      expires: b.created + 300000,
+      principal: s.principal,
+      library: s.id,
+      project: prep.project,
+      machine: machine(),
+      home: sha(s.root),
+      head: s.state.hash,
+      epoch: s.ring.epoch,
+      details: prep.details,
+    };
+    const digest = sha(canonical(body));
+    return Envelope.parse({
+      ...body,
+      digest,
+      signature: signature(s.ring.ledger.private, proof(digest)),
+    });
+  });
+}
+export async function enroll(
+  o: Store,
+  value: Envelope,
+  confirm: Confirm | undefined,
+  signal: AbortSignal,
+) {
+  const p = Envelope.parse(value);
+  eligible(p);
+  const id = randomUUID();
+  await access(o, false, async (s) => {
+    validate(s, p);
+  });
+  await permission(
+    confirm,
+    'automation enroll',
+    p.id,
+    { plan: p, grant: id, uses: 1, handle: 'protected descriptor 5' },
+    signal,
+    p.expires,
+  );
+  return locked(o.home, true, () =>
+    access(o, true, async (s) => {
+      validate(s, p);
+      if (signal.aborted) fail('cancelled');
+      return register(s, p, id);
+    }),
+  );
+}
+export async function control(
+  o: Store,
+  action: 'cancel' | 'revoke',
+  id: string,
+  confirm: Confirm | undefined,
+  signal: AbortSignal,
+) {
+  return access(o, true, async (s) => {
+    const item = get(s, id);
+    if (!item) fail('unavailable');
+    if ((action === 'cancel') !== (item.kind === 'operation')) fail('denied');
+    await permission(confirm, action, id, { ...brief(item), digest: item.digest }, signal);
+    return mark(s, id, action, item.digest);
+  });
+}
+export type LiveResult = Awaited<ReturnType<Awaited<ReturnType<typeof prepare>>['run']>>;
+export function notify(onEvent: Observer | undefined, event: Notice) {
+  try {
+    onEvent?.(structuredClone(event));
+  } catch {
+    /* Transport loss cannot authorize a repeat. */
+  }
+}
+export async function perform(
+  o: Store,
+  value: Envelope,
+  run: Run,
+  resolve: (v: LiveResult) => Response,
+  reject: (error: unknown) => Response,
+) {
+  const p = Envelope.parse(value);
+  if (!!run.decide === (run.grant !== undefined)) fail('denied');
+  if (run.grant !== undefined) {
+    Id.parse(run.grant);
+    eligible(p);
+  }
+  await access(o, false, async (s) => {
+    const prev = get(s, p.id);
+    if (prev) {
+      if (
+        prev.kind !== 'operation' ||
+        prev.digest !== p.digest ||
+        prev.command !== p.action.command
+      )
+        fail('conflict');
+      throw new Rejection('replayed');
+    }
+    validate(s, p);
+  });
+  if (run.signal.aborted) fail('cancelled');
+  if (run.decide && (await run.decide(structuredClone(p))) !== true)
+    fail(run.signal.aborted ? 'cancelled' : 'denied');
+  return access(o, true, async (s) => {
+    validate(s, p);
+    const prepared = await prepare(o, s, p.action, p);
+    try {
+      if (prepared.project !== p.project || canonical(prepared.details) !== canonical(p.details))
+        fail('conflict');
+      if (run.signal.aborted) fail('cancelled');
+      start(s, p, run.grant);
+      const stop = new AbortController(),
+        signal = AbortSignal.any([stop.signal, run.signal]);
+      const timer = setInterval(() => {
+        try {
+          const r = get(s, p.id);
+          if (r?.kind !== 'operation' || r.cancel) stop.abort();
+        } catch {
+          stop.abort();
+        }
+      }, 250);
+      timer.unref();
+      const begin = performance.now();
+      let sequence = 0;
+      const emit = (stage: Stage, result: Response | null = null) => {
+        const event = Notice.parse({
+          schema: 'freezeci.progress/1',
+          operation: p.id,
+          stage,
+          sequence: sequence + 1,
+          elapsedMs: Math.round(performance.now() - begin),
+          terminal: !!result,
+          result,
+        });
+        if (push(s, event)) stop.abort();
+        sequence++;
+        notify(run.onEvent, event);
+      };
+      try {
+        let answer: Response;
+        try {
+          emit('authorized');
+          const data = await progress.run(emit, () => prepared.run(signal));
+          answer = resolve(data);
+        } catch (error) {
+          answer = reject(error);
+        }
+        try {
+          emit('finished', answer);
+        } catch {
+          const lost = reject(new Rejection('receipt-recovery'));
+          return { ...lost, exit: answer.exit === 0 ? lost.exit : answer.exit, data: answer.data };
+        }
+        return answer;
+      } finally {
+        clearInterval(timer);
+      }
+    } finally {
+      prepared.close?.();
+    }
+  });
+}

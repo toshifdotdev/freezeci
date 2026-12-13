@@ -77,10 +77,19 @@ export async function captureSample(
   approve: (review: SampleReview) => Promise<boolean>,
   signal: AbortSignal = new AbortController().signal,
 ) {
+  return captureSelected(options, approve, signal);
+}
+export async function captureSelected(
+  options: SampleOptions,
+  approve: (review: SampleReview) => Promise<boolean>,
+  signal: AbortSignal,
+  id?: string,
+) {
   const input = structuredClone(options);
   validate(input);
   try {
     const e = await reviewTarget(input);
+    if (id) e.executionId = id;
     const plan = await previewCapture(input);
     const key = issuer();
     let master: Buffer | undefined;
