@@ -1,6 +1,8 @@
 # Verification workflows
 
-For M1.2 use [setup verification](../.github/workflows/m1-2.yml) on the exact reviewed main SHA. It includes all M1.1 checks, terminal interactions against disposable fixtures, directory and file failures, recovery and seven private package consumers. No cloud access or artifact upload.
+For M1.4 use [library verification](../.github/workflows/m1-4.yml) on the approved main commit. It preserves prior checks, installs a disposable Linux credential service on standard Ubuntu, verifies generated fixtures and runs eight offline private package installations. No evidence upload or cloud permissions. Authorization applies only to manual verification of the reviewed revision. Use fresh disposable homes. See [storage and trust](../docs/library.md).
+
+For historical M1.2 use [setup verification](../.github/workflows/m1-2.yml) on the exact reviewed main SHA. It includes all M1.1 checks, terminal interactions against disposable fixtures, directory and file failures, recovery and seven private package consumers. No cloud access or artifact upload.
 
 For [M1.1](../docs/m1-1.md) use only [workspace verification](../.github/workflows/m1-1.yml). Review the full main SHA, confirm the public repository and owner, then select that revision and approve the manual check. It uses a single standard Ubuntu runner, a frozen install, strict build and tests, graph checks and a separate disposable offline consumer. No artifacts, transfer jobs, cloud identity, cache restoration or deployment. A skipped job is not verification. Use a new dispatch for a correction.
 
