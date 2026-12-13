@@ -1,0 +1,11 @@
+# Runner review boundary
+
+The [manual workflow template](m0.github-actions.yml.example) is inert. It expects the toolkit alone at repository root, an approved protected branch, a freshly provisioned Linux AMD64 runner, the exact allowlisted repository in `FREEZECI_APPROVED_REPOSITORY` and deliberate consent. It pins [checkout](https://github.com/actions/checkout/commit/3d3c42e5aac5ba805825da76410c181273ba90b1) and [setup-node](https://github.com/actions/setup-node/commit/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce). The test step returns the Playwright exit code. The local verification step is separately reported and allowed to fail. The source uses the real checked-out commit and [workflow run and attempt identifiers](https://docs.github.com/en/actions/reference/workflows-and-actions/variables). PR 184 is a scenario label.
+
+Do not enable a workflow, publish code or transfer files on the local M0 authorization. A completed local template run would still lose its files when the runner disappears. For a future owner-approved test, review these changes first.
+
+1. Confirm the specific private repository, protected workflow, spending limit, storage owner, readers and retention. [Repository readers can access GitHub artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts). If that set exceeds the approved recipients, stop. Never silently choose a different destination.
+2. Approve a transfer policy for that single run. Independently authenticate the producer fingerprint through a trusted record. Limit the transfer to the verified flat attempt directory. Do not transfer runner scratch files, private keys, customer credentials, unrelated attachments or caches. Use approved encryption for sensitive material. Validate that a denied user cannot retrieve it. A provider error must stay separate from the original test result.
+3. Record the exact provider receipt, available components, actual expiry, bytes and job delta. Confirm the runner has terminated. Arrange a separate participant and clean machine, following the [receiver guide](../docs/receiver.md). Use the [controlled protocol](../docs/protocol.md) for the blinded comparison. Record failures as well as successes.
+
+No provider, grant or expiration behavior has been exercised by local tests. This milestone has no hosted identity service.

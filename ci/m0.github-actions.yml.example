@@ -1,0 +1,50 @@
+# Review-only. This file is outside .github/workflows and never uploads evidence.
+name: FreezeCI M0 local runner rehearsal
+on:
+  workflow_dispatch:
+    inputs:
+      approve:
+        description: Run only the isolated synthetic fixture on this protected branch
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  checkout-proof:
+    if: >-
+      inputs.approve && github.ref_protected && github.ref_type == 'branch' &&
+      github.repository == vars.FREEZECI_APPROVED_REPOSITORY
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      FREEZECI_APPROVED_REPOSITORY: ${{ vars.FREEZECI_APPROVED_REPOSITORY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the local toolchain
+        run: |
+          npm install --prefix "$RUNNER_TEMP/m0-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Verify the workspace
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm check
+          pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Prepare pinned images
+        run: |
+          docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+          pnpm m0 prepare --approve
+      - name: Run PR 184 with the original Playwright exit code
+        id: checkout
+        run: pnpm m0 capture --approve --json
+      - name: Check the local reference even when the test step failed
+        if: ${{ !cancelled() && steps.checkout.outcome != 'skipped' }}
+        continue-on-error: true
+        run: node scripts/runner-review.ts
