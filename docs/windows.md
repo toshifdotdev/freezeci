@@ -1,5 +1,7 @@
 # Windows controller rehearsal
 
+**Historical local setup.** The [owner's CI policy](../ci/README.md) places integration and all time-consuming checks on GitHub Actions. Keep local checks quick. The following commands document the earlier controlled Windows rehearsal and are available for separately authorized diagnosis.
+
 The target handoff uses Linux AMD64. Windows can control a local Docker Desktop daemon running Linux AMD64 containers for a separate rehearsal. Do not use Docker's internal WSL distribution as a second machine.
 
 ## Use the installed tools in this workspace
@@ -41,4 +43,4 @@ Read the two separate outcomes. Verify that the first failure is signed, its mar
 - Keep free disk space on both the Windows system volume and the evidence volume. The browser, Docker Desktop, paging and the toolkit may use different disks. Run one suite at a time, on an otherwise idle machine. Do not use global Docker cleanup to manufacture an empty cache.
 - Use a private local NTFS directory. The tool can set restricted access when it creates a new home. It refuses a broadly accessible existing home. If a different Windows account cannot inspect the local rehearsal, use the approved handoff path and independent key verification. Do not relax access on the producer directory.
 - If a Docker operation exceeds its budget, retain the report. Inspect the exact signed environment receipt before scoped cleanup. A failed setup provides no test measurement. A failed trial cannot count as a successful pair.
-- Keep browser prerequisites and the two pinned public images cached to run without a provider. A later integration run needs the explicit one-command approval described in the main guide.
+- Keep browser prerequisites and the two pinned public images cached to run without a provider. Use the approved GitHub Actions dispatch for integration and benchmark runs.

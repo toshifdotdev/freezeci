@@ -56,6 +56,7 @@ jobs:
           echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Build, typecheck, lint, format and unit test
         run: |
+          unset GITHUB_STEP_SUMMARY
           pnpm install --frozen-lockfile
           pnpm check
       - name: Install the pinned headless browser
@@ -109,12 +110,17 @@ jobs:
         run: |
           series="$(jq -r 'select(.count == 20) | .experiment' .m0/series/*/results.json)"
           node scripts/review-proof.ts --series "$series" > "$RUNNER_TEMP/review.json"
-          jq -e '.count == 20 and .verifiedReports == 40 and .recheckedSignedCopies == 40' "$RUNNER_TEMP/review.json"
+          jq -e '
+            .count == 20 and .verifiedReports == 40 and .recheckedSignedCopies == 40 and
+            .origin.kind == "github-actions" and .origin.checkout == env.GITHUB_SHA and
+            .origin.providerRun == env.GITHUB_RUN_ID and .origin.job == env.GITHUB_JOB and
+            .origin.workflowAttempt == (env.GITHUB_RUN_ATTEMPT | tonumber)
+          ' "$RUNNER_TEMP/review.json"
           {
             echo '### M0 synthetic measurements'
             echo 'Single runner, local copies, durations in milliseconds and sizes in bytes.'
             echo
             echo '```json'
-            jq '{count,startedAt,endedAt,reportSha256,verifiedReports,recheckedSignedCopies,metrics,details}' "$RUNNER_TEMP/review.json"
+            jq '{count,startedAt,endedAt,reportSha256,origin,setupMs,machine,environment,verifiedReports,recheckedSignedCopies,metrics,details}' "$RUNNER_TEMP/review.json"
             echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"

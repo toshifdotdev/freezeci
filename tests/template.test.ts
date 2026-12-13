@@ -47,6 +47,13 @@ it('limits costly CI to the owner, public repository and reviewed main revision'
     if (step.uses) expect(step.uses).toMatch(/^actions\/(checkout|setup-node)@[a-f0-9]{40}$/);
     expect(step['continue-on-error']).toBeUndefined();
   }
+  expect(
+    job.steps.find((step: { run?: string }) => step.run?.includes('pnpm check')).run,
+  ).toContain('unset GITHUB_STEP_SUMMARY');
+  expect(job.steps.at(-1).run).toContain('.origin.providerRun == env.GITHUB_RUN_ID');
+  expect(job.steps.at(-1).run).toContain(
+    '.origin.workflowAttempt == (env.GITHUB_RUN_ATTEMPT | tonumber)',
+  );
   expect(job.steps[0].with['persist-credentials']).toBe(false);
   expect(job.steps[1].with['package-manager-cache']).toBe(false);
   expect(source).not.toMatch(

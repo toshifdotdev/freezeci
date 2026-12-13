@@ -73,6 +73,8 @@ The machine owner controls local deletion. There is no automatic expiry or autom
 
 ## Checks and experiments
 
+Use [GitHub Actions](ci/README.md) for the full suite. The following commands document the individual stages for review. On the development machine, limit checks to focused offline tests.
+
 ```sh
 pnpm check
 FREEZECI_M0_APPROVE=1 pnpm test:integration

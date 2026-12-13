@@ -56,11 +56,14 @@ vi.mock('../packages/engine/dist/process.js', async (importOriginal) => {
 let parent: string;
 let home: string;
 beforeAll(async () => {
+  // Mock failures are not real job results.
+  vi.stubEnv('GITHUB_STEP_SUMMARY', undefined);
   parent = await mkdtemp(join(tmpdir(), 'fz-start-'));
   home = join(parent, 'private');
   await initKeys(home);
 });
 afterAll(async () => {
+  vi.unstubAllEnvs();
   await rm(parent, { recursive: true, force: true });
 });
 

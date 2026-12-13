@@ -1,3 +1,5 @@
+import { checkedTrial, checkSignedAttempt, passingChecks } from '../scripts/review-records.ts';
+import { restoreChecks } from '../packages/engine/dist/restore.js';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { cleanEnvironment, execute } from '../packages/engine/dist/process.js';
@@ -160,6 +162,108 @@ describe('immutable, bounded, authenticated local handoff', () => {
   });
   afterAll(async () => {
     await rm(parent, { recursive: true, force: true });
+  });
+  it('separates a signed attempt from incomplete, stale or mismatched proof receipts', async () => {
+    const origin: Manifest['origin'] = {
+      ...m.origin,
+      kind: 'github-actions',
+      repository: 'sample/checkout',
+      checkout: 'a'.repeat(40),
+      branch: 'main',
+      providerRun: '1209',
+      workflowAttempt: 2,
+      job: 'handoff',
+    };
+    const sampleRun = { ...m, origin, assertionReached: true };
+    const signed = await seal(receiver, sampleRun, parts, await localSigner(root));
+    const { review } = await examine(evidencePath(receiver, m.attempt.captureId), key);
+    const attempt = {
+      retry: 0,
+      marker: m.attempt.marker,
+      testId: m.attempt.testId,
+      chromium: m.runtime.chromium,
+      stateMatches: true,
+      markerVisible: true,
+      markerGone: true,
+      cleanupAt: clock,
+      startedAt: clock,
+      outcome: 'failed',
+      assertion: true,
+      ordered: true,
+      capture: 'complete',
+      captureId: m.attempt.captureId,
+      manifestSha256: signed.manifestSha256,
+      storedBytes: signed.storedBytes,
+      exportMs: 1,
+    };
+    const retry = {
+      ...attempt,
+      retry: 1,
+      marker: markerFor(m.attempt.runId, 1),
+      outcome: 'passed',
+      assertion: false,
+      ordered: null,
+      capture: 'skipped',
+      captureId: null,
+      manifestSha256: null,
+      storedBytes: 0,
+      exportMs: null,
+    };
+    const input = {
+      runId: m.attempt.runId,
+      origin,
+      project: 'fzm0' + '1'.repeat(32),
+      durationMs: 5,
+      stageMs: 1,
+      finalizeMs: 1,
+      sourceRemoved: true,
+      runExit: 0,
+      testStatus: 'finished',
+      baseline: false,
+      fault: 'none',
+      issues: [],
+      imageId: m.build.imageId,
+      inputSha256: m.build.inputSha256,
+      attempts: [attempt, retry],
+    };
+    const run = checkedTrial(input, origin, false);
+    expect(() => checkSignedAttempt(run, review)).not.toThrow();
+    for (const change of [
+      { origin: { ...origin, workflowAttempt: 1 } },
+      { testStatus: undefined },
+      { sourceRemoved: false },
+      { issues: ['finalization failed'] },
+      { attempts: [attempt] },
+      { attempts: [{ ...attempt, capture: 'partial' }, retry] },
+      { attempts: [attempt, { ...retry, captureId: attempt.captureId }] },
+      { attempts: [attempt, { ...retry, testId: 'other-test' }] },
+    ])
+      expect(() => checkedTrial({ ...input, ...change }, origin, false)).toThrow();
+    expect(() => checkSignedAttempt(run, { ...review, authenticated: false })).toThrow();
+    expect(() =>
+      checkSignedAttempt(run, {
+        ...review,
+        availability: { ...review.availability, trace: 'missing' },
+      }),
+    ).toThrow();
+    expect(() =>
+      checkSignedAttempt(run, {
+        ...review,
+        manifest: { ...review.manifest, origin: { ...origin, job: 'another' } },
+      }),
+    ).toThrow();
+  });
+
+  it('requires each of the fourteen restore checks once in order', () => {
+    const checks = restoreChecks.map((name) => ({ name, state: 'pass', reason: 'ok' }));
+    expect(checks).toHaveLength(14);
+    expect(passingChecks.safeParse(checks).success).toBe(true);
+    expect(passingChecks.safeParse(checks.slice(1)).success).toBe(false);
+    expect(passingChecks.safeParse([checks[1], ...checks.slice(1)]).success).toBe(false);
+    expect(passingChecks.safeParse([...checks].reverse()).success).toBe(false);
+    expect(
+      passingChecks.safeParse([{ ...checks[0], state: 'skipped' }, ...checks.slice(1)]).success,
+    ).toBe(false);
   });
   it('shows only a fingerprint when a schema is unsupported', async () => {
     const body = encode({

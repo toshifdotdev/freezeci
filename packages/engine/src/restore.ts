@@ -72,7 +72,7 @@ export interface RestoreResult {
   cleanup: 'not-needed' | 'removed' | 'required';
   receiptSaved: boolean;
 }
-const steps = [
+export const restoreChecks = Object.freeze([
   'producer signature and digests',
   'pre-cleanup evidence',
   'local approval',
@@ -87,7 +87,7 @@ const steps = [
   'mock services',
   'HTTP receipt',
   'post-restore evidence',
-];
+]);
 export async function restore(
   ws: Workspace,
   ref: string,
@@ -117,7 +117,7 @@ export async function restore(
     receiptSaved: false,
   };
   const pass = (reason: string) =>
-    result.checks.push({ name: steps[result.checks.length]!, state: 'pass', reason });
+    result.checks.push({ name: restoreChecks[result.checks.length]!, state: 'pass', reason });
   let lease: Lease | undefined;
   try {
     const source = localReference(ws.home, ref);
@@ -202,11 +202,11 @@ export async function restore(
     result.issue = problem.message + '. ' + problem.action;
     result.exit = problem.exit;
     result.checks.push({
-      name: steps[result.checks.length] ?? 'receipt',
+      name: restoreChecks[result.checks.length] ?? 'receipt',
       state: 'fail',
       reason: problem.message,
     });
-    for (const name of steps.slice(result.checks.length))
+    for (const name of restoreChecks.slice(result.checks.length))
       result.checks.push({ name, state: 'skipped', reason: 'Earlier check did not pass.' });
     if (lease) {
       try {
