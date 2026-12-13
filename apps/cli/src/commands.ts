@@ -70,6 +70,12 @@ export async function command(argv: readonly string[]) {
       };
     }
     const problem = sanitized(error);
+    if (problem.reason === 'cancelled' && !json)
+      return {
+        exit: 130,
+        stdout: '',
+        stderr: 'Review cancelled before changing the project. No configuration applied.',
+      };
     return {
       exit: problem.exit,
       stdout: json ? JSON.stringify({ schema: 'freezeci.cli/1', ok: false, problem }) : '',

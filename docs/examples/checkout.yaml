@@ -1,0 +1,31 @@
+schema: freezeci.config/1
+project: checkout
+profile: checkout-pg17
+capture:
+  framework: playwright
+  project: chromium
+  selector: checkout-confirms
+  local: manual
+  ci: disabled
+  retryComparison: false
+  boundary: before-owned-cleanup
+  trace: excluded
+data:
+  class: synthetic
+  isolation: disposable-attempt
+  adapter: postgres
+  service: orders
+  schemaProfile: checkout-v1
+  credentialRef: test-db-reader
+application:
+  service: store
+  imageProfile: reviewed-build
+  mocks: []
+  outbound: denied
+storage:
+  destination: local
+  unpinnedDays: 7
+limits:
+  exportMs: 10000
+  boundaryMs: 30000
+  captureBytes: 240000000

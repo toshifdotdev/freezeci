@@ -6,9 +6,18 @@ Use the compiled FreezeCI CLI on a prepared Linux AMD64 host. Start inside a tru
 
 The fixture `tests/config/reservation` represents a small TypeScript inventory service with a PostgreSQL container and a Playwright dependency. Your test alias is `hold-item`. The fixture contains only static declarations. Do not install or start it.
 
+From the built toolkit root on Linux, enter the fixture explicitly.
+
+```sh
+cli="$PWD/apps/cli/dist/main.js"
+cd tests/config/reservation
+node "$cli" doctor
+node "$cli" init --apply
+```
+
 1. Run `freezeci doctor`. Check the selected project and service names. A missing Docker launcher or signer blocks future live work only. No application is started.
-2. Run `freezeci init`. Enter the short public test alias when prompted. Review the proposed YAML. Nothing changes on disk.
-3. To save it, run `freezeci init --selector hold-item --apply`. Check the file, services and exclusions. Copy the recovery ID. Type `yes` only if the entire displayed change is correct. Enter or Ctrl+C cancels before the write.
+2. Run `freezeci init --apply` and enter `hold-item` once. Alternatively pass `--selector hold-item`. A separate read-only `freezeci init` preview is optional. Verify independently that the test exists and the data is disposable and synthetic.
+3. The apply command always displays the proposed change first. Check the file, services and exclusions. Copy the recovery ID. Type `yes` only if the entire displayed change is correct. Enter or Ctrl+C cancels before the write.
 4. Run `freezeci config validate` and `freezeci config explain`. The file records intent. No test, attachment, enrollment or restore is authorized.
 
 For checkout use `tests/config/checkout` and `checkout-confirms`. To inspect one workspace application add `--root apps/east` on each command. Use `--config freezeci.team.yaml` to select that file directly inside the chosen package. All paths are relative to where you started. No parent or nested repository search.

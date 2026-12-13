@@ -28,7 +28,7 @@ export const defaults = {
   limits: { exportMs: 10000, boundaryMs: 30000, captureBytes: 240000000 },
 } as const;
 export function render(value: Policy) {
-  return stringify(value, { lineWidth: 0, collectionStyle: 'block' });
+  return stringify(value, { lineWidth: 0 });
 }
 export async function resolvePolicy(
   input: Authoring,

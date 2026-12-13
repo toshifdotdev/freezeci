@@ -15,6 +15,7 @@ fs.link = async (a, b) => {
   return link(a, b);
 };
 fs.open = async (path, flags, mode) => {
+  if (fault === 'stamp' && String(path).endsWith('/stamp')) process.exit(77);
   if (fault === 'space' && String(path).endsWith('/intent'))
     throw Object.assign(new Error(), { code: 'ENOSPC' });
   return open(path, flags, mode);

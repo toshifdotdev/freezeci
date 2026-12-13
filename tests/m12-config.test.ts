@@ -77,7 +77,9 @@ it('keeps normalized policy, origins, defaults, and stricter layers distinct', a
   await expect(
     resolvePolicy(sample, undefined, { profile: { exportMs: 200 }, cli: { exportMs: 300 } }),
   ).rejects.toThrow('conflicting-policy');
-  expect((await resolvePolicy(a.policy)).digest).toEqual(a.digest);
+  const roundTrip = parseConfig(a.yaml);
+  if (roundTrip.kind !== 'current') throw new Error('round trip');
+  expect((await resolvePolicy(roundTrip.value, roundTrip.locations)).digest).toEqual(a.digest);
   expect(editorSchema()).toMatchObject({
     additionalProperties: false,
     properties: { project: { type: 'string' }, schema: { const: 'freezeci.config/1' } },

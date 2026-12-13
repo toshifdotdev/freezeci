@@ -22,6 +22,7 @@ export interface Options {
   config: string;
   profile?: string;
   selector?: string;
+  sample: boolean;
   interactive: boolean;
   write: boolean;
   trace: boolean;
@@ -47,7 +48,8 @@ async function ask(prompt: string, signal: AbortSignal) {
 }
 async function inspect(o: Options) {
   const io = discoveryIO();
-  const project = await discoverProject(io, o.root);
+  const selected = o.root ?? (o.command === 'config migrate' ? '.' : undefined);
+  const project = await discoverProject(io, selected);
   const { root } = project;
   const file = fileName(o.config);
   const { target, original } = await withRoot(root, async (dir, directory) => ({
@@ -92,8 +94,11 @@ async function authorize(
     preview +
       '\nReview ' +
       review.digest +
-      ' (5 minutes)\nRecovery ID ' +
+      ' (approval expires in 5 minutes)\nRecovery ID ' +
       operation +
+      '\n~/.freezeci-setup/' +
+      operation +
+      ' retains full configuration copies until you remove them.' +
       '\nType yes to ' +
       action +
       ' only ' +
@@ -210,6 +215,7 @@ export async function projects(o: Options, signal: AbortSignal): Promise<Answer>
   )
     throw new SetupError('conflicting-policy');
   let selector = o.selector;
+  if (!parsed && !project.supported) throw new SetupError('unsupported-project');
   if (!parsed && !selector && terminal(o)) {
     selector = await ask(
       'Found ' +
@@ -219,7 +225,7 @@ export async function projects(o: Options, signal: AbortSignal): Promise<Answer>
     );
     if (!selector) throw new ContractError('cancelled');
   }
-  if (!parsed && !selector) throw new SetupError('invalid-field', 'capture.selector');
+  if (!parsed && !selector) throw new SetupError('missing-selector', 'capture.selector');
   const input = parsed?.value ?? suggestion(project, selector!, o.profile);
   if (!parsed) {
     if (o.trace) input.capture.trace = 'approved';
@@ -276,19 +282,39 @@ export async function projects(o: Options, signal: AbortSignal): Promise<Answer>
     : 'No changes.';
   const summary = pathOf(target) + ' · ' + operation + ' · policy ' + digest;
   const scope =
-    'Proposal only. Disposable synthetic database ' +
+    'Proposed only: database ' +
     policy.data.service +
-    ' and image ' +
+    ' and app ' +
     policy.application.service +
-    '. Trace ' +
-    policy.capture.trace +
+    '. Verify the disposable synthetic data, image and test alias independently.\nTrace ' +
+    (policy.capture.trace === 'approved' ? 'requested' : 'excluded') +
     ', CI ' +
     policy.capture.ci +
-    '. No logs, screenshots, credentials, external services or execution. Verify isolation separately.';
-  const human = summary + '\n' + scope + '\n' + diff;
+    ', retry comparison ' +
+    (policy.capture.retryComparison ? 'requested' : 'off') +
+    '. No logs, screenshots, credentials, external services or execution.';
+  const human =
+    summary +
+    '\n' +
+    scope +
+    (o.sample
+      ? '\nSample preview only. A signer, service identities, verified isolation and separate approval are still required.'
+      : '') +
+    '\n' +
+    diff;
+  const sample = o.sample
+    ? {
+        kind: 'provisional-preview',
+        scope: 'one isolated synthetic test',
+        actions: ['sample-capture', 'sample-verify', 'sample-restore', 'sample-cleanup'],
+        missing: ['independent signer', 'service identities', 'verified isolation', 'grant'],
+        executable: false,
+      }
+    : null;
   const data = {
     ...result,
     ...inactive,
+    sample,
     operation,
     diff,
     root: project.root,

@@ -19,6 +19,8 @@ export const advice = {
   'unsupported-project':
     'Select a JS or TS package declaring pg and @playwright/test. Supply a supported Compose profile for PostgreSQL 17.',
   'ambiguous-project': 'Choose exactly one listed package with --root.',
+  'missing-selector':
+    'Choose a public test alias with --selector, for example --selector hold-item. Discovery never runs tests.',
   'missing-config': 'Preview init --dry-run, then run init --apply in a terminal.',
   noncanonical:
     'Existing YAML is preserved. Review config diff and edit it manually to retain comments and formatting.',

@@ -1,7 +1,7 @@
 import { SetupError, type Options } from '@freezeci/local';
 
 export const guide = `FreezeCI · offline project setup
-  init [--dry-run | --apply] [--selector test-alias] [--profile profile]
+  init [--dry-run | --apply] [--sample] [--selector test-alias] [--profile profile]
   config show | validate | explain | diff | migrate | schema
   config rollback ID | recover ID [--apply]
   doctor | status | prepare [--dry-run]
@@ -53,6 +53,7 @@ export function options(argv: readonly string[]): Options {
         '--trace',
         '--ci',
         '--comparison',
+        '--sample',
         '--offline',
         '--no-color',
       ].includes(a)
@@ -85,8 +86,10 @@ export function options(argv: readonly string[]): Options {
     (has('dry-run') || has('non-interactive') || has('json') || !(command === 'init' || rollback))
   )
     bad();
+  if ((has('sample') && command !== 'init') || (command === 'rollback' && !rollback)) bad();
   const options: Options = {
     command,
+    sample: has('sample'),
     config: check('config') ?? 'freezeci.yaml',
     interactive: !has('non-interactive') && !has('json'),
     write: has('apply'),

@@ -94,7 +94,9 @@ it.each(['checkout', 'reservation'])(
     expect(JSON.parse(guarded.stdout).data.checks).toContainEqual(
       expect.objectContaining({ name: 'Docker', state: 'blocked' }),
     );
-    const report = data('init', '--selector', 'hold-item', '--non-interactive');
+    const selector = kind === 'checkout' ? 'checkout-confirms' : 'hold-item';
+    const report = data('init', '--selector', selector, '--non-interactive');
+    expect(report.data.yaml).toBe(readFileSync('docs/examples/' + kind + '.yaml', 'utf8'));
     expect(report.ok).toBe(true);
     console.log('PROPOSAL', kind, report.data.digest, report.data.yaml);
     expect(report.data.policy).toMatchObject({
@@ -102,7 +104,7 @@ it.each(['checkout', 'reservation'])(
       capture: { trace: 'excluded', ci: 'disabled' },
       application: { service: kind === 'checkout' ? 'store' : 'inventory' },
     });
-    expect(data('init', '--selector', 'hold-item', '--dry-run')).toEqual(report);
+    expect(data('init', '--selector', selector, '--dry-run')).toEqual(report);
     expect(
       data('doctor').data.checks.some((x: { state: string }) => x.state === 'unverified'),
     ).toBe(true);
@@ -212,5 +214,28 @@ it('can remove an unchanged generated file and detects developer edits to the or
   const { tty, config } = setup();
   const create = await tty('init --selector buy --apply');
   expect((await tty('config rollback ' + create.id + ' --apply')).code).toBe(0);
+  expect(existsSync(config)).toBe(false);
+});
+it('supports explicit requests, sample limitations, selected config and unchanged replay', async () => {
+  const { tty, data, config } = setup();
+  expect(data('init').problem.issue).toBe('missing-selector');
+  expect(data('init', '--selector', 'buy', '--sample').data.sample.executable).toBe(false);
+  const command =
+    'init --selector buy --config freezeci.test.yaml --apply --trace --ci --comparison';
+  expect((await tty(command)).code).toBe(0);
+  expect((await tty(command)).text).toContain('No changes');
+  expect(existsSync(config)).toBe(false);
+  expect(
+    data('config', 'explain', '--config', 'freezeci.test.yaml', '--no-trace').data.policy.capture
+      .trace,
+  ).toBe('excluded');
+  expect(data('config', 'schema').properties.capture.description).toContain('trace');
+});
+it('protects manual edits and recovers from an interrupted completion stamp', async () => {
+  const { tty, config } = setup();
+  const interrupted = await tty('init --selector buy --apply', 'yes', 'stamp');
+  expect(interrupted.code).toBe(77);
+  expect(existsSync(config)).toBe(true);
+  expect((await tty('config recover ' + interrupted.id + ' --apply')).code).toBe(0);
   expect(existsSync(config)).toBe(false);
 });
