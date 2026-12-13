@@ -13,3 +13,5 @@ export function previewPlan(
 ) {
   return plan(request, ids, clock);
 }
+export { projects, type Options } from './projects.js';
+export { advice, SetupError, editorSchema } from '@freezeci/config';
