@@ -45,7 +45,7 @@ export type SourceDB = {
   exportTool: string;
   importTool: string;
 };
-function structure(schema: string) {
+export function structure(schema: string) {
   return `select jsonb_build_object(
  'relations',(select jsonb_agg(jsonb_build_array(c.relname,c.relkind,c.relowner::regrole::text,c.relacl::text,c.relrowsecurity,c.relforcerowsecurity,c.relhastriggers,c.relpersistence) order by c.relname) from pg_class c where c.relnamespace=n.oid),
  'columns',(select jsonb_agg(jsonb_build_array(t.relname,a.attname,a.atttypid,a.atttypmod,a.attnotnull,a.attacl::text,pg_get_expr(d.adbin,d.adrelid)) order by t.relname,a.attnum) from pg_class t join pg_attribute a on a.attrelid=t.oid left join pg_attrdef d on d.adrelid=t.oid and d.adnum=a.attnum where t.relnamespace=n.oid and t.relkind='r' and a.attnum>0 and not a.attisdropped),

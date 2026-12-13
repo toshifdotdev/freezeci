@@ -24,7 +24,7 @@ export const nodeBase =
   'node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5';
 export const databaseBase =
   'postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73';
-const recipe = [
+export const recipe = [
   'FROM ' + nodeBase,
   'COPY --chown=1000:1000 --chmod=0444 app.cjs /app.cjs',
   'USER 1000:1000',

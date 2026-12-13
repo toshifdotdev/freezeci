@@ -8,7 +8,8 @@ import { sha } from '../keys.js';
 import { pending } from '../model.js';
 import { drift } from '../catalog.js';
 import { usage } from '../accounting.js';
-import { ArchiveCheck, databaseBase } from '../capture/archive.js';
+import { free } from '../files.js';
+import { ArchiveCheck, databaseBase, recipe } from '../capture/archive.js';
 import { docker, inspect, version, dockerArgs, run } from '../capture/process.js';
 import { profile } from './profiles.js';
 import { demand, elapsed, type Mode } from './types.js';
@@ -16,7 +17,7 @@ import { demand, elapsed, type Mode } from './types.js';
 export function capacity(disk: number, required: number, reserve: number) {
   demand(disk >= required + reserve + 4194304, 'capacity');
 }
-export async function machine() {
+export async function machine(launch = false, peak = 0) {
   const info = JSON.parse(await docker(['info', '--format', '{{json .}}']));
   demand(
     process.platform === 'linux' &&
@@ -25,24 +26,28 @@ export async function machine() {
       ['x86_64', 'amd64'].includes(info.Architecture),
     'platform',
   );
-  demand(
-    info.ID &&
-      info.DockerRootDir &&
-      parseInt(info.ServerVersion) >= 28 &&
-      JSON.stringify(info.DriverStatus).includes('io.containerd.snapshotter.v1') &&
-      parseInt(version(await docker(['compose', 'version', '--short']))) >= 2,
-    'daemon',
-  );
+  demand(info.ID && info.DockerRootDir, 'daemon');
+  if (launch) {
+    capacity(free(info.DockerRootDir), peak, 536870912);
+    const split = readFileSync('/proc/self/mountinfo', 'utf8')
+      .split('\n')
+      .some((row) => row.split(' ')[4]?.startsWith(info.DockerRootDir + '/volumes'));
+    demand(!split, 'capacity');
+    demand(
+      info.ID &&
+        info.DockerRootDir &&
+        parseInt(info.ServerVersion) >= 28 &&
+        JSON.stringify(info.DriverStatus).includes('io.containerd.snapshotter.v1') &&
+        parseInt(version(await docker(['compose', 'version', '--short']))) >= 2,
+      'daemon',
+    );
+  }
   return sha(
-    JSON.stringify([
-      readFileSync('/etc/machine-id', 'utf8').trim(),
-      info.ID,
-      info.DockerRootDir,
-      info.ServerVersion,
-    ]),
+    JSON.stringify([readFileSync('/etc/machine-id', 'utf8').trim(), info.ID, info.DockerRootDir]),
   );
 }
 export function qualify(doc: Manifest, mode: Mode, db: string) {
+  demand(mode === 'full' || mode === 'database-only', 'mode');
   const { recipe: r, runtime: t, build: b, policy: p } = doc;
   demand(
     doc.timing.order === 'proved' &&
@@ -151,6 +156,7 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
     archive: Buffer | undefined;
   const layers: string[] = [];
   if (b.state === 'verified') {
+    demand(b.inputs === sha(JSON.stringify([doc.profileDigest, recipe, b.context])), 'image');
     const reader = new ArchiveCheck();
     const obj = c.parts.find((x) => x.role === 'image')!;
     demand(obj.size <= 100000000, 'archive');
