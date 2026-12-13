@@ -21,6 +21,12 @@
     },
     {
       "path": "packages/local"
+    },
+    {
+      "path": "packages/config"
+    },
+    {
+      "path": "packages/trust"
     }
   ]
 }

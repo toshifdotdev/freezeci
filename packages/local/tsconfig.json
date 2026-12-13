@@ -15,6 +15,12 @@
     },
     {
       "path": "../runtime"
+    },
+    {
+      "path": "../config"
+    },
+    {
+      "path": "../trust"
     }
   ]
 }

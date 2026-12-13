@@ -14,6 +14,9 @@ importers:
       '@freezeci/checkout':
         specifier: workspace:*
         version: link:examples/checkout
+      '@freezeci/config':
+        specifier: workspace:*
+        version: link:packages/config
       '@freezeci/contracts':
         specifier: workspace:*
         version: link:packages/contracts
@@ -29,6 +32,9 @@ importers:
       '@freezeci/runtime':
         specifier: workspace:*
         version: link:packages/runtime
+      '@freezeci/trust':
+        specifier: workspace:*
+        version: link:packages/trust
       '@playwright/test':
         specifier: 1.66.0
         version: 1.66.0
@@ -113,6 +119,18 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  packages/config:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      yaml:
+        specifier: 2.9.1
+        version: 2.9.1
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/contracts:
     dependencies:
       zod:
@@ -155,6 +173,9 @@ importers:
 
   packages/local:
     dependencies:
+      '@freezeci/config':
+        specifier: workspace:*
+        version: link:../config
       '@freezeci/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -164,6 +185,9 @@ importers:
       '@freezeci/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@freezeci/trust':
+        specifier: workspace:*
+        version: link:../trust
 
   packages/runtime:
     dependencies:
@@ -173,6 +197,15 @@ importers:
       '@freezeci/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/trust:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
 packages:
 
