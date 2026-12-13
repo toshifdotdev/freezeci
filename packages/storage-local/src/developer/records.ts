@@ -91,7 +91,7 @@ export function brief(row: RecordValue) {
       command: row.command,
       scope: row.scope,
       created: row.created,
-      status: row.result?.status ?? 'pending',
+      status: row.result?.status ?? (Date.now() >= row.expires ? 'outcome-unknown' : 'pending'),
       sequence: row.events.length,
       cancelRequested: row.cancel,
     };
@@ -243,8 +243,9 @@ export async function permission(
     digest: sha(canonical({ action, target, detail, expires })),
   };
   if (signal.aborted) fail('cancelled');
-  if (!confirm || (await confirm(review)) !== true) fail('denied');
+  const agreed = await confirm?.(review);
   if (signal.aborted) fail('cancelled');
+  if (agreed !== true) fail('denied');
   if (Date.now() >= expires) fail('expired');
 }
 export function mark(s: Session, id: string, action: 'cancel' | 'revoke', digest: string) {

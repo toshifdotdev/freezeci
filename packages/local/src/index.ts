@@ -1,6 +1,16 @@
 import { parseDocument, type Request } from '@freezeci/contracts/v1';
 import { plan, type Clock } from '@freezeci/core';
 import { readDocument, summary } from '@freezeci/runtime';
+export {
+  openService,
+  type LocalOptions,
+  type ProjectOptions,
+  type Call,
+  type Owner,
+  type Execution,
+} from './service.js';
+export { failure, success } from './outcomes.js';
+export { Rejection } from '@freezeci/storage-local';
 export { sanitized } from '@freezeci/runtime';
 
 export async function preview(path: string) {

@@ -107,9 +107,7 @@ export async function overview(o: Store, id: string) {
         timing: 'unverified',
       };
     const d = await verifyCapture(s, c);
-    const related = live(s.state).filter(
-      (x) => x.id !== id && x.project === c.project && x.producer?.grant !== c.producer?.grant,
-    );
+    const related = live(s.state).filter((x) => x.id !== id && x.project === c.project);
     const retries = [];
     for (const r of related) {
       const x = await describe(s, r);
@@ -190,6 +188,7 @@ export function events(o: Store, id: string, after?: string) {
     return {
       ...brief(item),
       events,
+      cursors: events.map((n) => cursor(s, binding, n.sequence)),
       cursor: cursor(s, binding, item.events.length),
       result: item.result,
     };
@@ -202,7 +201,7 @@ export function recovery(o: Store, id: string) {
     const w = s.state.work.get(row.scope);
     if (w && w.operation === id && (!w.result || w.phase === 'attention'))
       return { command: 'env recover' as const, target: w.copy, generation: w.generation };
-    const operation = s.state.ops.get(id);
+    const operation = [...s.state.ops.values()].find((item) => item.request.requestId === id);
     if (operation && ['claimed', 'deleting'].includes(operation.status))
       return { command: 'storage reconcile' as const };
     if (!row.result || row.result.status === 'degraded') throw new Rejection('outcome-unknown');

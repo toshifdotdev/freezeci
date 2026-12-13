@@ -147,6 +147,8 @@ export const Notice = z
   .strictObject({
     schema: z.literal('freezeci.progress/1'),
     operation: Id,
+    stream: Id,
+    cursor: z.string().max(512).optional(),
     sequence: z.int().positive(),
     elapsedMs: time,
     stage: z.enum(phases),
@@ -232,14 +234,16 @@ export const capabilities = () =>
     automation: ['restore', 'ci run', 'capture run'].includes(command),
   }));
 export function eventReader(id: string, after = 0) {
+  let stream: string | undefined;
   let position = after,
     terminal = false;
   const seen = new Map<number, string>();
   if (!Id.safeParse(id).success || !Number.isSafeInteger(after) || after < 0) throw Error('cursor');
   return (value: unknown) => {
     const n = Notice.parse(value);
-    if (n.operation !== id) throw Error('cursor');
-    const encoded = JSON.stringify(n);
+    stream ??= n.stream;
+    if (n.stream !== stream || n.operation !== id) throw Error('cursor');
+    const encoded = JSON.stringify({ ...n, cursor: undefined });
     if (seen.get(n.sequence) === encoded) return false;
     if (terminal || n.sequence !== position + 1) throw Error('cursor');
     seen.set(++position, encoded);

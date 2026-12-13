@@ -118,7 +118,7 @@ async function prepare(o: Store, s: Session, a: Change, b: Seed) {
     ...('target' in a ? { target: a.target } : {}),
     ...('limits' in a ? { limits: a.limits } : {}),
   };
-  const plan = await propose(s, cmd, { nonce: id, issued: created });
+  const plan = await propose(s, cmd, { nonce: owner, issued: created });
   return {
     details: plan,
     project: plan.details.project,
@@ -233,7 +233,7 @@ export async function control(
 export type LiveResult = Awaited<ReturnType<Awaited<ReturnType<typeof prepare>>['run']>>;
 export function notify(onEvent: Observer | undefined, event: Notice) {
   try {
-    onEvent?.(structuredClone(event));
+    void Promise.resolve(onEvent?.(structuredClone(event))).catch(() => undefined);
   } catch {
     /* Transport loss cannot authorize a repeat. */
   }
@@ -293,6 +293,7 @@ export async function perform(
         const event = Notice.parse({
           schema: 'freezeci.progress/1',
           operation: p.id,
+          stream: p.id,
           stage,
           sequence: sequence + 1,
           elapsedMs: Math.round(performance.now() - begin),
