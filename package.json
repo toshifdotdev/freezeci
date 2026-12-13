@@ -1,6 +1,6 @@
 {
   "name": "freezeci-workspace",
-  "version": "0.1.0-m1.2",
+  "version": "0.1.0-m1.4",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.10",
@@ -49,6 +49,7 @@
     "@freezeci/local": "workspace:*",
     "esbuild": "0.28.2",
     "@freezeci/config": "workspace:*",
-    "@freezeci/trust": "workspace:*"
+    "@freezeci/trust": "workspace:*",
+    "@freezeci/storage-local": "workspace:*"
   }
 }

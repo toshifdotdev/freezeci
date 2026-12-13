@@ -1,6 +1,6 @@
 {
   "name": "@freezeci/cli",
-  "version": "0.1.0-m1.2",
+  "version": "0.1.0-m1.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -12,7 +12,9 @@
     "dist/commands.js",
     "dist/commands.d.ts",
     "dist/setup.js",
-    "dist/setup.d.ts"
+    "dist/setup.d.ts",
+    "dist/library.js",
+    "dist/library.d.ts"
   ],
   "dependencies": {
     "@freezeci/contracts": "workspace:*",

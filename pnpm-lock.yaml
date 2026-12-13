@@ -32,6 +32,9 @@ importers:
       '@freezeci/runtime':
         specifier: workspace:*
         version: link:packages/runtime
+      '@freezeci/storage-local':
+        specifier: workspace:*
+        version: link:packages/storage-local
       '@freezeci/trust':
         specifier: workspace:*
         version: link:packages/trust
@@ -185,6 +188,9 @@ importers:
       '@freezeci/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@freezeci/storage-local':
+        specifier: workspace:*
+        version: link:../storage-local
       '@freezeci/trust':
         specifier: workspace:*
         version: link:../trust
@@ -197,6 +203,21 @@ importers:
       '@freezeci/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/storage-local:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@freezeci/core':
+        specifier: workspace:*
+        version: link:../core
+      '@freezeci/trust':
+        specifier: workspace:*
+        version: link:../trust
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
 
   packages/trust:
     dependencies:

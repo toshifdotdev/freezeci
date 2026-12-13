@@ -21,6 +21,9 @@
     },
     {
       "path": "../trust"
+    },
+    {
+      "path": "../storage-local"
     }
   ]
 }

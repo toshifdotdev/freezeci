@@ -1,6 +1,6 @@
 {
   "name": "@freezeci/contracts",
-  "version": "0.1.0-m1.2",
+  "version": "0.1.0-m1.4",
   "private": true,
   "type": "module",
   "exports": {

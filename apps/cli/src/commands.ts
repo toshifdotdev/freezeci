@@ -1,7 +1,8 @@
+import { storageCommand, isLibrary, libraryHelp } from './library.js';
 import { ContractError } from '@freezeci/contracts/v1';
 import { preview, sanitized, projects, SetupError, advice, editorSchema } from '@freezeci/local';
 import { options, guide } from './setup.js';
-export const version = '0.1.0-m1.2';
+export const version = '0.1.0-m1.4';
 export async function command(argv: readonly string[]) {
   const json = argv.includes('--json');
   const args = argv.filter((x) => x !== '--json');
@@ -22,7 +23,7 @@ export async function command(argv: readonly string[]) {
         args[1] === '--help' &&
         ['init', 'config', 'doctor', 'prepare', 'status'].includes(args[0]!))
     )
-      return success(guide, { help: guide });
+      return success(guide + libraryHelp, { help: guide + libraryHelp });
     if (args.length === 1 && ['--version', 'version', '-V'].includes(args[0]!))
       return success(version, { version });
     if (args.length === 2 && args[0] === 'config' && args[1] === 'schema')
@@ -30,6 +31,10 @@ export async function command(argv: readonly string[]) {
     if (args.length === 3 && args[0] === 'schema' && args[1] === 'preview') {
       const data = await preview(args[2]!);
       return success(data.version + ' valid structure. Unauthenticated. Execution disabled.', data);
+    }
+    if (isLibrary(args) && !args.includes('--approve')) {
+      process.once('SIGINT', stop);
+      return storageCommand(argv, abort.signal);
     }
     if (
       !args.some((a) => ['config', 'init', 'status', 'doctor', 'prepare'].includes(a)) ||

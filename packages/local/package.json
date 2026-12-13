@@ -1,6 +1,6 @@
 {
   "name": "@freezeci/local",
-  "version": "0.1.0-m1.2",
+  "version": "0.1.0-m1.4",
   "private": true,
   "type": "module",
   "exports": {
@@ -16,6 +16,7 @@
     "@freezeci/core": "workspace:*",
     "@freezeci/runtime": "workspace:*",
     "@freezeci/config": "workspace:*",
-    "@freezeci/trust": "workspace:*"
+    "@freezeci/trust": "workspace:*",
+    "@freezeci/storage-local": "workspace:*"
   }
 }

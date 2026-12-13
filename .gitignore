@@ -24,3 +24,8 @@ coverage/
 *.trace
 *.har
 *.tgz
+*.sqlite*
+*.sealed
+*.partial
+*.catalog
+*.building

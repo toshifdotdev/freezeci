@@ -15,3 +15,14 @@ export function previewPlan(
 }
 export { projects, type Options } from './projects.js';
 export { advice, SetupError, editorSchema } from '@freezeci/config';
+export {
+  library,
+  initialize,
+  problem,
+  StorageError,
+  type Provider,
+  type Command,
+  type Review,
+  type Publication,
+  chunks,
+} from '@freezeci/storage-local';
