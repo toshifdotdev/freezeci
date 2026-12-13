@@ -21,6 +21,7 @@ export const reasons = [
   'tool',
   'aborted',
   'publication',
+  'signing',
   'db-init',
   'db-settings',
   'db-version',

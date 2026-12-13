@@ -92,7 +92,8 @@ export async function boundary(
       const absent = await clearSource(services.source, cleanupSignal);
       timing.after = !absent;
       timing.cleanup = absent ? 'succeeded' : 'failed';
-      if (absent && db && !b.manual) timing.order = 'proved';
+      if (b.manual) timing.order = 'manual';
+      else if (absent && db) timing.order = 'proved';
     } catch {
       timing.cleanup = 'failed';
     }

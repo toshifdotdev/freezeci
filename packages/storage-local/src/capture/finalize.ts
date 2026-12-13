@@ -132,7 +132,7 @@ export async function finalize(
   const release = '0.1.0-m1.3';
   const runtime = {
     engine: release,
-    cli: release,
+    cli: '0.1.0-m1.4',
     integration: '1.66.0',
     adapter: release,
     browser: browser.split('.').slice(0, 3).join('.'),
@@ -208,6 +208,16 @@ export async function finalize(
   if (image) parts.push(image);
   if (free(s.root) < s.state.limits.minimumFree) fail('reserve');
   for (const part of parts) if (part.file !== shared?.file) promote(s.root, part, nonce);
+  function signOriginal() {
+    try {
+      return {
+        signature: signature(s.ring.signer.private, signed(bytes, false)),
+        producer: attestation(r, p, config, producer, e, info.hash),
+      };
+    } catch {
+      return reject('signing');
+    }
+  }
   const capture: Capture = {
     id: r.attempt.captureId,
     investigation: r.attempt.investigationId,
@@ -219,14 +229,13 @@ export async function finalize(
     days: Math.min(s.state.limits.days, policy.storage.unpinnedDays),
     signer: producer.signer,
     fixture: false,
-    signature: signature(s.ring.signer.private, signed(bytes, false)),
+    ...signOriginal(),
     parts,
     completeness: doc.completeness,
-    producer: attestation(r, p, config, producer, e, info.hash),
   };
   await verifyCapture(s, capture);
   append(s, { type: 'commit', nonce, capture });
-  let projected = false;
+  let projected: boolean;
   try {
     update(s.root, s.state);
     projected = drift(s.root, s.state) === 'ok';
@@ -241,12 +250,23 @@ export async function finalize(
     comparisonOf,
     projected,
     snapshotReceipt: !!b.observed,
+    order: timing.order,
     completeness: doc.completeness,
     componentStatus: components.map((c) => ({
       role: c.role,
       ...(c.result.state === 'saved' ? { state: 'saved', size: c.result.bytes } : { ...c.result }),
     })),
-    issue: projected ? (b.issue ?? imageIssue ?? null) : 'catalog',
+    issue: projected
+      ? (b.issue ??
+        imageIssue ??
+        (timing.order === 'manual'
+          ? 'manual'
+          : timing.order !== 'proved'
+            ? 'boundary'
+            : doc.completeness !== 'complete'
+              ? 'attachment'
+              : null))
+      : 'catalog',
     signature: 'verified',
     availability: 'verified-saved-components',
     logical: parts.reduce((n, x) => n + x.size, 0),

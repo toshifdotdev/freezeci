@@ -1,5 +1,10 @@
 import { expect } from '@playwright/test';
 import { test } from './fixture.js';
+if (process.env.FZ_BOUNDARY === 'manual') {
+  test.afterEach(async ({ sample }) => {
+    await sample.beforeCleanup();
+  });
+}
 test(process.env.FZ_SELECTOR!, async ({ page, sample }) => {
   await page.route('**/*', async (route) => {
     if (route.request().url() !== 'https://sample.invalid/') {

@@ -35,6 +35,7 @@ export async function previewCapture(input: SampleOptions) {
     enabled: input.enabled,
     retries: input.retries,
     initialFailures: e.initialFailures,
+    boundary: e.policy.capture.boundary,
     comparison: e.policy.capture.retryComparison,
     trace: e.policy.capture.trace,
     permissions: [

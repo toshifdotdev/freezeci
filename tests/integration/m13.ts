@@ -1,3 +1,4 @@
+import { faults } from './m13-faults.ts';
 import { outcomes } from './m13-outcomes.ts';
 import { controls } from './m13-controls.ts';
 import assert from 'node:assert/strict';
@@ -273,6 +274,9 @@ async function lane(
 }
 async function parallel() {
   const results = await Promise.allSettled([lane('east', 2, 2), lane('west', 1, 1, true)]);
+  for (const laneResult of results)
+    if (laneResult.status === 'rejected')
+      console.log('M13 lane rejected', stage, reason(laneResult.reason));
   const ids = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
   witness(ids.length === 5 && new Set(ids).size === 5, 'parallel');
   await lane('immediate', 0, 0);
@@ -324,6 +328,15 @@ try {
     stage = 'lanes';
     try {
       await parallel();
+    } catch (error) {
+      errors.push(stage);
+      console.log('M13 rejection', stage, reason(error));
+    }
+  }
+  if (!errors.length) {
+    stage = 'faults';
+    try {
+      await faults(root, revision);
     } catch (error) {
       errors.push(stage);
       console.log('M13 rejection', stage, reason(error));

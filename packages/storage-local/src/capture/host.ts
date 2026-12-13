@@ -79,6 +79,7 @@ async function child(
         FZ_EXPECTED: e.profile.expected,
         FZ_SELECTOR: e.policy.capture.selector,
         FZ_TRACE: e.policy.capture.trace,
+        FZ_BOUNDARY: e.policy.capture.boundary,
       },
     },
   );
@@ -166,6 +167,7 @@ export async function supervise(
         );
         capture = record.projected ? record.completeness : 'committed-repair-required';
         if (!record.projected) errors.add('catalog');
+        if (record.completeness !== 'complete') errors.add(record.issue ?? 'incomplete');
         if (!parent && action === 'unexpected') parent = record.id;
       }
     } catch (err) {
@@ -249,6 +251,7 @@ export async function supervise(
       row.submitted = true;
       return submit(row.services.app);
     }
+    requireCheck(msg.manual === (e.policy.capture.boundary === 'manual'), 'boundary');
     row.before = msg;
     const prior = [...rows.values()].some(
       (a) =>

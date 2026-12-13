@@ -29,6 +29,7 @@ export type Target = {
   shard: string;
   initialFailures?: number;
   omitComparison?: true;
+  manualCleanup?: true;
 };
 export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin'] {
   if (input.mode === 'local')
@@ -151,6 +152,10 @@ export async function reviewTarget(target: Target) {
       (target.mode === 'local' || capture.ci === 'unexpected-failures'),
     'profile',
   );
+  if (target.manualCleanup !== undefined) {
+    requireCheck(target.manualCleanup === true, 'profile');
+    capture.boundary = 'manual';
+  }
   const integration = await Promise.all(
     ['fixture', 'rpc', 'config', 'reporter', 'sample.spec'].map(async (k) =>
       sha(await tracked('playwright/live/' + k + '.ts')),
