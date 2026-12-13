@@ -2,6 +2,8 @@
 
 The short-lived `freezeci.m0/1` schema covers only the trusted PR 184 fixture. The [TypeScript validators](../packages/contracts/src/manifest.ts) are authoritative for its fields. There is no automatic migration to the proposed V1 schema. Keep the original reader and bytes available. An incompatible reader must reject execution. Any future conversion needs its own ID, link to the immutable parent and negative compatibility tests.
 
+The separate [M0-B.1 transport](../ci/m0b.md) frames only the five original files after authentication. It leaves the manifest, signature, local destination and component bytes unchanged. Decryption alone never authorizes execution.
+
 ## Producer and timing
 
 The runner reserves both attempt identities before starting Chromium. A distinct run UUID is always present. A local run has no invented repository, Git commit, branch, provider ID or pull request. A non-null Git commit describes the checked-out HEAD. The separately hashed source inputs and generated bundle identify the actual application bits even for local changes. The PR number in the scenario label is synthetic.

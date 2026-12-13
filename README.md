@@ -10,6 +10,8 @@ On the implementation machine, see the [Windows rehearsal notes](docs/windows.md
 
 **Contributing?** Use the [manual GitHub Actions workflow](ci/README.md) for Docker, integration and performance tests. The commands below describe the controlled fixture and are also used for approved independent evaluation.
 
+[M0-B.1](ci/m0b.md) documents the separate, one-time encrypted cross-runner experiment. The local CLI has no upload command.
+
 ## Prepare the synthetic source
 
 Use Node 22.23.2, pnpm 10.34.10, Docker Engine 28+ with BuildKit and a compatible image store, Compose 2.24+, x64, and Linux containers. The target host is Linux AMD64. A Windows controller with Docker Desktop is a separate rehearsal. Only a trusted local daemon is allowed. Do not point Docker to a remote context. Keep the workspace private. Allow space for dependencies, the browser, Docker images and evidence. Use an isolated toolkit checkout and operating system account.

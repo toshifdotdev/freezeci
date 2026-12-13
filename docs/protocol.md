@@ -2,6 +2,10 @@
 
 **Predeclared December 13, 2026 · M0 only.** The unit of observation is one isolated checkout test with one retry. The support target is Linux AMD64, including the receiving host. A Windows controller with Linux containers is a separate local observation. The [manual CI job](../ci/README.md) runs on a GitHub-hosted Linux AMD64 VM. It keeps the capture and both receiving copies on that VM. No external evidence storage or FreezeCI service participates.
 
+## Distinct acceptance gates
+
+M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests the same signed evidence after the producer job ends on a different, freshly provisioned receiver. A single observation cannot establish a distribution. M0-B.2 adversarial cases and M0-B.3 repeated pairs require subsequent review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
+
 ## Fixed inputs
 
 - Use the pinned pnpm lockfile, Node 22.23.2 and pnpm 10.34.10. Use Playwright 1.66.0 with Chromium headless shell 160.0.8195.19. Record the observed versions. Keep a single test, worker, browser project, repeat and shard.
