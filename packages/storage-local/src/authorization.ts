@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import { join } from 'node:path';
+import { free, stat } from './files.js';
 import { fingerprint, Request, Id, Hash } from '@freezeci/contracts/v1';
 import { requestScope } from '@freezeci/core';
 import { challenge, consent } from '@freezeci/trust';
@@ -20,11 +22,15 @@ export type Command = {
   limits?: Limits;
   requestId?: string;
 };
-const Config = z.strictObject({
-  capacity: z.int().positive(),
-  minimumFree: z.int().positive(),
-  days: z.int().min(1).max(36500),
-});
+const Config = z
+  .strictObject({
+    capacity: z.int().positive(),
+    minimumFree: z.int().positive(),
+    days: z.int().min(1).max(36500),
+    warning: z.int().min(1).max(99).optional(),
+    critical: z.int().min(2).max(100).optional(),
+  })
+  .refine((v) => (v.warning ?? 80) < (v.critical ?? 95));
 export async function effects(s: Session, input: Command, nonce: string) {
   const { action } = input;
   if (!verbs.includes(action)) fail('unsupported');
@@ -47,6 +53,14 @@ export async function effects(s: Session, input: Command, nonce: string) {
   if (!administrative && pending(s.state).length) fail('incomplete');
   if (action === 'migrate' && current !== 'migration') fail('conflict');
   if (action === 'limits' && !Config.safeParse(input.limits).success) fail('unsupported');
+  if (action === 'backup' || (administrative && current !== 'ok')) {
+    const catalogSize = stat(join(s.root, 'catalog.sqlite'))?.size ?? 0;
+    if (
+      free(s.root) <
+      s.state.limits.minimumFree + 4194304 + catalogSize * (action === 'backup' ? 1 : 2)
+    )
+      fail('reserve');
+  }
   const c = hasCapture ? find(s, input.target!) : undefined;
   if (action === 'remove' && s.state.pins.has(c!.id)) fail('pinned');
   if (
@@ -184,6 +198,7 @@ export async function claimFor(
       payload: plan.details.payload,
       selection: plan.details.selection,
       destinations: plan.details.destinations,
+      reclaim: plan.details.reclaim,
     };
     return claim;
   };
@@ -196,6 +211,7 @@ export function receipt(op: Operation) {
     request: op.request.requestId,
     selection: op.selection,
     status: op.status,
+    reservation: op.peak,
     fence: op.fence,
     executable: false,
   };

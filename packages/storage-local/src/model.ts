@@ -16,7 +16,13 @@ export type Capture = {
   completeness: 'complete' | 'partial' | 'failed';
   parts: BlobRef[];
 };
-export type Limits = { capacity: number; minimumFree: number; days: number };
+export type Limits = {
+  capacity: number;
+  minimumFree: number;
+  days: number;
+  warning?: number;
+  critical?: number;
+};
 export const defaults: Limits = { capacity: 10000000000, minimumFree: 536870912, days: 7 };
 export const verbs = [
   'publish',
@@ -45,6 +51,7 @@ export type Claim = {
   payload: string;
   selection: string;
   destinations: string[];
+  reclaim: string[];
 };
 export type Event =
   | { type: 'claim'; claim: Claim }

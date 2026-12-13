@@ -7,6 +7,7 @@ import {
   writeFileSync,
   readFileSync,
   readdirSync,
+  renameSync,
 } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -84,7 +85,12 @@ it.each(['reservation', 'write', 'space', 'flush', 'promotion', 'before-commit',
     const health = call('check');
     expect(health.healthy).toBe(false);
     expect(health.repair).toHaveLength(committed ? 0 : 1);
-    if (!committed) expect(health.repair[0].status).toBe('claimed');
+    if (!committed) {
+      expect(health.repair[0].status).toBe('claimed');
+      expect(health.accounting.reserved + health.accounting.physical).toBe(
+        health.repair[0].reservation,
+      );
+    }
     expect(call('list')).toHaveLength(committed ? 1 : 0);
     call('reconcile');
     const first = call('check');
@@ -114,6 +120,21 @@ it.each(['release', 'released'])(
   },
   30000,
 );
+it('retains a previously missing object returned after the approved deletion started', () => {
+  const { call, home } = lab();
+  call('publish');
+  const folder = join(home, 'objects');
+  const file = join(folder, readdirSync(folder)[0]!);
+  const held = join(home, 'temporarily-unavailable');
+  renameSync(file, held);
+  call('remove', 'release', sample().id, 77);
+  renameSync(held, file);
+  const before = readFileSync(file);
+  call('reconcile');
+  expect(readFileSync(file).equals(before)).toBe(true);
+  expect(call('check').accounting.residualFiles).toBe(1);
+  expect(call('list')).toHaveLength(0);
+}, 30000);
 it('recovers a failed migration and interrupted catalog replacement without changing evidence', () => {
   const { home, call } = lab();
   call('publish');

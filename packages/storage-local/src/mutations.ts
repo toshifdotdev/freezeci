@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { fingerprint } from '@freezeci/contracts/v1';
-import { erase, free } from './files.js';
+import { erase, free, stat } from './files.js';
 import { sha, rotate } from './keys.js';
 import { rewrap, verifyObject } from './objects.js';
 import { fail } from './errors.js';
@@ -16,10 +16,15 @@ function clear(s: Session, op: Operation) {
   if (!c || !s.state.dead.has(c.id) || s.state.pins.has(c.id) || op.action !== 'remove')
     fail('conflict');
   for (const obj of releasable(s, c)) {
+    if (!op.reclaim.includes(obj.file)) continue;
     verifyObject(s.root, s.ring, obj);
     erase(join(s.root, 'objects', obj.file));
   }
+  if (op.reclaim.some((name) => stat(join(s.root, 'objects', name)))) fail('conflict');
   append(s, { type: 'released', nonce: op.nonce });
+}
+export function ensureBudget(seq: number, pendingCount: number, recovery: boolean) {
+  if (seq + pendingCount + (recovery ? 2 : 8) > 20000) fail('quota');
 }
 export async function execute(
   s: Session,
@@ -60,8 +65,7 @@ export async function execute(
       executable: false,
     };
   }
-  if (s.state.seq + old.length + 8 > 20000 && action !== 'reconcile') fail('quota');
-  if (s.state.seq + old.length + 2 > 20000) fail('quota');
+  ensureBudget(s.state.seq, old.length, action === 'reconcile');
   append(s, { type: 'claim', claim });
   if (action === 'publish') {
     if (!parts) fail('incomplete');
