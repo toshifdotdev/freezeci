@@ -1,4 +1,4 @@
-/** Manual M0-B.1 and M0-B.3 adapter. No new destinations in the local engine or CLI. */
+/** Manual M0-B.1 , M0-B.3 and M0-C.1 adapter. No new destinations in the local engine or CLI. */
 import { strict as assert } from 'node:assert';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { appendFile, lstat, readFile, readdir, unlink } from 'node:fs/promises';
@@ -33,7 +33,10 @@ import { checkedTrial, checkSignedAttempt, passingChecks } from './review-record
 
 const { root, home } = workspace(process.cwd());
 const env = process.env;
+const restricted =
+  env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0c1.yml@refs/heads/main';
 const series =
+  restricted ||
   env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m0b3.yml@refs/heads/main';
 let pins: ReturnType<typeof pairPins> = originalPins;
 let stage = 'identity';
@@ -147,7 +150,7 @@ async function seal(origin: Origin, tmp: string, selected?: string) {
 }
 async function fresh(expected: Receipt, tmp: string) {
   stage = 'receiver preflight';
-  assert(/^[1-9][0-9]{0,18}$/.test(env.ARTIFACT_ID ?? ''));
+  if (!restricted) assert(/^[1-9][0-9]{0,18}$/.test(env.ARTIFACT_ID ?? ''));
   assert.notEqual(await boot(), expected.producerBoot);
   await absent(home);
   for (const name of ['incoming', 'm0b-private']) await absent(join(tmp, name));
@@ -245,6 +248,7 @@ async function receive(expected: Receipt, origin: Origin, tmp: string) {
     cleanupMs: result.cleanupTiming.ms,
     mutatedOnlyFirst: result.mutatedOnlyFirst,
     originalIntact: result.originalIntact,
+    ...(restricted ? { rows: result.verifiedRowsSha256 } : {}),
     ownedResources: 0,
   });
 }

@@ -34,3 +34,5 @@ Record the environment and series preparation separately from the timed pairs. T
 ## Independent usefulness experiment
 
 Use two investigators or randomized equivalent scenarios. Record the start when the investigator opens the evidence, the first correct actionable observation in their own words, elapsed time, confidence, assistance, and any misses. The ordinary arm gets the matching failure trace, artifacts and existing scripts. The assisted arm gets the approved reference and receiver guide. Keep the adjudicator's expected rows out of participant instructions. A duplicate event is a lead. Establishing causation requires additional testing. Do not report automated inspection time as a human finding.
+
+See [M0-C.1](../ci/m0c1.md) for the separate restricted-storage protocol and the limits of the AI rehearsal.
