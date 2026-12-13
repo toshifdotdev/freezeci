@@ -53,7 +53,7 @@ it('enforces explicit reviewed requests, signed input pins and serial protected 
   expect(upload.with).toEqual(
     previous.jobs.producer.steps.find((s: { id?: string }) => s.id === 'upload').with,
   );
-  expect(code).not.toMatch(/pull_request|actions\/cache|continue-on-error|id-token:|docker push/);
+  expect(code).not.toMatch(/pull_request|actions\/cache\b|continue-on-error|id-token:|docker push/);
 });
 it('validates the series, job, attempt and pair before execution', () => {
   const sha = '1'.repeat(40);

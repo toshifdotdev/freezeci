@@ -58,6 +58,7 @@ let home: string;
 beforeAll(async () => {
   // Mock failures are not real job results.
   vi.stubEnv('GITHUB_STEP_SUMMARY', undefined);
+  vi.stubEnv('GITHUB_ACTIONS', undefined);
   parent = await mkdtemp(join(tmpdir(), 'fz-start-'));
   home = join(parent, 'private');
   await initKeys(home);
