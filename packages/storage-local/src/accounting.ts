@@ -11,10 +11,9 @@ export function usage(root: string, state: State) {
     held = new Set<string>(),
     removing = new Set<string>();
   for (const o of ops)
-    if (o.status === 'deleting')
-      for (const b of state.captures.get(o.request.target)!.parts)
-        removing.add('objects/' + b.file);
-  let logical = 0,
+    if (o.status === 'deleting') for (const file of o.reclaim) removing.add('objects/' + file);
+  let residualFiles = 0,
+    logical = 0,
     payload = 0,
     unique = 0,
     total = 0,
@@ -48,13 +47,17 @@ export function usage(root: string, state: State) {
     ) {
       staged += size;
       reserved -= size;
+      residualFiles++;
     } else if (key.startsWith('staging/')) {
       staged += size;
+      residualFiles++;
       if (ops.some((o) => o.status === 'claimed' && key.startsWith('staging/' + o.nonce + '-')))
         reserved -= size;
-    } else if (key.startsWith('recovery/')) backup += size;
-    else if (!['catalog.sqlite', 'receipts.sqlite', 'gate.sqlite'].includes(key))
+    } else if (key.startsWith('recovery/') && /\.(?:sealed|catalog)$/.test(key)) backup += size;
+    else if (!['catalog.sqlite', 'receipts.sqlite', 'gate.sqlite'].includes(key)) {
       quarantined += size;
+      residualFiles++;
+    }
   }
   reserved = Math.max(0, reserved);
   const diskFree = free(root);
@@ -70,6 +73,7 @@ export function usage(root: string, state: State) {
     overhead: total - physical - backup,
     backup,
     pinned,
+    residualFiles,
     staged,
     quarantined,
     pendingDeletion,
@@ -78,8 +82,18 @@ export function usage(root: string, state: State) {
     capacity,
     minimumFree,
     diskFree,
-    available: Math.max(0, Math.min(diskFree - minimumFree, capacity - physical) - reserved),
-    warning: percent >= 95 ? 'critical' : percent >= 80 ? 'warning' : 'normal',
+    available: Math.max(
+      0,
+      Math.min(diskFree - minimumFree - 4194304, capacity - physical) - reserved,
+    ),
+    warningPercent: state.limits.warning ?? 80,
+    criticalPercent: state.limits.critical ?? 95,
+    warning:
+      percent >= (state.limits.critical ?? 95)
+        ? 'critical'
+        : percent >= (state.limits.warning ?? 80)
+          ? 'warning'
+          : 'normal',
     unattendedDeletion: false,
   };
 }

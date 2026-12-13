@@ -175,11 +175,7 @@ export function library(options: Options) {
           head: s.state.seq,
           ready: false,
           healthy:
-            catalog === 'ok' &&
-            !quarantine.length &&
-            !repair.length &&
-            !accounting.quarantined &&
-            !accounting.staged,
+            catalog === 'ok' && !quarantine.length && !repair.length && !accounting.residualFiles,
           next:
             catalog === 'unsupported'
               ? 'upgrade'
@@ -189,7 +185,7 @@ export function library(options: Options) {
                   ? 'rebuild'
                   : repair.length
                     ? 'reconcile'
-                    : quarantine.length || accounting.quarantined || accounting.staged
+                    : quarantine.length || accounting.residualFiles
                       ? 'review'
                       : 'none',
         };

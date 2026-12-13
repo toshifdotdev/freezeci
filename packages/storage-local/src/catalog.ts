@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { renameSync } from 'node:fs';
 import { sql, healthy, transaction } from './database.js';
-import { stat, sync, atomic, bytes } from './files.js';
+import { stat, sync, snapshot } from './files.js';
 import { fail } from './errors.js';
 import type { State } from './model.js';
 
@@ -100,7 +100,7 @@ export function drift(root: string, s: State) {
 }
 export function snapshotCatalog(root: string) {
   const path = join(root, 'catalog.sqlite');
-  if (stat(path)) atomic(join(root, 'recovery', randomUUID() + '.catalog'), bytes(path, 16777216));
+  if (stat(path)) snapshot(path, join(root, 'recovery', randomUUID() + '.catalog'));
 }
 export function rebuild(root: string, state: State) {
   const path = join(root, 'catalog.sqlite');

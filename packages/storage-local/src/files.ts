@@ -111,8 +111,29 @@ export function atomic(path: string, b: Buffer) {
     closeSync(fd);
   }
   if (stat(path)) fail('conflict');
+  closeSync(create(path));
   renameSync(tmp, path);
   sync(dirname(path));
+}
+export function snapshot(source: string, destination: string) {
+  const h = openInput(source, 268435456);
+  try {
+    const tmp = join(dirname(destination), randomUUID() + '.partial');
+    const fd = create(tmp);
+    try {
+      for (let left = h.size; left > 0; left -= 65536)
+        write(fd, exact(h.fd, Math.min(left, 65536)));
+      h.check();
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    closeSync(create(destination));
+    renameSync(tmp, destination);
+    sync(dirname(destination));
+  } finally {
+    closeSync(h.fd);
+  }
 }
 export function sameVolume(dir: string) {
   const st = lstatSync(dir);
