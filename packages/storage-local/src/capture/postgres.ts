@@ -125,6 +125,7 @@ export async function initializeSource(
   };
 }
 export async function clearSource(d: SourceDB, signal?: AbortSignal) {
+  if (signal?.aborted) reject('timeout');
   requireCheck(/^[a-f0-9-]{36}$/.test(d.owner), 'ownership');
   return (
     (await query(

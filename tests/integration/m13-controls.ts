@@ -56,6 +56,8 @@ export async function controls(revision: string) {
       verifySource(l, { ...p, image: 'sha256:' + '0'.repeat(64) }, db, app),
     );
     await refuses('ownership', () => provision(l, e, p, 1));
+    await refuses('timeout', () => clearSource(d, AbortSignal.abort()));
+    assert.equal(await query(db, 'select count(*) from sales.orders'), '1');
     const controller = new AbortController();
     const probe = () => snapshot(d, AbortSignal.timeout(10000), collect);
     await refuses('ownership', () =>

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fsyncSync, closeSync, renameSync } from 'node:fs';
+import { fsyncSync, closeSync, renameSync, fstatSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha } from './keys.js';
 import { create, stat, openInput, exact, sync, write } from './files.js';
@@ -111,6 +111,22 @@ export async function store(
     };
     verifyObject(root, r, entry, path);
     return entry;
+  } catch (error) {
+    // Only discard this writer's still-open, unpublished staging inode. An
+    // abandoned file or a different directory entry always requires review.
+    if (streaming) {
+      try {
+        const opened = fstatSync(fd);
+        const named = stat(path);
+        if (named && opened.dev === named.dev && opened.ino === named.ino && opened.nlink === 1) {
+          unlinkSync(path);
+          sync(join(root, 'staging'));
+        }
+      } catch {
+        /* Preserve the original failure. Accounting exposes any residual. */
+      }
+    }
+    throw error;
   } finally {
     buffer.fill(0);
     key.fill(0);

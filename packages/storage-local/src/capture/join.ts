@@ -73,11 +73,6 @@ export function join(before: Before | undefined, report: Report | undefined) {
     assertion: 'unknown',
   });
 }
-export function attachment(enabled: boolean, kinds: readonly string[]) {
-  if (!enabled) return 'excluded';
-  if (!kinds.length) return 'missing';
-  return kinds.length === 1 && kinds[0] === 'application/zip' ? 'unsupported' : 'invalid';
-}
 export function register(reports: Map<string, Report>, next: Report) {
   const key = JSON.stringify(next.key);
   const previous = reports.get(key);

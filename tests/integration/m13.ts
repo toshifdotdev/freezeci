@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { faults } from './m13-faults.ts';
 import { outcomes } from './m13-outcomes.ts';
 import { controls } from './m13-controls.ts';
@@ -17,6 +18,8 @@ const revision = process.env.FREEZECI_APPROVED_SHA!;
 const approve = async () => true;
 const root = mkdtempSync(join(tmpdir(), 'fz13-suite-'));
 const errors: string[] = [];
+const canary = 'private-' + randomUUID();
+process.env.FZ_TEST_CANARY = canary;
 let stage = 'startup';
 function witness(value: unknown, name: string): asserts value {
   if (!value) {
@@ -47,6 +50,39 @@ async function checkStored(input: SampleOptions, ids: string[]) {
           const c = s.state.captures.get(id)!;
           const doc = await verifyCapture(s, c);
           witness(
+            c.producer && c.producer.shard === input.shard && c.producer.worker >= 0,
+            'producer',
+          );
+          const producer = c.producer;
+          for (const altered of [
+            { ...c, fixture: true },
+            { ...c, signature: '0'.repeat(128) },
+            { ...c, producer: { ...producer, signature: '0'.repeat(128) } },
+            { ...c, producer: { ...producer, grant: randomUUID() } },
+          ]) {
+            await assert.rejects(
+              () => verifyCapture(s, altered),
+              (error) => reason(error) === 'untrusted',
+            );
+          }
+          witness(
+            !JSON.stringify(doc).includes(canary) &&
+              doc.components.some((x) => x.role === 'trace' && x.result.state === 'excluded'),
+            'policy',
+          );
+          let tail = Buffer.alloc(0);
+          verifyObject(
+            s.root,
+            s.ring,
+            c.parts.find((x) => x.role === 'image')!,
+            undefined,
+            (chunk) => {
+              const frame = Buffer.concat([tail, chunk]);
+              witness(!frame.includes(canary), 'image-canary');
+              tail = Buffer.from(frame.subarray(1 - canary.length));
+            },
+          );
+          witness(
             doc.timing.before &&
               !doc.timing.after &&
               doc.timing.order === 'proved' &&
@@ -62,6 +98,7 @@ async function checkStored(input: SampleOptions, ids: string[]) {
             undefined,
             (part) => bytes.push(Buffer.from(part)),
           );
+          witness(!Buffer.concat(bytes).includes(canary), 'db-canary');
           // Test oracle only. Decode COPY records offline without starting an application or restoring a service.
           const sql = (
             await run(
@@ -138,6 +175,34 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
     shard: 'lane-' + index,
   };
   await initialize(input, approve);
+  if (index === 1) {
+    await assert.rejects(
+      () =>
+        captureSample(input, async (review) => {
+          witness(
+            review.enabled &&
+              review.source.kind === (mode === 'ci' ? 'github-actions' : 'local') &&
+              review.source.checkout === revision &&
+              review.project === project &&
+              review.shard === input.shard &&
+              review.provider === 'disposable' &&
+              review.permissions.includes('snapshot'),
+            'approval-scope',
+          );
+          return false;
+        }),
+      (err) => reason(err) === 'approval',
+    );
+    const api = library(input);
+    try {
+      witness(
+        !(await api.operations()).length && !(await api.usage()).reserved,
+        'approval-no-write',
+      );
+    } finally {
+      api.close();
+    }
+  }
   stage = 'baseline';
   async function timed(enabled: boolean) {
     const start = performance.now();
@@ -179,6 +244,7 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
     );
   }
   assert.deepEqual(on.child, off.child);
+  witness(!JSON.stringify(on).includes(canary), 'summary-canary');
   const [a, b] = on.attempts;
   witness(
     a?.record &&
@@ -196,7 +262,8 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
   witness(
     usage.deduplicationSavings === a.record.archive &&
       b.record.reused === a.record.archive &&
-      usage.physical === on.physical,
+      usage.physical === on.physical &&
+      a.record.stagedBytes + b.record.stagedBytes === on.physical,
     'accounting',
   );
   console.log(
@@ -211,11 +278,16 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
       child: on.childMs - off.childMs,
       prepare: on.preparation,
       baselinePrepare: off.preparation,
+      versions: a.record.versions,
       first: a.timing,
       second: b.timing,
       physical: on.physical,
       logical: usage.logical,
       saved: usage.deduplicationSavings,
+      firstSigned: a.record.signedBytes,
+      secondSigned: b.record.signedBytes,
+      firstStaged: a.record.stagedBytes,
+      secondStaged: b.record.stagedBytes,
       firstBytes: a.record.logical,
       secondBytes: b.record.logical,
       reserve: a.record.peak,
@@ -298,7 +370,14 @@ try {
         await pair(project, mode, index);
       } catch (error) {
         errors.push(stage);
-        console.log('M13 rejection', stage, reason(error));
+        console.log(
+          'M13 rejection',
+          stage,
+          reason(error),
+          error instanceof Error
+            ? (error.stack?.match(/m13(?:-faults)?\.ts:\d+:\d+/)?.[0] ?? 'host')
+            : 'unknown',
+        );
       }
     }
   if (!errors.length) {
@@ -321,7 +400,14 @@ try {
       await outcomes(root, revision);
     } catch (error) {
       errors.push(stage);
-      console.log('M13 rejection', stage, reason(error));
+      console.log(
+        'M13 rejection',
+        stage,
+        reason(error),
+        error instanceof Error
+          ? (error.stack?.match(/m13(?:-faults)?\.ts:\d+:\d+/)?.[0] ?? 'host')
+          : 'unknown',
+      );
     }
   }
   if (!errors.length) {
@@ -330,7 +416,14 @@ try {
       await parallel();
     } catch (error) {
       errors.push(stage);
-      console.log('M13 rejection', stage, reason(error));
+      console.log(
+        'M13 rejection',
+        stage,
+        reason(error),
+        error instanceof Error
+          ? (error.stack?.match(/m13(?:-faults)?\.ts:\d+:\d+/)?.[0] ?? 'host')
+          : 'unknown',
+      );
     }
   }
   if (!errors.length) {
@@ -339,10 +432,21 @@ try {
       await faults(root, revision);
     } catch (error) {
       errors.push(stage);
-      console.log('M13 rejection', stage, reason(error));
+      console.log(
+        'M13 rejection',
+        stage,
+        reason(error),
+        error instanceof Error
+          ? (error.stack?.match(/m13(?:-faults)?\.ts:\d+:\d+/)?.[0] ?? 'host')
+          : 'unknown',
+      );
     }
   }
   if (errors.length) process.exitCode = 1;
+  else
+    console.log(
+      'M13 canary exclusion, signed scope substitution and aborted cleanup witnesses passed',
+    );
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

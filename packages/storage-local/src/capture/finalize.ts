@@ -4,7 +4,7 @@ import { free } from '../files.js';
 import { append, type Session } from '../ledger.js';
 import { type Capture, live } from '../model.js';
 import { sha, signature } from '../keys.js';
-import { store, promote, verifyObject, type BlobRef } from '../objects.js';
+import { store, promote, sizeOnDisk, type BlobRef } from '../objects.js';
 import { chunks, describe, signed, unique, verifyCapture } from '../evidence.js';
 import { update, drift } from '../catalog.js';
 import { fail } from '../errors.js';
@@ -70,8 +70,16 @@ export async function finalize(
     try {
       if (shared) {
         const parent = live(s.state).find((c) => c.parts.some((o) => o.file === shared.file));
-        config = parent?.producer?.config ?? '';
-        verifyObject(s.root, s.ring, shared);
+        if (!parent || parent.fixture || parent.producer?.image !== p.image.slice(7))
+          fail('untrusted');
+        const trusted = await verifyCapture(s, parent);
+        if (
+          trusted.build.state !== 'verified' ||
+          trusted.build.inputs !== p.inputs ||
+          trusted.build.context !== p.bundle
+        )
+          fail('untrusted');
+        config = trusted.build.config;
         image = { ...shared, component: r.image.component };
       } else {
         const t = performance.now();
@@ -233,7 +241,9 @@ export async function finalize(
     parts,
     completeness: doc.completeness,
   };
+  if (Date.now() >= op.expires) fail('expired');
   await verifyCapture(s, capture);
+  if (Date.now() >= op.expires) fail('expired');
   append(s, { type: 'commit', nonce, capture });
   let projected: boolean;
   try {
@@ -250,6 +260,7 @@ export async function finalize(
     comparisonOf,
     projected,
     snapshotReceipt: !!b.observed,
+    versions: { browser, daemon: p.daemon, compose: p.compose, postgres: source.server },
     order: timing.order,
     completeness: doc.completeness,
     componentStatus: components.map((c) => ({
@@ -270,6 +281,8 @@ export async function finalize(
     signature: 'verified',
     availability: 'verified-saved-components',
     logical: parts.reduce((n, x) => n + x.size, 0),
+    signedBytes: parts.reduce((n, x) => n + x.size, Buffer.byteLength(JSON.stringify(capture))),
+    stagedBytes: parts.reduce((n, x) => n + (x.file === shared?.file ? 0 : sizeOnDisk(x.size)), 0),
     reused: image && shared ? shared.size : 0,
     archive: image?.size ?? 0,
     peak: r.claim.peak,

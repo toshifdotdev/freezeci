@@ -1,7 +1,7 @@
+import { attachment } from '../playwright/live/reporter.js';
 import { it, expect } from 'vitest';
 import {
   decision,
-  attachment,
   join,
   register,
   type Before,

@@ -19,7 +19,18 @@ function sanitizedFailure(code: string): never {
   throw Error(code);
 }
 export type SampleOptions = Target & { home: string; provider: Provider; enabled: boolean };
+function validate(input: SampleOptions) {
+  requireCheck(
+    typeof input.enabled === 'boolean' &&
+      typeof input.home === 'string' &&
+      input.home.startsWith('/') &&
+      !input.home.includes('\0') &&
+      ['disposable', 'secret-service', 'headless', 'protected-file'].includes(input.provider),
+    'profile',
+  );
+}
 export async function previewCapture(input: SampleOptions) {
+  validate(input);
   const e = await reviewTarget(input);
   return {
     schema: 'freezeci.sample-plan/1' as const,
@@ -49,6 +60,7 @@ export async function previewCapture(input: SampleOptions) {
   };
 }
 export type SampleReview = Awaited<ReturnType<typeof previewCapture>> & {
+  source: Awaited<ReturnType<typeof reviewTarget>>['origin'];
   principal: string;
   signer: string;
   library: string;
@@ -65,6 +77,7 @@ export async function captureSample(
   signal: AbortSignal = new AbortController().signal,
 ) {
   const input = structuredClone(options);
+  validate(input);
   try {
     const e = await reviewTarget(input);
     const plan = await previewCapture(input);
@@ -108,6 +121,7 @@ export async function captureSample(
         expires = issuedMs + 300000;
       const review: SampleReview = {
         ...plan,
+        source: e.origin,
         principal: owner?.principal ?? 'test-only',
         signer: owner?.signer ?? 'none',
         library: owner?.library ?? 'none',
@@ -142,6 +156,7 @@ export async function captureSample(
         requireCheck(
           e.policyDigest === plan.policy &&
             current.policyDigest === plan.policy &&
+            (input.mode !== 'ci' || JSON.stringify(current.origin) === JSON.stringify(e.origin)) &&
             current.profileDigest === e.profileDigest,
           'identity',
         );

@@ -1,5 +1,10 @@
 import type { Reporter, TestCase, TestResult } from '@playwright/test/reporter';
 import { send } from './rpc.js';
+export function attachment(enabled: boolean, kinds: readonly string[]) {
+  if (!enabled) return 'excluded';
+  if (!kinds.length) return 'missing';
+  return kinds.length === 1 && kinds[0] === 'application/zip' ? 'unsupported' : 'invalid';
+}
 export default class ReporterBridge implements Reporter {
   private pending: Promise<unknown>[] = [];
   onTestEnd(test: TestCase, result: TestResult) {
@@ -11,22 +16,17 @@ export default class ReporterBridge implements Reporter {
       project: test.parent.project()?.name,
       selector: test.title,
     };
-    const attachment =
-      process.env.FZ_TRACE === 'excluded'
-        ? 'excluded'
-        : !result.attachments.length
-          ? 'missing'
-          : result.attachments.length === 1 &&
-              result.attachments[0]?.contentType === 'application/zip'
-            ? 'unsupported'
-            : 'invalid';
+    const state = attachment(
+      process.env.FZ_TRACE === 'approved',
+      result.attachments.slice(0, 2).map((a) => a.contentType),
+    );
     this.pending.push(
       send({
         kind: 'report',
         key,
         status: result.status,
         expected: test.expectedStatus,
-        attachment,
+        attachment: state,
       }).catch(() => undefined),
     );
   }

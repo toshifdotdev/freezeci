@@ -104,6 +104,30 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
   await worker(process.argv[2]!, process.argv[3]!);
 }
+async function interruptFramework(input: SampleOptions) {
+  const trigger = new AbortController();
+  const launch = processes.spawn;
+  try {
+    processes.spawn = new Proxy(launch, {
+      apply(fn, receiver, args) {
+        const child = Reflect.apply(fn, receiver, args);
+        if (args[0] === process.execPath && args[1]?.[0] === 'node_modules/@playwright/test/cli.js')
+          queueMicrotask(() => trigger.abort());
+        return child;
+      },
+    });
+    syncBuiltinESMExports();
+    const trial = await captureSample(input, approve, trigger.signal);
+    assert.equal(trigger.signal.aborted, true);
+    assert.deepEqual(trial.child, { kind: 'signal', signal: 'SIGTERM' });
+    assert.equal(trial.attempts.length, 0);
+    assert.deepEqual(trial.issues, ['framework']);
+    assert.equal(trial.physical, 0);
+  } finally {
+    processes.spawn = launch;
+    syncBuiltinESMExports();
+  }
+}
 async function restart(root: string) {
   const secret = randomBytes(32);
   try {
@@ -149,6 +173,13 @@ export async function faults(root: string, revision: string) {
     const api = library(input);
     try {
       const health = await api.check();
+      console.log(
+        'M13 fault accounting',
+        mode,
+        health.accounting.residualFiles,
+        health.accounting.reserved,
+        health.repair.length,
+      );
       assert.equal(health.accounting.reserved, 0);
       assert.equal(health.repair.length, 0);
       if (mode === 'signing') {
@@ -175,6 +206,18 @@ export async function faults(root: string, revision: string) {
       api.close();
     }
   }
+  const terminate = options(root, revision, 'signal');
+  await initialize(terminate, approve);
+  await interruptFramework({ ...terminate, enabled: false });
+  await interruptFramework(terminate);
+  const api = library(terminate);
+  try {
+    assert.equal((await api.check()).healthy, true);
+    assert.equal((await api.operations()).length, 0);
+  } finally {
+    api.close();
+  }
+  console.log('M13 paired supervised Playwright SIGTERM preserved without an invented attempt');
   await restart(root);
   console.log(
     'M13 manual order, partial image, signing denial and interrupted claim reconciliation verified',

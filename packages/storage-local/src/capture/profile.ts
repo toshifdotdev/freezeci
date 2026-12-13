@@ -84,7 +84,10 @@ export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin']
 }
 export async function reviewTarget(target: Target) {
   requireCheck(
-    process.platform === 'linux' &&
+    typeof target.project === 'string' &&
+      typeof target.revision === 'string' &&
+      typeof target.shard === 'string' &&
+      process.platform === 'linux' &&
       process.arch === 'x64' &&
       /^[a-z][a-z0-9-]{1,35}$/.test(target.project) &&
       /^[a-f0-9]{40}$/.test(target.revision) &&
@@ -140,6 +143,7 @@ export async function reviewTarget(target: Target) {
   requireCheck(
     policy.project === target.project &&
       policy.profile === target.project + '-pg17' &&
+      policy.data.adapter === 'postgres' &&
       policy.data.schemaProfile === target.project + '-v1' &&
       policy.data.credentialRef === 'test-db-reader' &&
       policy.application.imageProfile === 'reviewed-build' &&

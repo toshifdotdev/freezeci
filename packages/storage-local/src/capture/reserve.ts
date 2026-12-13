@@ -7,7 +7,8 @@ import { pending, live, type Claim } from '../model.js';
 import { room } from '../accounting.js';
 import { drift, update } from '../catalog.js';
 import { ensureBudget } from '../mutations.js';
-import { objectName, sizeOnDisk, verifyObject, type ObjectSpec } from '../objects.js';
+import { objectName, sizeOnDisk, type ObjectSpec } from '../objects.js';
+import { verifyCapture } from '../evidence.js';
 import { fail } from '../errors.js';
 import type { Key } from './join.js';
 import type { Prepared } from './archive.js';
@@ -92,7 +93,7 @@ export async function reserve(
       c.parts.some((b) => b.role === 'image' && b.scope === scope && b.epoch === s.ring.epoch),
   );
   const reuse = prior?.parts.find((b) => b.role === 'image');
-  if (reuse) verifyObject(s.root, s.ring, reuse);
+  if (prior && reuse) await verifyCapture(s, prior);
   const peak =
     sizeOnDisk(manifest.size) +
     sizeOnDisk(db.size) +
