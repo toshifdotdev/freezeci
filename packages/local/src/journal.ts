@@ -44,6 +44,11 @@ async function directory(operation: string, create: boolean) {
   if ((await realpath(home)) !== home || !(relative(process.cwd(), home) + '/').startsWith('../'))
     throw unsafe();
   const base = resolve(home, '.freezeci-setup');
+  if (
+    !(relative(process.cwd(), base) + '/').startsWith('../') ||
+    !(relative(base, process.cwd()) + '/').startsWith('../')
+  )
+    throw unsafe();
   const slot = resolve(base, operation);
   for (const path of [home, base, slot]) {
     if (create && path !== home) {

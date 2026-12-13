@@ -46,7 +46,7 @@ function setup(kind = 'checkout') {
           process.execPath + ' ' + (fault ? fixture + ' ' + fault : cli) + ' ' + args,
           '/dev/null',
         ],
-        { cwd, env, timeout: 12000 },
+        { cwd, env: fault === 'unsafe-home' ? { ...env, HOME: cwd } : env, timeout: 12000 },
       );
       let out = '',
         sent = false,
@@ -238,4 +238,18 @@ it('protects manual edits and recovers from an interrupted completion stamp', as
   expect(existsSync(config)).toBe(true);
   expect((await tty('config recover ' + interrupted.id + ' --apply')).code).toBe(0);
   expect(existsSync(config)).toBe(false);
+});
+it('rejects a journal inside the workspace and preserves new competing files', async () => {
+  const { cwd, config, tty } = setup();
+  const created = await tty('init --selector buy --apply', 'yes', '', () =>
+    writeFileSync(config, 'developer change'),
+  );
+  expect(created.code).toBe(6);
+  expect(readFileSync(config, 'utf8')).toBe('developer change');
+  const second = setup();
+  const before = readdirSync(second.cwd);
+  const refused = await second.tty('init --selector buy --apply', 'yes', 'unsafe-home');
+  expect(refused.code).toBe(3);
+  expect(readdirSync(second.cwd)).toEqual(before);
+  expect(existsSync(join(cwd, '.freezeci-setup'))).toBe(false);
 });

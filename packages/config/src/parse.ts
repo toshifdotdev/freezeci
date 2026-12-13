@@ -127,14 +127,12 @@ export const Authoring = z.strictObject({
     .partial()
     .extend({ project: Alias, selector: Alias })
     .describe('One test and project. CI, comparisons and trace collection default off.'),
-  data: shape.data
-    .partial()
-    .extend({
-      service: Alias,
-      adapter: z.literal('postgres').optional(),
-      schemaProfile: Alias,
-      credentialRef: Alias.describe('Name of a future protected handle. Never enter a credential.'),
-    }),
+  data: shape.data.partial().extend({
+    service: Alias,
+    adapter: z.literal('postgres').optional(),
+    schemaProfile: Alias,
+    credentialRef: Alias.describe('Name of a future protected handle. Never enter a credential.'),
+  }),
   application: shape.application
     .partial()
     .extend({ service: Alias, imageProfile: Alias, mocks: z.array(Alias).max(12).optional() })
