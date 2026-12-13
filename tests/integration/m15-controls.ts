@@ -4,7 +4,7 @@ import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { environments, library } from '@freezeci/local';
+import { type environments, library } from '@freezeci/local';
 import { unlock } from '../../packages/storage-local/dist/keys.js';
 import { session, type Session } from '../../packages/storage-local/dist/ledger.js';
 import { verifyCapture, find } from '../../packages/storage-local/dist/evidence.js';
@@ -29,6 +29,7 @@ export async function controls(o: Config, api: Api, capture: string, root: strin
   const original = await ids();
   const plan = async () => {
     const r = await api.preview(full);
+    if (r.result !== 'preview') console.log('M15 preview denial', r.reason);
     assert.ok(r.result === 'preview');
     return r.plan;
   };
@@ -128,7 +129,7 @@ export async function independent(o: Config, a: Work, b: Work) {
     '--network',
     'container:' + a.db,
     '--entrypoint',
-    'tail',
+    '/bin/sh',
     '--user',
     'postgres',
     '--read-only',
@@ -143,8 +144,8 @@ export async function independent(o: Config, a: Work, b: Work) {
     '--rm',
     '-d',
     databaseBase,
-    '-f',
-    '/dev/null',
+    '-ec',
+    'exec tail -f /dev/null',
   ]);
   try {
     await assert.rejects(
@@ -210,10 +211,10 @@ export async function sentinel(root: string) {
     '--mount',
     'type=volume,source=' + volume + ',destination=/var/lib/postgresql/data',
     '--entrypoint',
-    'tail',
+    '/bin/sh',
     databaseBase,
-    '-f',
-    '/dev/null',
+    '-ec',
+    'exec tail -f /dev/null',
   ]);
   await docker(['exec', '-i', id, 'sh', '-ec', 'cat > /var/lib/postgresql/data/control'], owner);
   const server = createServer((socket) => socket.destroy());

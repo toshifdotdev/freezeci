@@ -60,10 +60,8 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus-x11
       - name: Install Chromium on the disposable runner
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm exec playwright install --with-deps chromium --only-shell
       - name: Prepare the disposable runner's Docker image store
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: docker
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted
@@ -90,7 +88,6 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           dbus-run-session -- bash ci/m15.sh
       - name: Check types, lint, formatting, tests and package boundaries
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           unset GITHUB_STEP_SUMMARY
           failures=0
@@ -106,7 +103,6 @@ jobs:
           done
           exit "$failures"
       - name: Install and exercise private tarballs in an offline disposable consumer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm test:consumer
       - name: Check tracked files
         run: git diff --exit-code

@@ -206,10 +206,10 @@ export async function allocate(s: Session, w: Work) {
     '--mount',
     'type=volume,src=' + w.volume + ',dst=' + root,
     '--entrypoint',
-    'tail',
+    '/bin/sh',
     w.dbImage,
-    '-f',
-    '/dev/null',
+    '-ec',
+    'exec tail -f /dev/null',
   ]);
   demand(id.test(db), 'ownership');
   w.db = db;

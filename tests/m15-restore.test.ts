@@ -26,7 +26,7 @@ it('accepts only matching rows for this attempt and fact profile', () => {
 });
 it.each([
   [snapshot + 'DROP TABLE unrelated;', 'dump'],
-  [snapshot.slice(0, -3), 'dump'],
+  [snapshot.slice(0, -4), 'dump'],
   [snapshot + snapshot, 'inventory'],
   [snapshot.replace('orders', 'payments'), 'inventory'],
   [snapshot.replace('event184', 'event185'), 'facts'],
