@@ -58,6 +58,7 @@ try {
     'core',
     'runtime',
     'local',
+    'sdk',
     'cli',
   ]) {
     const cwd = join(process.cwd(), pkg === 'cli' ? 'apps' : 'packages', pkg);
@@ -119,9 +120,41 @@ try {
   }
   const bin = (name: string) => join(dir, 'node_modules', '.bin', name);
   write(
+    'independent.mts',
+    `
+import { FreezeError, openLocal, unwrap } from '@freezeci/sdk';
+const client = openLocal();
+try {
+ const commands = client.capabilities().map(item => item.command);
+ if (!commands.includes('restore')) throw new Error('Missing restore capability');
+ const controller = new AbortController();
+ controller.abort();
+ const requestId = '11111111-1111-4111-8111-111111111111';
+ const result = await client.restores.plan(requestId, 'database-only', 0, {
+   requestId, signal: controller.signal
+ });
+ if (result.ok || !result.problem || result.requestId !== requestId)
+   throw new Error('Expected a failed response for the cancelled request');
+ const { code, reason } = result.problem;
+ if (code!=='FZ-INT'||reason!=='cancelled'||result.exit!==130)throw new Error('Unexpected cancellation');
+ try {
+   unwrap(result);
+   throw new Error('Expected unwrap to throw');
+ } catch (error) {
+   if (!(error instanceof FreezeError) || error.requestId !== requestId ||
+       error.exit !== result.exit || error.issue.code !== code) throw error;
+ }
+} finally { client.close(); }`,
+  );
+  write(
     'consumer.ts',
     `import {parseDocument} from '@freezeci/contracts/browser';
  import {inspectLegacy} from '@freezeci/contracts/node';
+ import {openLocal,unwrap} from '@freezeci/sdk';
+ const client=openLocal();assert(client.capabilities().some(item=>item.command==='restore'));
+ const invalid=await client.restores.plan('latest');assert.equal(invalid.exit,2);
+ assert.throws(()=>unwrap(invalid));client.close();
+ assert.throws(()=>import.meta.resolve('@freezeci/sdk/dist/index.js'));
  import {previewPlan} from '@freezeci/local';
  import {discover} from '@freezeci/core';
  import {version} from '@freezeci/cli';
@@ -150,6 +183,7 @@ try {
     '--strict',
     '--noEmit',
     'consumer.ts',
+    'independent.mts',
   ]);
   write(
     'browser.ts',
@@ -177,11 +211,12 @@ try {
   );
   run(resolve('node_modules/.bin/tsc'), ['--project', 'tsconfig.browser.json']);
   run(process.execPath, ['consumer.ts']);
+  run(process.execPath, ['independent.mts']);
   run(bin('freezeci'), ['--version']);
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
   console.log(
-    'Eight tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
+    'Nine tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
   );
 } finally {
   rmSync(dir, { recursive: true, force: true });
