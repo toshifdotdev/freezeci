@@ -1,0 +1,20 @@
+{
+  "name": "@freezeci/cli",
+  "version": "0.0.0-m0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@freezeci/contracts": "workspace:*",
+    "@freezeci/engine": "workspace:*",
+    "commander": "15.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {},
+  "bin": {
+    "freezeci": "./dist/index.js"
+  }
+}

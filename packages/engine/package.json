@@ -1,0 +1,22 @@
+{
+  "name": "@freezeci/engine",
+  "version": "0.0.0-m0.1",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js"
+  },
+  "types": "./dist/index.d.ts",
+  "dependencies": {
+    "@freezeci/contracts": "workspace:*",
+    "fflate": "0.8.4",
+    "tar-stream": "3.3.0",
+    "yaml": "2.9.1",
+    "yauzl": "3.4.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/tar-stream": "3.1.5",
+    "@types/yauzl": "3.4.0"
+  }
+}
