@@ -1,3 +1,5 @@
+import { faults } from './m15-faults.ts';
+import { controls, independent, current, sentinel } from './m15-controls.ts';
 import { captureSample, environments, initialize, library, type Experiment } from '@freezeci/local';
 import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -13,8 +15,9 @@ async function sample(project: string) {
   const options = { home, provider: 'secret-service' as const };
   const ids = join(root, project + '.ids');
   if (phase === 'produce') {
-    step = 'capture';
+    step = 'init';
     await initialize(options, yes);
+    step = 'capture';
     const request = {
       ...options,
       mode: 'ci' as const,
@@ -90,6 +93,7 @@ async function sample(project: string) {
           total: Math.round(performance.now() - start),
           apply: result.elapsedMs,
           bytes: result.diskBytes,
+          decrypt: result.decryptMs,
           checks: result.checks.map((c) => [c.name, c.ms]),
         }),
       );
@@ -98,10 +102,13 @@ async function sample(project: string) {
   try {
     const before = await store.list();
     const full = { action: 'restore', mode: 'full', capture } as const;
+    if (project === 'checkout') await controls(options, api, capture, root);
     const a = await act(full);
     assert.ok(a.ready && a.cache === 'cold');
     const b = await act(full);
     assert.ok(b.ready && b.cache === 'warm' && a.copy !== b.copy);
+    step = 'independent';
+    await independent(options, await current(options, a.copy), await current(options, b.copy));
     const target = { copy: a.copy, generation: a.generation };
     const original = await act({ action: 'inspect', ...target });
     assert.ok(original.ready);
@@ -121,6 +128,10 @@ async function sample(project: string) {
       const res = await act({ action: 'remove', copy: item.copy, generation: item.generation });
       assert.ok(res.phase === 'removed' && !res.ready);
     }
+    if (project === 'checkout') {
+      step = 'recovery';
+      await faults(api, home, capture);
+    }
     assert.deepEqual(await store.list(), before);
     assert.equal((await store.verify(capture)).status, 'verified');
     assert.equal((await store.verify(retry)).status, 'verified');
@@ -136,7 +147,12 @@ async function sample(project: string) {
   }
 }
 try {
-  for (const project of ['checkout', 'reservation']) await sample(project);
+  const verify = phase === 'restore' ? await sentinel(root) : undefined;
+  try {
+    for (const project of ['checkout', 'reservation']) await sample(project);
+  } finally {
+    await verify?.();
+  }
   if (phase === 'restore') {
     assert.equal(await docker(['ps', '-aq']), '');
     assert.equal(await docker(['volume', 'ls', '-q']), '');
@@ -147,7 +163,7 @@ try {
     phase,
     step,
     code(error),
-    error instanceof Error ? error.stack?.match(/m15\.ts:\d+/)?.[0] : 'unknown',
+    error instanceof Error ? error.stack?.match(/m15(?:-[a-z]+)?\.ts:\d+/)?.[0] : 'unknown',
   );
   process.exitCode = 1;
 }

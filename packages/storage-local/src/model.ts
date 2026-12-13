@@ -1,3 +1,4 @@
+import type { Work } from './restore/model.js';
 import type { Request } from '@freezeci/contracts/v1';
 import type { BlobRef } from './objects.js';
 
@@ -65,7 +66,7 @@ export type Claim = {
   reclaim: string[];
 };
 export type Event =
-  | { type: 'work'; value: import('./restore/types.js').Work }
+  | { type: 'work'; value: Work }
   | { type: 'claim'; claim: Claim }
   | { type: 'commit'; nonce: string; capture: Capture }
   | { type: 'abort'; nonce: string }
@@ -78,7 +79,7 @@ export function empty() {
   return {
     seq: 0,
     hash: '0'.repeat(64),
-    work: new Map<string, import('./restore/types.js').Work>(),
+    work: new Map<string, Work>(),
     captures: new Map<string, Capture>(),
     pins: new Set<string>(),
     dead: new Set<string>(),
