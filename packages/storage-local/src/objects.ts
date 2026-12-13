@@ -1,0 +1,144 @@
+import { createHash } from 'node:crypto';
+import { fsyncSync, closeSync, renameSync } from 'node:fs';
+import { join } from 'node:path';
+import { sha } from './keys.js';
+import { create, stat, openInput, exact, sync, write } from './files.js';
+import { fail } from './errors.js';
+import { secret, seal, unseal, wrapping, type Ring } from './keys.js';
+
+export const block = 65536;
+export const sizeOnDisk = (size: number) => size + 28 * (Math.ceil(size / block) + 1);
+export type Source = AsyncIterable<Uint8Array>;
+export type ObjectSpec = {
+  role: string;
+  component: string;
+  hash: string;
+  size: number;
+  scope: string;
+};
+export type BlobRef = ObjectSpec & { file: string; epoch: number; wrapped: string; wire: string };
+const context = (obj: ObjectSpec & { file: string }) =>
+  'freezeci/object/1/' + JSON.stringify([obj.file, obj.role, obj.scope, obj.hash, obj.size]);
+export function rewrap(r: Ring, obj: BlobRef) {
+  const key = unseal(wrapping(r, obj.epoch), Buffer.from(obj.wrapped, 'hex'), context(obj));
+  try {
+    return {
+      ...obj,
+      epoch: r.epoch,
+      wrapped: seal(wrapping(r, r.epoch), key, context(obj)).toString('hex'),
+    };
+  } finally {
+    key.fill(0);
+  }
+}
+export const objectName = (operation: string, spec: ObjectSpec) =>
+  sha(JSON.stringify([operation, spec.component, spec.hash]));
+export async function store(
+  root: string,
+  r: Ring,
+  descriptor: ObjectSpec,
+  stream: Source,
+  operation: string,
+) {
+  const obj = { ...descriptor, file: objectName(operation, descriptor) };
+  const key = secret(),
+    path = join(root, 'staging', operation + '-' + obj.file);
+  const fd = create(path);
+  const digest = createHash('sha256'),
+    wire = createHash('sha256');
+  let count = 0,
+    offset = 0,
+    index = 0;
+  const buffer = Buffer.alloc(block);
+  function push(chunk: Buffer, final = false) {
+    const encrypted = seal(key, chunk, context(obj) + '/' + index++ + '/' + Number(final));
+    write(fd, encrypted);
+    wire.update(encrypted);
+  }
+  try {
+    for await (const chunk of stream) {
+      if (
+        !(chunk instanceof Uint8Array) ||
+        !chunk.length ||
+        chunk.length > block ||
+        count + chunk.length > obj.size
+      )
+        fail('corrupt');
+      count += chunk.length;
+      digest.update(chunk);
+      let start = 0;
+      while (start < chunk.length) {
+        const n = Math.min(chunk.length - start, block - offset);
+        buffer.set(chunk.subarray(start, start + n), offset);
+        offset += n;
+        start += n;
+        if (offset === block) {
+          push(buffer);
+          offset = 0;
+        }
+      }
+    }
+    if (count !== obj.size || digest.digest('hex') !== obj.hash) fail('corrupt');
+    if (offset) push(buffer.subarray(0, offset));
+    push(Buffer.alloc(0), true);
+    fsyncSync(fd);
+    const entry = {
+      ...obj,
+      wrapped: seal(wrapping(r, r.epoch), key, context(obj)).toString('hex'),
+      epoch: r.epoch,
+      wire: wire.digest('hex'),
+    };
+    verifyObject(root, r, entry, path);
+    return entry;
+  } finally {
+    buffer.fill(0);
+    key.fill(0);
+    closeSync(fd);
+  }
+}
+export function promote(root: string, entry: BlobRef, op: string) {
+  const final = join(root, 'objects', entry.file);
+  if (stat(final)) fail('conflict');
+  // Reserve an exclusive, empty, private destination before the atomic exchange.
+  closeSync(create(final));
+  renameSync(join(root, 'staging', op + '-' + entry.file), final);
+  sync(join(root, 'objects'));
+  sync(join(root, 'staging'));
+}
+export function verifyObject(
+  root: string,
+  r: Ring,
+  obj: BlobRef,
+  path = join(root, 'objects', obj.file),
+) {
+  const key = unseal(wrapping(r, obj.epoch), Buffer.from(obj.wrapped, 'hex'), context(obj));
+  const total = sizeOnDisk(obj.size);
+  const h = openInput(path, total);
+  const digest = createHash('sha256'),
+    wire = createHash('sha256');
+  const out: Buffer[] = [];
+  try {
+    if (h.size !== total || obj.size > 200000000 || (obj.role === 'manifest' && obj.size > 262144))
+      fail('corrupt');
+    let remain = obj.size,
+      i = 0;
+    for (;;) {
+      const final = remain === 0,
+        n = Math.min(remain, block);
+      const data = exact(h.fd, n + 28);
+      wire.update(data);
+      const plain = unseal(key, data, context(obj) + '/' + i++ + '/' + Number(final));
+      digest.update(plain);
+      if (obj.role === 'manifest') out.push(plain);
+      else plain.fill(0);
+      if (final) break;
+      remain -= n;
+    }
+    h.check();
+    if (digest.digest('hex') !== obj.hash || wire.digest('hex') !== obj.wire) fail('corrupt');
+    return Buffer.concat(out);
+  } finally {
+    key.fill(0);
+    closeSync(h.fd);
+  }
+}
