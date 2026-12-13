@@ -331,7 +331,8 @@ export class ArchiveCheck {
         !raw.subarray(512 + file.size).some(Boolean),
     );
     if (record) {
-      check(!index.manifests[0].annotations && !m.subject && !m.artifactType);
+      // OCI exports may carry metadata. Tag-bearing descriptors are rejected above.
+      check(!m.subject && !m.artifactType && !index.subject && !index.artifactType);
       record(manifest);
     }
     return String(m.config.digest);

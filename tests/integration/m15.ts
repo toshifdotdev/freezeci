@@ -109,6 +109,7 @@ async function sample(project: string) {
     if (!('copy' in result) || result.result !== 'complete') {
       console.log(
         'M15 operation failed',
+        Math.round(performance.now() - start),
         step,
         result.reason,
         'checks' in result ? result.checks.at(-1)?.name : 'preflight',
@@ -149,6 +150,8 @@ async function sample(project: string) {
       '--json',
     ];
     const proposed = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 30000 });
+    if (proposed.status !== 0)
+      console.log('M15 cli preview refused', proposed.status, JSON.parse(proposed.stdout).reason);
     assert.equal(proposed.status, 0);
     const json = JSON.parse(proposed.stdout);
     assert.ok(

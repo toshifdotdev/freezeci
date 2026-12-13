@@ -114,6 +114,29 @@ export function qualify(doc: Manifest, mode: Mode, db: string) {
     demand(canonical(r.services) === canonical([dbSpec, app]), 'graph');
   }
 }
+export function verifyHeader(dump: Buffer, p: Awaited<ReturnType<typeof profile>>) {
+  demand(
+    dump.subarray(0, 5).toString() === 'PGDMP' &&
+      dump[5] === 1 &&
+      dump[6] === 16 &&
+      dump[10] === 1 &&
+      dump[11] === 0,
+    'dump',
+  );
+
+  // An early consistency gate only. pg_restore must still validate the full inventory in isolation.
+  const schema = p.definition.schema;
+  const keys = { ...p.columns, consistency_probe: 'id' };
+  for (const [name, columns] of Object.entries(keys)) {
+    const table = schema + '.' + name;
+    demand(
+      dump.includes('CREATE TABLE ' + table + ' (') &&
+        dump.includes('COPY ' + table + ' (' + columns + ') FROM stdin;'),
+      'schema',
+    );
+  }
+  demand(!dump.includes('CREATE EXTENSION '), 'extensions');
+}
 export async function authenticate(s: Session, id: string, mode: Mode) {
   const start = performance.now(),
     c = find(s, id);
@@ -141,14 +164,7 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
   const chunks: Buffer[] = [];
   verifyObject(s.root, s.ring, part, undefined, (buf) => chunks.push(Buffer.from(buf)));
   const dump = Buffer.concat(chunks);
-  demand(
-    dump.subarray(0, 5).toString() === 'PGDMP' &&
-      dump[5] === 1 &&
-      dump[6] === 16 &&
-      dump[10] === 1 &&
-      dump[11] === 0,
-    'dump',
-  );
+  verifyHeader(dump, approved);
   const b = doc.build;
   let manifest = '',
     image = '',

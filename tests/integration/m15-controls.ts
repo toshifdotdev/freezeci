@@ -13,8 +13,13 @@ import { query } from '../../packages/storage-local/dist/capture/postgres.js';
 import { docker, inspect } from '../../packages/storage-local/dist/capture/process.js';
 import { databaseBase } from '../../packages/storage-local/dist/capture/archive.js';
 import { inventory, ids } from '../../packages/storage-local/dist/restore/resources.js';
+import { projects } from '../../packages/storage-local/dist/restore/profiles.js';
 import { code, type Work } from '../../packages/storage-local/dist/restore/types.js';
-import { qualify, capacity } from '../../packages/storage-local/dist/restore/eligibility.js';
+import {
+  qualify,
+  capacity,
+  verifyHeader,
+} from '../../packages/storage-local/dist/restore/eligibility.js';
 type Api = ReturnType<typeof environments>;
 type Config = { home: string; provider: 'secret-service' };
 async function read<T>(o: Config, fn: (s: Session) => Promise<T>) {
@@ -73,6 +78,17 @@ export async function controls(o: Config, api: Api, capture: string, root: strin
     assert.throws(() => capacity(1, 2, 3), /capacity/);
     const damaged = join(root, 'damaged');
     const part = c.parts.find((x) => x.role === 'database')!;
+    const clear: Buffer[] = [];
+    verifyObject(s.root, s.ring, part, undefined, (b) => clear.push(Buffer.from(b)));
+    const dump = Buffer.concat(clear);
+    verifyHeader(dump, projects.checkout);
+    assert.throws(() => verifyHeader(dump, projects.reservation), /schema/);
+    assert.throws(() => verifyHeader(dump.subarray(1), projects.checkout), /dump/);
+    assert.throws(
+      () =>
+        verifyHeader(Buffer.concat([dump, Buffer.from('CREATE EXTENSION ')]), projects.checkout),
+      /extensions/,
+    );
     const data = readFileSync(join(o.home, 'objects', part.file));
     data[32] = data[32]! ^ 1;
     writeFileSync(damaged, data, { mode: 0o600 });

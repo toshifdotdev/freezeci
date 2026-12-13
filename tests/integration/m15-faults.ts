@@ -1,5 +1,6 @@
 import { strict as assert } from 'node:assert';
 import processes, { spawn } from 'node:child_process';
+import { DatabaseSync, type StatementSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -15,6 +16,7 @@ async function approve(api: Api, input: Experiment) {
   return r.plan;
 }
 async function interrupt<T>(kind: string, operation: (signal: AbortSignal) => Promise<T>) {
+  const clock = Date.now;
   const launch = processes.spawn;
   const controller = new AbortController();
   let hits = 0;
@@ -41,6 +43,19 @@ async function interrupt<T>(kind: string, operation: (signal: AbortSignal) => Pr
           child.once('close', (status) => {
             if (status === 0) process.kill(process.pid, 'SIGKILL');
           });
+        if (kind === 'expiry' && c[0] === 'exec' && c.includes('initdb')) {
+          hits++;
+          Date.now = () => clock() + 300001;
+        }
+        if (
+          kind === 'cancel-late' &&
+          !hits &&
+          c[0] === 'exec' &&
+          c.at(-1)?.includes("fetch('http://127.0.0.1:3000/ready")
+        ) {
+          hits++;
+          controller.abort();
+        }
         if (kind === 'cancel' && c[0] === 'exec' && c.includes('initdb')) {
           hits++;
           controller.abort();
@@ -67,6 +82,7 @@ async function interrupt<T>(kind: string, operation: (signal: AbortSignal) => Pr
     assert.equal(hits, 1);
     return result;
   } finally {
+    Date.now = clock;
     processes.spawn = launch;
     syncBuiltinESMExports();
   }
@@ -83,6 +99,8 @@ export async function faults(api: Api, home: string, capture: string) {
   for (const [name, stage] of [
     ['cancel', 'isolation-before'],
     ['import', 'import'],
+    ['expiry', 'isolation-before'],
+    ['cancel-late', 'original-again'],
     ['startup', 'application'],
     ['health', 'application'],
   ] as const) {
@@ -93,13 +111,57 @@ export async function faults(api: Api, home: string, capture: string) {
       'checks' in r &&
         !r.ready &&
         r.phase === 'removed' &&
-        r.reason === (name === 'cancel' ? 'cancelled' : name) &&
-        r.result === (name === 'cancel' ? 'cancelled' : 'failed'),
+        r.reason === (name.startsWith('cancel') ? 'cancelled' : name) &&
+        r.result === (name.startsWith('cancel') ? 'cancelled' : 'failed'),
     );
     assert.equal(r.checks.at(-1)?.name, stage);
     assert.deepEqual(await ids(), containers);
     assert.deepEqual(await volumes(), before);
   }
+  const lost = await approve(api, full);
+  const scratch = new DatabaseSync(':memory:');
+  const prototype: StatementSync = Object.getPrototypeOf(scratch.prepare('select 1'));
+  scratch.close();
+  const writer = prototype.run;
+  let missed = 0;
+  try {
+    prototype.run = new Proxy(writer, {
+      apply(fn, self, args) {
+        if (
+          typeof args[1] === 'string' &&
+          args[1].startsWith('{"type":"work"') &&
+          JSON.parse(args[1]).value.intent === 'receipt'
+        ) {
+          missed++;
+          throw Error('simulated interrupted commit');
+        }
+        return Reflect.apply(fn, self, args);
+      },
+    });
+    const r = await api.apply(lost, yes);
+    assert.ok(
+      missed === 1 && r.result === 'degraded' && r.reason === 'receipt-recovery' && !r.ready,
+    );
+  } finally {
+    prototype.run = writer;
+  }
+  const pendingReceipt = await api.status();
+  assert.ok(
+    pendingReceipt.result === 'status' &&
+      pendingReceipt.copies.some(
+        (item) => item.copy === lost.copy && item.result === null && !item.ready,
+      ),
+  );
+  const repair = await api.apply(
+    await approve(api, { action: 'recover', copy: lost.copy, generation: 1 }),
+    yes,
+  );
+  assert.ok('phase' in repair && repair.phase === 'removed' && repair.result === 'complete');
+  assert.deepEqual(await ids(), containers);
+  assert.deepEqual(await volumes(), before);
+  console.log(
+    'M15 interrupted receipt commit degraded, pending history recovered, inventory restored',
+  );
   const p = await approve(api, full),
     q = await approve(api, full);
   const results = await Promise.all([api.apply(p, yes), api.apply(q, yes)]);
@@ -115,6 +177,7 @@ export async function faults(api: Api, home: string, capture: string) {
   const [exit, signal] = await once(child, 'close');
   assert.equal(exit, null);
   assert.equal(signal, 'SIGKILL');
+  console.log('M15 live command killed after acknowledged Docker detach');
   const pending = await api.status();
   assert.ok(
     pending.result === 'status' &&
