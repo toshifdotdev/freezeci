@@ -105,7 +105,7 @@ export function checkOriginal(review: Examination['review'], expected: Receipt, 
   requireTransfer(m.build.imageId === expected.image, 'image-id');
   requireTransfer(
     m.outcome === 'failed' &&
-      m.assertionReached &&
+      m.assertionReached === true &&
       m.runExit === 0 &&
       m.retryOutcome === 'passed' &&
       m.fault === 'none',
