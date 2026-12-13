@@ -1,6 +1,6 @@
 {
-  "name": "freezeci-m0",
-  "version": "0.0.0-m0.1",
+  "name": "freezeci-workspace",
+  "version": "0.1.0-m1.1",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.34.10",
@@ -19,10 +19,12 @@
     "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
-    "freezeci": "node apps/cli/dist/index.js",
+    "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm check:boundaries",
+    "freezeci": "node apps/cli/dist/main.js",
     "m0": "node apps/cli/dist/index.js",
-    "browser:install": "playwright install chromium --only-shell"
+    "browser:install": "playwright install chromium --only-shell",
+    "check:boundaries": "node scripts/boundaries.ts",
+    "test:consumer": "node scripts/packed-consumer.ts"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -41,6 +43,10 @@
     "vite": "8.4.2",
     "vitest": "5.1.2",
     "yaml": "2.9.1",
-    "zod": "4.6.7"
+    "zod": "4.6.7",
+    "@freezeci/core": "workspace:*",
+    "@freezeci/runtime": "workspace:*",
+    "@freezeci/local": "workspace:*",
+    "esbuild": "0.28.2"
   }
 }

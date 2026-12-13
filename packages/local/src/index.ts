@@ -1,0 +1,15 @@
+import { parseDocument, type Request } from '@freezeci/contracts/v1';
+import { plan, type Clock } from '@freezeci/core';
+import { readDocument, summary } from '@freezeci/runtime';
+export { sanitized } from '@freezeci/runtime';
+
+export async function preview(path: string) {
+  return summary(await parseDocument(await readDocument(path)));
+}
+export function previewPlan(
+  request: Request,
+  ids: { operationId: string; nonce: string },
+  clock: Clock,
+) {
+  return plan(request, ids, clock);
+}

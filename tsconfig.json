@@ -12,6 +12,15 @@
     },
     {
       "path": "apps/cli"
+    },
+    {
+      "path": "packages/core"
+    },
+    {
+      "path": "packages/runtime"
+    },
+    {
+      "path": "packages/local"
     }
   ]
 }

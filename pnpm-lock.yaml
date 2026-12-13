@@ -17,9 +17,18 @@ importers:
       '@freezeci/contracts':
         specifier: workspace:*
         version: link:packages/contracts
+      '@freezeci/core':
+        specifier: workspace:*
+        version: link:packages/core
       '@freezeci/engine':
         specifier: workspace:*
         version: link:packages/engine
+      '@freezeci/local':
+        specifier: workspace:*
+        version: link:packages/local
+      '@freezeci/runtime':
+        specifier: workspace:*
+        version: link:packages/runtime
       '@playwright/test':
         specifier: 1.66.0
         version: 1.66.0
@@ -29,6 +38,9 @@ importers:
       '@types/supertest':
         specifier: 7.2.0
         version: 7.2.0
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       eslint:
         specifier: 10.17.0
         version: 10.17.0
@@ -65,6 +77,10 @@ importers:
       '@freezeci/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
+      '@freezeci/local':
+        specifier: workspace:*
+        version: link:../../packages/local
+    devDependencies:
       '@freezeci/engine':
         specifier: workspace:*
         version: link:../../packages/engine
@@ -103,6 +119,12 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
 
+  packages/core:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+
   packages/engine:
     dependencies:
       '@freezeci/contracts':
@@ -130,6 +152,27 @@ importers:
       '@types/yauzl':
         specifier: 3.4.0
         version: 3.4.0
+
+  packages/local:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@freezeci/core':
+        specifier: workspace:*
+        version: link:../core
+      '@freezeci/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+
+  packages/runtime:
+    dependencies:
+      '@freezeci/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      '@freezeci/core':
+        specifier: workspace:*
+        version: link:../core
 
 packages:
 

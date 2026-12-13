@@ -1,20 +1,27 @@
 {
   "name": "@freezeci/cli",
-  "version": "0.0.0-m0.1",
+  "version": "0.1.0-m1.1",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/commands.js"
   },
-  "types": "./dist/index.d.ts",
+  "types": "./dist/commands.d.ts",
+  "files": [
+    "dist/main.js",
+    "dist/commands.js",
+    "dist/commands.d.ts"
+  ],
   "dependencies": {
     "@freezeci/contracts": "workspace:*",
+    "@freezeci/local": "workspace:*"
+  },
+  "bin": {
+    "freezeci": "./dist/main.js"
+  },
+  "devDependencies": {
     "@freezeci/engine": "workspace:*",
     "commander": "15.1.0",
     "zod": "4.6.7"
-  },
-  "devDependencies": {},
-  "bin": {
-    "freezeci": "./dist/index.js"
   }
 }
