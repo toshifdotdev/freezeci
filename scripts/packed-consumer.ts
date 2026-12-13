@@ -22,13 +22,14 @@ const write = (name: string, content: string) =>
 try {
   const local: Record<string, string> = {};
   // A frozen workspace install populates the content store but can omit
-  // registry metadata. Repack exactly the three lock-resolved external inputs.
+  // registry metadata. Repack exactly the four lock-resolved external inputs.
   const external: Record<string, string> = {};
   const types = realpathSync('node_modules/@types/node/package.json');
   const undici = createRequire(types).resolve('undici-types/package.json');
   for (const [name, path, version] of [
     ['@types/node', types, '22.20.8'],
     ['undici-types', undici, '6.21.0'],
+    ['yaml', realpathSync('node_modules/yaml/package.json'), '2.9.1'],
     ['zod', realpathSync('node_modules/zod/package.json'), '4.6.7'],
   ] as const) {
     const meta = JSON.parse(readFileSync(path, 'utf8'));
@@ -49,7 +50,7 @@ try {
     ]);
     external[name] = 'file:./' + filename;
   }
-  for (const pkg of ['contracts', 'core', 'runtime', 'local', 'cli']) {
+  for (const pkg of ['contracts', 'config', 'trust', 'core', 'runtime', 'local', 'cli']) {
     const cwd = join(process.cwd(), pkg === 'cli' ? 'apps' : 'packages', pkg);
     execFileSync('pnpm', ['pack', '--pack-destination', dir], { cwd, stdio: 'pipe' });
     const packed = readdirSync(dir).filter(
@@ -75,9 +76,9 @@ try {
     );
     assert.equal(shipped.name, '@freezeci/' + pkg);
     assert.equal(shipped.private, true);
-    assert.equal(shipped.version, '0.1.0-m1.1');
+    assert.equal(shipped.version, '0.1.0-m1.2');
     for (const [name, version] of Object.entries(shipped.dependencies))
-      assert.equal(version, name === 'zod' ? '4.6.7' : '0.1.0-m1.1');
+      assert.equal(version, name === 'yaml' ? '2.9.1' : name === 'zod' ? '4.6.7' : '0.1.0-m1.2');
     local['@freezeci/' + pkg] = 'file:./' + packed[0];
   }
   write(
@@ -120,7 +121,7 @@ try {
  assert.equal(typeof inspectLegacy,'function');
  assert.equal(discover('restore').executable,false);
  assert.equal(sanitized(null).reason,'internal');
- assert.equal(version,'0.1.0-m1.1');
+ assert.equal(version,'0.1.0-m1.2');
  const doc=await parseDocument(new TextEncoder().encode(JSON.stringify({
  schema:'freezeci.outcome/1',status:'failed',expected:'passed',assertion:'unknown'})));
  assert.equal(doc.schema,'freezeci.outcome/1');
@@ -171,7 +172,7 @@ try {
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
   console.log(
-    'Five tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
+    'Seven tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
   );
 } finally {
   rmSync(dir, { recursive: true, force: true });

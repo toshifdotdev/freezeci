@@ -1,0 +1,7 @@
+{
+  "name": "unsupported",
+  "private": true,
+  "dependencies": {
+    "sqlite3": "5.1.7"
+  }
+}

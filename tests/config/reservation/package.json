@@ -1,0 +1,11 @@
+{
+  "name": "reservation",
+  "private": true,
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0",
+    "typescript": "6.0.3"
+  }
+}

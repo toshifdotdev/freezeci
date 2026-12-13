@@ -1,0 +1,5 @@
+services:
+  orders:
+    image: postgres:17
+  store:
+    image: local/store:test

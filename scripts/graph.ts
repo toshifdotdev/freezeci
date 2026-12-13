@@ -18,9 +18,17 @@ export function acyclic(graph: Map<string, string[]>) {
 }
 const edges: Record<string, string[]> = {
   contracts: ['zod'],
+  config: ['@freezeci/contracts', 'yaml', 'zod'],
+  trust: ['@freezeci/contracts', 'zod'],
   core: ['@freezeci/contracts'],
   runtime: ['@freezeci/contracts', '@freezeci/core'],
-  local: ['@freezeci/contracts', '@freezeci/core', '@freezeci/runtime'],
+  local: [
+    '@freezeci/config',
+    '@freezeci/trust',
+    '@freezeci/contracts',
+    '@freezeci/core',
+    '@freezeci/runtime',
+  ],
   cli: ['@freezeci/local', '@freezeci/contracts'],
   engine: ['@freezeci/contracts', 'fflate', 'tar-stream', 'yaml', 'yauzl', 'zod'],
   checkout: ['express', 'pg', 'zod'],
@@ -32,8 +40,9 @@ function exact(actual: string[], expected: string[]) {
 export function allowed(owner: string, specifier: string) {
   if (isBuiltin(specifier))
     return ['runtime', 'local', 'cli', 'node'].includes(owner) && specifier.startsWith('node:');
+  if (specifier === '@freezeci/contracts/m0') return owner === 'config';
   if (specifier === '@freezeci/contracts/v1')
-    return ['core', 'local', 'runtime', 'cli'].includes(owner);
+    return ['config', 'trust', 'core', 'local', 'runtime', 'cli'].includes(owner);
   if (specifier === '@freezeci/contracts') return false;
   return (edges[owner] ?? []).includes(specifier);
 }

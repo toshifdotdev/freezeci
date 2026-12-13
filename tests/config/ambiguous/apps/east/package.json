@@ -1,0 +1,10 @@
+{
+  "name": "east",
+  "private": true,
+  "dependencies": {
+    "pg": "8.23.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.0"
+  }
+}

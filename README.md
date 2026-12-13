@@ -1,5 +1,7 @@
 # FreezeCI
 
+[Start with one synthetic project](docs/getting-started.md) · [Configuration and editor guide](docs/configuration.md). M1.2 adds offline proposals, diagnostics and terminal-only configuration writes with private recovery. Capture and restore remain outside this CLI.
+
 [Workspace and contracts](docs/m1-1.md) documents the M1.1 offline preview, inert plans, package boundaries and verification. The new CLI never invokes the historical engine. No packages have been published.
 
 ## Historical M0 · PR 184
