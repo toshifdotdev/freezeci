@@ -1,0 +1,334 @@
+name: M0-B.3 measured handoff
+run-name: M0-B.3 ${{ inputs.pair }} at ${{ github.sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Frozen full commit on main
+        required: true
+        type: string
+      approve:
+        type: boolean
+        default: false
+        required: true
+      pair:
+        type: choice
+        required: true
+        default: check
+        options:
+          - check
+          - '01'
+          - '02'
+          - '03'
+          - '04'
+          - '05'
+          - '06'
+          - '07'
+          - '08'
+          - '09'
+          - '10'
+          - '11'
+          - '12'
+          - '13'
+          - '14'
+          - '15'
+          - '16'
+          - '17'
+          - '18'
+          - '19'
+          - '20'
+      recipient:
+        description: Pair-specific public age recipient
+        type: string
+      signer:
+        description: Pair-specific public Ed25519 SPKI in base64
+        type: string
+      fingerprint:
+        description: Reviewed public key SHA-256
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: m0-public-proof
+  cancel-in-progress: false
+
+env:
+  B3_PAIR: ${{ inputs.pair }}
+  B3_SERIES: m0b3-20261213
+  B3_SIGNING_PUBLIC: ${{ inputs.signer }}
+  B3_FINGERPRINT: ${{ inputs.fingerprint }}
+  B3_RECIPIENT: ${{ inputs.recipient }}
+
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.pair == 'check' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m0-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build, typecheck, lint, format and unit test
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          pnpm install --frozen-lockfile
+          pnpm check
+
+  producer:
+    environment: m0b-producer
+    outputs:
+      receipt: ${{ steps.seal.outputs.receipt }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    if: >-
+      github.run_attempt == '1' && inputs.pair != 'check' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FREEZECI_M0B_APPROVED: '1'
+      FREEZECI_APPROVED_REPOSITORY: toshifdotdev/freezeci
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Verify pair and empty inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$B3_PAIR" =~ ^(0[1-9]|1[0-9]|20)$ ]]
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts" --jq .total_count)" = 0
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/caches" --jq .total_count)" = 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m0-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build frozen toolkit and checkout fixture
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Install the pinned headless browser
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Prepare the disposable runner's Docker image store
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            file=/etc/docker/daemon.json
+            if sudo test -f "$file"; then sudo cat "$file"; else echo '{}'; fi |
+              jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+            sudo dockerd --validate --config-file="$RUNNER_TEMP/daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+            sudo systemctl restart docker
+          fi
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
+          docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+          docker compose version
+          docker buildx version
+          docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify the pinned age binary archive before use
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum --check
+          tar -xzf age.tar.gz age/age
+          ./age/age --version
+      - name: Initialize the one-use signer
+        env:
+          FREEZECI_M0B_SIGNING_PRIVATE_KEY: ${{ secrets.FREEZECI_M0B3_SIGNING_KEY }}
+        run: |
+          start=$(date +%s%3N)
+          node scripts/m0b.ts seed
+          echo "SEED_MS=$(( $(date +%s%3N) - start ))" >> "$GITHUB_ENV"
+      - name: Prepare shared frozen image outside both trial clocks
+        run: node apps/cli/dist/index.js prepare --approve --json >/dev/null 2>&1
+      - name: Measure alternate order trials and encrypt signed evidence
+        id: seal
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          trap 'rm -f -- .m0/authority/producer.key' EXIT
+          echo "PAIR_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+          node scripts/m0b.ts pair
+          echo "UPLOAD_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Upload the single ciphertext
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/outgoing/${{ fromJSON(steps.seal.outputs.receipt).capture }}.age
+          archive: false
+          retention-days: 1
+          overwrite: false
+          if-no-files-found: error
+      - name: Match provider receipt
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          GH_TOKEN: ${{ github.token }}
+          CAPTURE: ${{ fromJSON(steps.seal.outputs.receipt).capture }}
+          EXPECTED_SIZE: ${{ fromJSON(steps.seal.outputs.receipt).size }}
+          PROVIDER_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          EXPECTED_DIGEST: ${{ fromJSON(steps.seal.outputs.receipt).ciphertext }}
+        run: |
+          uploaded=$(date +%s%3N)
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          test "${PROVIDER_DIGEST#sha256:}" = "$EXPECTED_DIGEST"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" |
+            jq -e '.total_count==1 and (.artifacts[0] |
+              (.id|tostring)==env.ARTIFACT_ID and .name==(env.CAPTURE+".age") and
+              .digest==("sha256:"+env.EXPECTED_DIGEST) and (.size_in_bytes|tostring)==env.EXPECTED_SIZE and
+              .size_in_bytes<=100000000 and .expired==false)'
+          confirmed=$(date +%s%3N)
+          printf 'M0B upload {"seedMs":%d,"pairWallMs":%d,"uploadMs":%d,"confirmMs":%d,"artifact":"%s"}\n' "$SEED_MS" "$(( confirmed - PAIR_START ))" "$(( uploaded - UPLOAD_START ))" "$(( confirmed - uploaded ))" "$ARTIFACT_ID"
+      - name: Discard ephemeral files
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$PWD" = "$GITHUB_WORKSPACE"
+          test -n "$RUNNER_TEMP"
+          rm -rf -- "$GITHUB_WORKSPACE/.m0" "$RUNNER_TEMP/outgoing" "$RUNNER_TEMP/m0b-private" "$RUNNER_TEMP/incoming"
+          for dir in .m0 "$RUNNER_TEMP/outgoing" "$RUNNER_TEMP/m0b-private" "$RUNNER_TEMP/incoming"; do
+            test ! -e "$dir"
+          done
+
+  receiver:
+    needs: producer
+    environment: m0b-receiver
+    if: >-
+      github.run_attempt == '1' && inputs.pair != 'check' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      RECEIPT: ${{ needs.producer.outputs.receipt }}
+      ARTIFACT_ID: ${{ needs.producer.outputs.artifact_id }}
+      FREEZECI_M0B_APPROVED: '1'
+      FREEZECI_APPROVED_REPOSITORY: toshifdotdev/freezeci
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/examples/checkout/src/
+            !/examples/checkout/Dockerfile
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m0-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m0-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build only the receiver and contracts
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm exec tsc -b packages/engine
+      - name: Prepare the disposable runner's Docker image store
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            file=/etc/docker/daemon.json
+            if sudo test -f "$file"; then sudo cat "$file"; else echo '{}'; fi |
+              jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+            sudo dockerd --validate --config-file="$RUNNER_TEMP/daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+            sudo systemctl restart docker
+          fi
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
+          docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+          docker compose version
+          docker buildx version
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify the pinned age binary archive before use
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --proto '=https' --max-time 120 \
+            https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-linux-amd64.tar.gz -o age.tar.gz
+          echo '63d2f666efd5456eff86c956449ecb322f2b6eb6c5a5af4714ebb318650867cd  age.tar.gz' | sha256sum --check
+          tar -xzf age.tar.gz age/age
+          ./age/age --version
+      - name: Prove a fresh receiver before retrieval
+        run: |
+          node scripts/m0b.ts fresh
+          echo "DOWNLOAD_START=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Download only the selected ciphertext from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.producer.outputs.artifact_id }}
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/incoming
+      - name: Check digest and decrypt in private staging
+        env:
+          FREEZECI_M0B_AGE_PRIVATE_KEY: ${{ secrets.FREEZECI_M0B3_AGE_KEY }}
+        run: |
+          echo "M0B downloadMs $(( $(date +%s%3N) - DOWNLOAD_START ))"
+          node scripts/m0b.ts decrypt
+      - name: Verify signer and original attempt, restore and isolate two copies
+        run: node scripts/m0b.ts restore
+      - name: Discard ephemeral files
+        if: always()
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$PWD" = "$GITHUB_WORKSPACE"
+          test -n "$RUNNER_TEMP"
+          rm -rf -- "$GITHUB_WORKSPACE/.m0" "$RUNNER_TEMP/outgoing" "$RUNNER_TEMP/m0b-private" "$RUNNER_TEMP/incoming"
+          for dir in .m0 "$RUNNER_TEMP/outgoing" "$RUNNER_TEMP/m0b-private" "$RUNNER_TEMP/incoming"; do
+            test ! -e "$dir"
+          done

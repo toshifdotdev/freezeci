@@ -6,6 +6,8 @@ For the separate cross-runner experiment see [M0-B.1](m0b.md). The single-runner
 
 [M0-B.2](m0b2.md) records the protected failure controls. They are separate from both the single-host proof and the B.1 cross-runner experiment.
 
+[M0-B.3](m0b3.md) defines a separate frozen series with 20 serial cross-runner pairs and a non-measurement preflight.
+
 ## M0-A dispatch
 
 The [active workflow](../.github/workflows/m0.yml) runs only by manual dispatch. The owner reviews the full commit on `main`, confirms the synthetic execution and passes that exact revision. For an already reviewed, clean checkout synced with the public repository, run the following as the owner.

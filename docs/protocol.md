@@ -6,6 +6,8 @@
 
 M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests retrieval of the same signed evidence on a fresh receiver after the producer job ends. A single observation cannot establish a distribution. M0-B.2 adversarial cases and M0-B.3 repeated pairs require subsequent review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
 
+The [M0-B.3 protocol](../ci/m0b3.md) governs the owner-approved series after acceptance of B.2. The earlier M0-A and B.1 results remain separate.
+
 ## Fixed inputs
 
 - Use the pinned pnpm lockfile, Node 22.23.2 and pnpm 10.34.10. Use Playwright 1.66.0 with Chromium headless shell 160.0.8195.19. Record the observed versions. Keep a single test, worker, browser project, repeat and shard.
