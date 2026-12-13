@@ -26,7 +26,7 @@ pnpm m0 inspect "$source_dir" --trust-key "$key"
 pnpm m0 fetch "$source_dir" --trust-key "$key"
 ```
 
-The first command displays untrusted metadata. The second checks the signature and sizes and hashes of the available components. The third creates a new local copy and reports a capture ID. Use that exact ID as `id`. If you already fetched it, inspect the existing ID. A second fetch cannot overwrite the first. Check the run, test, build, timing and trace status before continuing.
+The first command displays untrusted metadata for recognized inputs. For an unsupported or invalid manifest it returns exit 2 and a bounded fingerprint preview. Do not approve its execution. The second checks the signature and sizes and hashes of the available components. The third creates a new local copy and reports a capture ID. Use that exact ID as `id`. If you already fetched it, inspect the existing ID. A second fetch cannot overwrite the first. A missing required payload promised in the signed record blocks the fetch before the receiver reserves the ID. A signed partial capture can still preserve the remaining components. Check the run, test, build, timing and trace status before continuing.
 
 ## Verify and inspect
 
@@ -35,7 +35,7 @@ pnpm m0 restore "$id" --trust-key "$key" --dry-run
 pnpm m0 restore "$id" --trust-key "$key" --approve
 ```
 
-Review the image digest and recipe before approval. Each approved request imports a signed dump into an empty disposable database. It checks the restored state and runs the matching application with external payments, jobs, migrations and callbacks disabled. Stop on a blocked or failed check. Record the request time, result, cache state and any assistance. A missing optional trace stays visible even when full application and database checks pass.
+The dry run checks the signature, component digests, timing and attempt eligibility. Runtime checks happen only after approval. Review the image digest and recipe before approval. Each approved request imports a signed dump into an empty disposable database. It checks the restored state and runs the matching application with external payments, jobs, migrations and callbacks disabled. Stop on a blocked or failed check. Record the request time, result, cache state and any assistance. A missing optional trace stays visible even when full application and database checks pass.
 
 Set `copy` to the returned project name. Use a local interactive terminal to view the receipt. Open the temporary link in a private browser window on this machine. Do not share or log that URL. Press Ctrl+C to close the viewer. The application and its database continue to run.
 

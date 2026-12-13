@@ -19,6 +19,7 @@ import { ensureDisk, sha256 } from '../packages/engine/dist/files.js';
 
 export function verifyOutcome(run: RunResult, secondFailure = false) {
   assert.equal(run.sourceRemoved, true, 'Source not destroyed');
+  assert.equal(run.testStatus, 'finished', 'Playwright result unavailable');
   if (run.fault !== 'interrupted') assert.deepEqual(run.issues, []);
   assert.equal(run.runExit, secondFailure ? 1 : 0, 'Test outcome changed');
   assert.equal(run.attempts.length, 2, 'Playwright receipts missing');

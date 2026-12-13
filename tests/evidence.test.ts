@@ -1,6 +1,6 @@
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
-import { cleanEnvironment } from '../packages/engine/dist/process.js';
+import { cleanEnvironment, execute } from '../packages/engine/dist/process.js';
 import { randomUUID } from 'node:crypto';
 import {
   appendFile,
@@ -35,6 +35,8 @@ import {
   loadPolicy,
   originFrom,
   publicPath,
+  preview,
+  eligibility,
   restore,
   sha256,
   workspace,
@@ -159,6 +161,78 @@ describe('immutable, bounded, authenticated local handoff', () => {
   afterAll(async () => {
     await rm(parent, { recursive: true, force: true });
   });
+  it('shows only a fingerprint when a schema is unsupported', async () => {
+    const body = encode({
+      schema: 'unknown',
+      secret: 'do-not-echo',
+      components: [{ path: 'bad' }],
+    });
+    await writeFile(join(dir, 'manifest.json'), body);
+    const result = await preview(dir);
+    expect(result).toEqual({
+      authenticated: false,
+      compatibility: 'unsupported-or-invalid',
+      manifestSha256: sha256(body),
+      rerun: 'not-run',
+    });
+    await expect(examine(dir, key)).rejects.toThrow('FZ-CFG');
+  });
+  it.each(['checkout.dump', 'checkout.tar'])(
+    'refuses a truncated transfer before reserving the receiver ID for %s',
+    async (file) => {
+      await unlink(join(dir, file));
+      await expect(fetchCapture(receiver, dir, key)).rejects.toThrow('FZ-STO');
+      await writeFile(join(dir, file), file.endsWith('.tar') ? parts.image : parts.database);
+      const local = await fetchCapture(receiver, dir, key);
+      expect(local.authenticated).toBe(true);
+      expect(local.availability.image).toBe('available');
+    },
+  );
+  it('keeps explicitly excluded traces distinct from missing attachments', async () => {
+    const policy = { ...m.policy, trace: 'excluded' as const };
+    const excluded = Manifest.parse({
+      ...m,
+      attempt: { ...m.attempt, captureId: randomUUID() },
+      policy,
+      policySha256: sha256(encode(policy)),
+      evidence: {
+        ...m.evidence,
+        trace: { ...m.evidence.trace, result: { status: 'excluded', reason: 'excluded' } },
+      },
+    });
+    await seal(
+      root,
+      excluded,
+      { database: parts.database, image: parts.image },
+      await localSigner(root),
+    );
+    const { review } = await examine(evidencePath(root, excluded.attempt.captureId), key);
+    expect(review.availability.trace).toBe('excluded');
+    expect(review.manifest.capture).toBe('complete');
+    expect(() => eligibility(review.manifest, review.availability)).not.toThrow();
+  });
+  it('blocks invalid dry runs without creating a working copy', async () => {
+    await unlink(join(dir, 'checkout.dump'));
+    for (const action of ['fetch', 'restore']) {
+      const result = await execute(
+        process.execPath,
+        [
+          'apps/cli/dist/index.js',
+          action,
+          dir,
+          '--dry-run',
+          '--json',
+          '--home',
+          receiver,
+          '--trust-key',
+          key,
+        ],
+        { allowNonzero: true, timeout: 60_000 },
+      );
+      expect(result.code).toBe(4);
+      expect(result.output.toString()).toContain('FZ-STO');
+    }
+  }, 140_000);
   it('receives independently and refuses to overwrite either receipt', async () => {
     const local = await fetchCapture(receiver, dir, key);
     const copy = evidencePath(receiver, m.attempt.captureId);

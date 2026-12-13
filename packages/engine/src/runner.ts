@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { BASE, Fault, MAX, NODE_VERSION, PLAYWRIGHT_VERSION, POSTGRES } from '@freezeci/contracts';
 import type { Archive } from './image.js';
 import { initKeys } from './authority.js';
-import { reserve, saved } from './attempt.js';
+import { reserve, saved, trialPath } from './attempt.js';
 import type { Trial } from './attempt.js';
 import { openBridge, verifyReady } from './bridge.js';
 import {
@@ -19,7 +19,7 @@ import {
 } from './docker.js';
 import { diagnostic, fail, reasonFor, requireApproval, utc } from './errors.js';
 import { privateHome } from './privacy.js';
-import { encode, ensureDisk, loadPolicy, writeNew, localPath } from './files.js';
+import { encode, ensureDisk, loadPolicy, writeNew, localPath, privateDir } from './files.js';
 import { finalize } from './finalize.js';
 import type { AttemptSummary, Prestage } from './finalize.js';
 import { buildCheckout, prepared, stagedImage } from './image.js';
@@ -93,7 +93,8 @@ export interface RunResult {
   playwrightMs: number;
   stageMs: number;
   finalizeMs: number;
-  runExit: number;
+  runExit: number | null;
+  testStatus: 'not-started' | 'unobserved' | 'finished';
   attempts: AttemptSummary[];
   sourceRemoved: boolean;
   issues: string[];
@@ -107,7 +108,14 @@ export function summary(result: RunResult) {
   return [
     '### FreezeCI · synthetic PR 184',
     '',
-    'Local run `' + result.runId + '` · Playwright exit ' + result.runExit,
+    'Run `' +
+      result.runId +
+      '` · Playwright ' +
+      (result.runExit === null ? result.testStatus : 'exit ' + result.runExit),
+    result.sourceRemoved
+      ? 'Source removed.'
+      : 'Source cleanup unconfirmed for `' + result.project + '`.',
+    ...result.issues.map((issue) => 'Issue · ' + issue),
     '',
     'Attempt 0 · ' + (first?.outcome ?? 'unknown') + ' · ' + (first?.capture ?? 'unfinalized'),
     first?.captureId
@@ -150,7 +158,8 @@ export async function runTrial(
     playwrightMs: 0,
     stageMs: 0,
     finalizeMs: 0,
-    runExit: 5,
+    runExit: null,
+    testStatus: 'not-started',
     attempts: [],
     sourceRemoved: false,
     issues: [],
@@ -185,6 +194,7 @@ export async function runTrial(
     const testStart = performance.now();
     const require = createRequire(join(root, 'package.json'));
     const cli = require.resolve('@playwright/test/cli');
+    result.testStatus = 'unobserved';
     const test = await execute(
       process.execPath,
       [cli, 'test', '--config', 'playwright/config.ts'],
@@ -197,6 +207,7 @@ export async function runTrial(
     );
     result.playwrightMs = elapsed(testStart);
     result.runExit = test.code;
+    result.testStatus = 'finished';
     // The signed build and effective image have already been checked. Re-read
     // the prepared bytes after the browser exits to avoid keeping an entire
     // image resident during either attempt. The database still exports in-hook.
@@ -224,6 +235,9 @@ export async function runTrial(
       result.issues.push(diagnostic(error).message);
     }
     result.finalizeMs = elapsed(finalStart);
+  } catch (error) {
+    const issue = diagnostic(error);
+    result.issues.push(issue.message + '. ' + issue.action);
   } finally {
     if (close) await close().catch(() => result.issues.push('Bridge close failed'));
     try {
@@ -236,7 +250,11 @@ export async function runTrial(
   result.durationMs = elapsed(startTime);
   result.endedAt = utc();
   try {
-    if (dir) await writeNew(join(dir, 'summary.json'), encode(result));
+    if (!dir) {
+      await privateDir(join(home, 'runs'));
+      dir = await privateDir(trialPath(home, runId), true);
+    }
+    await writeNew(join(dir, 'summary.json'), encode(result));
     if (origin.kind === 'github-actions' && process.env.GITHUB_STEP_SUMMARY)
       await appendFile(process.env.GITHUB_STEP_SUMMARY, summary(result));
   } catch {

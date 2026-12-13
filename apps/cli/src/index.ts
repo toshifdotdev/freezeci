@@ -7,6 +7,9 @@ import {
   diagnostic,
   doctor,
   examine,
+  eligibility,
+  preview,
+  transferEligibility,
   fetchCapture,
   loadPolicy,
   localPath,
@@ -90,7 +93,7 @@ program
       baseline: Boolean(options.baseline),
       fault: Fault.parse(options.fault),
     });
-    process.exitCode = result.runExit;
+    process.exitCode = result.runExit ?? 5;
     if (!flags().json) process.stdout.write(summary(result));
     emit(result);
   });
@@ -99,15 +102,18 @@ program
   .description('Check a capture ID or flat local directory without running it')
   .option('--metadata-only', 'show untrusted metadata without loading payloads')
   .action(async (ref: string, options: { metadataOnly?: boolean }) => {
-    const { review } = await examine(
-      localReference(ws().home, ref),
-      options.metadataOnly ? undefined : key(),
-    );
+    const path = localReference(ws().home, ref);
+    if (options.metadataOnly) {
+      const metadata = await preview(path);
+      emit(metadata);
+      if (metadata.compatibility !== 'recognized') process.exitCode = 2;
+      return;
+    }
+    const { review } = await examine(path, key());
     emit(review);
     if (
-      !options.metadataOnly &&
-      (review.manifest.capture !== 'complete' ||
-        Object.values(review.availability).some((a) => !['available', 'excluded'].includes(a)))
+      review.manifest.capture !== 'complete' ||
+      Object.values(review.availability).some((a) => !['available', 'excluded'].includes(a))
     )
       process.exitCode = 4;
   });
@@ -119,6 +125,7 @@ program
     const review = flags().dryRun
       ? (await examine(localPath(path), key())).review
       : await fetchCapture(home, localPath(path), key());
+    if (flags().dryRun) transferEligibility(review);
     emit({
       dryRun: Boolean(flags().dryRun),
       captureId: review.manifest.attempt.captureId,
@@ -135,6 +142,7 @@ program
   .action(async (ref: string) => {
     if (flags().dryRun) {
       const { review } = await examine(localReference(ws().home, ref), key());
+      eligibility(review.manifest, review.availability);
       emit({
         dryRun: true,
         review,

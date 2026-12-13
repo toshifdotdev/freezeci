@@ -37,7 +37,7 @@ pnpm m0 capture --baseline --approve
 pnpm m0 capture --approve
 ```
 
-The baseline keeps ordinary Playwright tracing with the hook export disabled. The capture command reports each attempt and the original Playwright exit code. Look for the failed first attempt, its capture ID and a separate passed retry. A passing test process alone cannot verify capture. Set `id` to the printed failed-attempt capture ID. Review the plan before starting a copy.
+The baseline keeps ordinary Playwright tracing with the hook export disabled. The capture command reports each attempt and the original Playwright exit code. Look for the failed first attempt, its capture ID and a separate passed retry. If startup fails after reserving a project or the process is interrupted, the runner reports a null Playwright exit with the observed phase and cleanup outcome. The CLI exits 5 when there is no test exit to return. A passing test process alone cannot verify capture. Set `id` to the printed failed-attempt capture ID. Review the plan before starting a copy.
 
 ```sh
 pnpm m0 inspect "$id"

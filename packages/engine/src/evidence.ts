@@ -177,16 +177,48 @@ export async function examine(dir: string, keyPath: string | undefined, keep = f
   return { review, parts, bytes, signature };
 }
 
+/** Unknown schemas permit only a bounded fingerprint preview. Never echo
+ * an unreviewed document or follow component references in this branch. */
+export async function preview(dir: string) {
+  try {
+    const { review } = await examine(dir, undefined);
+    return { ...review, compatibility: 'recognized' as const };
+  } catch (error) {
+    if (!(error instanceof FreezeError) || error.family !== 'CFG') throw error;
+    const bytes = await readBounded(join(dir, manifestFile), MAX.manifestBytes);
+    return {
+      authenticated: false,
+      compatibility: 'unsupported-or-invalid' as const,
+      manifestSha256: sha256(bytes),
+      rerun: 'not-run' as const,
+    };
+  }
+}
+
+export function transferEligibility(review: Awaited<ReturnType<typeof examine>>['review']) {
+  if (!review.authenticated)
+    fail('PERM', 'Unsigned handoff', 'Authenticate the producer out of band.');
+  for (const k of kinds) {
+    const component = review.manifest.evidence[k];
+    const state = review.availability[k];
+    if (
+      state === 'corrupt' ||
+      state === 'inaccessible' ||
+      (component.required && component.result.status === 'saved' && state !== 'available')
+    )
+      fail(
+        'STO',
+        'Evidence unavailable',
+        'Obtain an intact copy from the authorized source before fetching.',
+      );
+  }
+}
+
 export async function fetchCapture(home: string, source: string, keyPath: string) {
   const { review, parts, bytes, signature } = await examine(source, keyPath, true);
   if (!review.authenticated || !signature)
     fail('PERM', 'Unsigned handoff', 'Authenticate the producer out of band.');
-  if (
-    kinds.some(
-      (k) => review.availability[k] === 'corrupt' || review.availability[k] === 'inaccessible',
-    )
-  )
-    fail('STO', 'Evidence unavailable', 'Obtain an intact copy from the authorized source.');
+  transferEligibility(review);
   await privateHome(home);
   await privateDir(join(home, 'evidence'));
   const target = evidencePath(home, review.manifest.attempt.captureId);
