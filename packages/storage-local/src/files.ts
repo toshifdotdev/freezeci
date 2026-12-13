@@ -169,13 +169,21 @@ export function homePath(root: string, init = false) {
       (st.mode & 0o022 && !(st.uid === 0 && st.mode & 0o1000))
     )
       fail('unsafe');
+    for (const marker of ['.git', 'freezeci.yaml']) {
+      if (lstatSync(join(p, marker), { throwIfNoEntry: false })) fail('unsafe');
+    }
     if (p === '/') break;
   }
   if (init) {
     mkdirSync(root, { mode: 0o700 });
     sync(dirname(root));
   }
-  if (realpathSync(root) !== root) fail('unsafe');
+  if (
+    realpathSync(root) !== root ||
+    lstatSync(join(root, '.git'), { throwIfNoEntry: false }) ||
+    lstatSync(join(root, 'freezeci.yaml'), { throwIfNoEntry: false })
+  )
+    fail('unsafe');
   const dev = sameVolume(root);
   for (const name of ['objects', 'staging', 'recovery']) {
     const path = join(root, name);

@@ -5,6 +5,9 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { library, initialize, type Command } from '@freezeci/local';
 import { ensureBudget } from '../packages/storage-local/dist/mutations.js';
+import { session } from '../packages/storage-local/dist/ledger.js';
+import { unlock } from '../packages/storage-local/dist/keys.js';
+import { verifyCapture } from '../packages/storage-local/dist/evidence.js';
 import { sample } from './fixtures/library-sample.ts';
 
 const homes: string[] = [];
@@ -33,6 +36,49 @@ it('reserves enough terminal events before a deletion starts', () => {
   expect(() => ensureBudget(19998, 0, false)).toThrow('quota');
   expect(() => ensureBudget(19992, 0, false)).not.toThrow();
   expect(() => ensureBudget(19994, 1, true)).not.toThrow();
+});
+it('rejects a wrong signature over an otherwise intact generated original', async () => {
+  const { home, api, publish } = await setup();
+  const id = await publish('signed');
+  await session(
+    home,
+    'disposable',
+    false,
+    async (s) => {
+      const capture = s.state.captures.get(id)!;
+      await expect(verifyCapture(s, { ...capture, signature: '0'.repeat(128) })).rejects.toThrow(
+        'untrusted',
+      );
+    },
+    (key) => unlock('disposable', key),
+  );
+  expect((await api.verify(id)).status).toBe('verified');
+});
+it('blocks storage under a checkout even outside the current launch directory', async () => {
+  const { home, api } = await setup();
+  writeFileSync(join(home, '..', '.git'), 'worktree', { mode: 0o600 });
+  await expect(api.check()).rejects.toThrow('unsafe');
+});
+it('prevents capability changes, expiration and stale requests from consuming a claim', async () => {
+  const { api } = await setup();
+  const fixture = sample();
+  const plan = await api.plan(fixture.input);
+  expect(plan.details.capabilities.length).toBeGreaterThan(0);
+  await expect(
+    api.execute(
+      { ...plan, details: { ...plan.details, capabilities: [] } },
+      approve,
+      fixture.parts,
+    ),
+  ).rejects.toThrow('denied');
+  const now = Date.now;
+  try {
+    Date.now = () => plan.expiresMs;
+    await expect(api.execute(plan, approve, fixture.parts)).rejects.toThrow('expired');
+  } finally {
+    Date.now = now;
+  }
+  expect(await api.operations()).toHaveLength(0);
 });
 it('reports zero-length residuals and refuses linked objects', async () => {
   const { home, api } = await setup();

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { free, stat } from './files.js';
 import { fingerprint, Request, Id, Hash } from '@freezeci/contracts/v1';
-import { requestScope } from '@freezeci/core';
+import { discover, requestScope } from '@freezeci/core';
 import { challenge, consent } from '@freezeci/trust';
 import { z } from 'zod';
 import { sha } from './keys.js';
@@ -22,6 +22,9 @@ export type Command = {
   limits?: Limits;
   requestId?: string;
 };
+function operation(action: Verb): 'capture' | 'remove' | 'edit' {
+  return action === 'publish' ? 'capture' : action === 'remove' ? 'remove' : 'edit';
+}
 const Config = z
   .strictObject({
     capacity: z.int().positive(),
@@ -95,12 +98,15 @@ export async function effects(s: Session, input: Command, nonce: string) {
     fixture: input.fixture ?? null,
     limits: input.limits ?? null,
   });
+  const { risk, required } = discover(operation(action));
   return {
     action,
     target,
     selection,
     payload,
     destinations,
+    risk,
+    capabilities: required,
     project: doc?.doc.attempt.projectId ?? c?.project ?? s.id,
     policy: doc?.doc.policyDigest ?? c?.policy ?? sha(s.id),
     head: s.state.hash,
@@ -146,7 +152,7 @@ export function request(plan: Review) {
     schema: 'freezeci.request/1',
     principal: plan.principal,
     projectId: d.project,
-    kind: d.action === 'publish' ? 'capture' : d.action === 'remove' ? 'remove' : 'edit',
+    kind: operation(d.action),
     requestId: plan.request,
     target: d.target === d.project ? plan.nonce : d.target,
     generation: d.epoch,
