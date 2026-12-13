@@ -4,73 +4,8 @@ import type { Session } from '../ledger.js';
 import { append } from '../ledger.js';
 import { update } from '../catalog.js';
 
-export type Mode = 'full' | 'database-only';
-export type Action =
-  'restore' | 'stop' | 'resume' | 'inspect' | 'remove' | 'recover' | 'promote' | 'idle-stop';
-export type Outcome = 'complete' | 'failed' | 'cancelled' | 'blocked' | 'degraded';
-export type Phase =
-  | 'creating'
-  | 'running'
-  | 'stopping'
-  | 'stopped'
-  | 'starting'
-  | 'removing'
-  | 'removed'
-  | 'attention';
-export type Experiment =
-  | { action: 'restore'; mode: Mode; capture: string; idleMinutes?: number }
-  | { action: Exclude<Action, 'restore'>; copy: string; generation: number };
-export type Check = {
-  name: string;
-  status: 'pass' | 'skipped' | 'failed';
-  ms: number;
-  reason: string | null;
-};
-export type Work = {
-  copy: string;
-  generation: number;
-  machine: string;
-  owner: string;
-  operation: string;
-  plan: string;
-  action: Action;
-  expiry: number;
-  capture: string;
-  manifest: string;
-  mode: Mode;
-  image: string;
-  dbImage: string;
-  profile: string;
-  phase: Phase;
-  intent: string;
-  volume: string;
-  volumeStamp: string;
-  sentinel: string;
-  db: string;
-  app: string;
-  dbCreated: string;
-  appCreated: string;
-  sealed: boolean;
-  deleting: boolean;
-  detach: 'db' | 'app' | 'volume' | null;
-  version: 1;
-  decryptMs: number;
-  volumeCleared: boolean;
-  diskBytes: number;
-  idleMinutes: number;
-  lastActive: number;
-  promoted: boolean;
-  verified: boolean;
-  facts: string;
-  schemaDigest: string;
-  originalChecks: Check[];
-  checks: Check[];
-  result: Outcome | null;
-  reason: string | null;
-  cache: 'cold' | 'warm' | 'unused';
-  elapsedMs: number;
-  verifiedAt: number | null;
-};
+export type { Mode, Action, Outcome, Phase, Experiment, Check, Work } from './model.js';
+import type { Mode, Check, Work } from './model.js';
 export type Issue =
   | 'approval'
   | 'stale'

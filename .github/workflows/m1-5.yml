@@ -59,24 +59,6 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus-x11
-      - name: Check types, lint, formatting, tests and package boundaries
-        run: |
-          unset GITHUB_STEP_SUMMARY
-          failures=0
-          for check in typecheck lint format:check test check:boundaries; do
-            if [[ "$check" == test ]]; then
-              dbus-run-session -- bash -e -o pipefail -c '
-                openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                pnpm test
-              ' || failures=1
-            else
-              pnpm "$check" || failures=1
-            fi
-          done
-          exit "$failures"
-      - name: Install and exercise private tarballs in an offline disposable consumer
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: pnpm test:consumer
       - name: Install Chromium on the disposable runner
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm exec playwright install --with-deps chromium --only-shell
@@ -104,6 +86,26 @@ jobs:
         run: |
           unset GITHUB_STEP_SUMMARY
           umask 077
+          export XDG_DATA_HOME="$(mktemp -d)"
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
           dbus-run-session -- bash ci/m15.sh
+      - name: Check types, lint, formatting, tests and package boundaries
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          failures=0
+          for check in typecheck lint format:check test check:boundaries; do
+            if [[ "$check" == test ]]; then
+              XDG_DATA_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) dbus-run-session -- bash -e -o pipefail -c '
+                openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                pnpm test
+              ' || failures=1
+            else
+              pnpm "$check" || failures=1
+            fi
+          done
+          exit "$failures"
+      - name: Install and exercise private tarballs in an offline disposable consumer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm test:consumer
       - name: Check tracked files
         run: git diff --exit-code

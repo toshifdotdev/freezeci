@@ -17,7 +17,7 @@ for project in checkout reservation; do
   unlink "examples/$project/src/live.ts"
   find "examples/$project/dist" -maxdepth 1 -type f -name 'live.*' -delete
 done
-sudo unshare --mount --propagation private -- bash -euo pipefail -s -- "$USER" "$scratch" "$(command -v node)" "$DBUS_SESSION_BUS_ADDRESS" <<'INNER'
+sudo unshare --mount --propagation private -- bash -euo pipefail -s -- "$USER" "$scratch" "$(command -v node)" "$DBUS_SESSION_BUS_ADDRESS" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" <<'INNER'
 root=$(mktemp -d /var/tmp/fz15.XXXXXXXX)
 chmod 711 "$root"
 echo '{"features":{"containerd-snapshotter":true}}' > "$root/config.json"
@@ -35,5 +35,5 @@ test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"
 docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 >/dev/null
 echo 'M15 fresh isolated Docker store, database base only'
-sudo -H -u "$1" env DBUS_SESSION_BUS_ADDRESS="$4" "$3" tests/integration/m15.ts restore "$2"
+sudo -H -u "$1" env DBUS_SESSION_BUS_ADDRESS="$4" XDG_DATA_HOME="$5" XDG_RUNTIME_DIR="$6" "$3" tests/integration/m15.ts restore "$2"
 INNER
