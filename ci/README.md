@@ -1,4 +1,8 @@
-# Running the M0 proof
+# Verification workflows
+
+For [M1.1](../docs/m1-1.md) use only [workspace verification](../.github/workflows/m1-1.yml). Review the full main SHA, confirm the public repository and owner, then select that revision and approve the manual check. It uses a single standard Ubuntu runner, a frozen install, strict build and tests, graph checks and a separate disposable offline consumer. No artifacts, transfer jobs, cloud identity, cache restoration or deployment. A skipped job is not verification. Use a new dispatch for a correction.
+
+## Historical M0 proof
 
 On 13 December 2026 the owner chose GitHub Actions for integration, browser, Docker, live fault, benchmark and other long-running checks. Keep local work to editing and quick focused checks. This keeps the development machine responsive and records Linux measurements separately from earlier Windows rehearsals.
 

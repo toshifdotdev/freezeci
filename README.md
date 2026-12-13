@@ -1,4 +1,10 @@
-# FreezeCI · PR 184
+# FreezeCI
+
+[Workspace and contracts](docs/m1-1.md) documents the M1.1 offline preview, inert plans, package boundaries and verification. The new CLI never invokes the historical engine. No packages have been published.
+
+## Historical M0 · PR 184
+
+The instructions below describe the isolated M0 harness. Use the recorded revision and lockfile for historical comparisons. No experiment is authorized by these instructions.
 
 This local feasibility test saves the application build, a committed PostgreSQL snapshot and an approved browser trace from a failed checkout. The original runner is disposable. A passing retry cannot replace the first attempt. A restore verifies a new copy of the application and database. It does not rerun the test or establish why it failed.
 

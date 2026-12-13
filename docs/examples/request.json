@@ -1,0 +1,14 @@
+{
+  "schema": "freezeci.request/1",
+  "principal": "00000000-0000-4000-8000-000000000009",
+  "projectId": "00000000-0000-4000-8000-000000000001",
+  "kind": "restore",
+  "requestId": "00000000-0000-4000-8000-000000000010",
+  "target": "00000000-0000-4000-8000-000000000004",
+  "generation": 0,
+  "revision": 1,
+  "mode": "full",
+  "inputDigest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "policyDigest": "677e12fb6a14c2746940a7a524b42ccc88e3c3fc42fd0d13fd22f9cc51ef5382",
+  "machine": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

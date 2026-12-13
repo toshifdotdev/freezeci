@@ -1,0 +1,38 @@
+{
+  "schema": "freezeci.config/1",
+  "project": "sample",
+  "profile": "isolated",
+  "capture": {
+    "framework": "playwright",
+    "project": "browser",
+    "selector": "reserve",
+    "local": "manual",
+    "ci": "unexpected-failures",
+    "retryComparison": false,
+    "boundary": "before-owned-cleanup",
+    "trace": "excluded"
+  },
+  "data": {
+    "class": "synthetic",
+    "isolation": "disposable-attempt",
+    "adapter": "postgres",
+    "service": "data",
+    "schemaProfile": "sample",
+    "credentialRef": "db-handle"
+  },
+  "application": {
+    "service": "web",
+    "imageProfile": "sample",
+    "mocks": [],
+    "outbound": "denied"
+  },
+  "storage": {
+    "destination": "local",
+    "unpinnedDays": 7
+  },
+  "limits": {
+    "exportMs": 10000,
+    "boundaryMs": 30000,
+    "captureBytes": 12000000
+  }
+}

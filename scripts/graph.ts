@@ -1,0 +1,150 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { isBuiltin } from 'node:module';
+import ts from 'typescript';
+
+export function acyclic(graph: Map<string, string[]>) {
+  const done = new Set<string>(),
+    active = new Set<string>();
+  function visit(name: string) {
+    if (active.has(name)) throw new Error('Dependency cycle at ' + name);
+    if (done.has(name)) return;
+    active.add(name);
+    for (const next of graph.get(name) ?? []) visit(next);
+    active.delete(name);
+    done.add(name);
+  }
+  for (const name of graph.keys()) visit(name);
+}
+const edges: Record<string, string[]> = {
+  contracts: ['zod'],
+  core: ['@freezeci/contracts'],
+  runtime: ['@freezeci/contracts', '@freezeci/core'],
+  local: ['@freezeci/contracts', '@freezeci/core', '@freezeci/runtime'],
+  cli: ['@freezeci/local', '@freezeci/contracts'],
+  engine: ['@freezeci/contracts', 'fflate', 'tar-stream', 'yaml', 'yauzl', 'zod'],
+  checkout: ['express', 'pg', 'zod'],
+};
+function exact(actual: string[], expected: string[]) {
+  if ([...actual].sort().join('|') !== [...expected].sort().join('|'))
+    throw new Error('Unexpected dependency set: ' + actual.join(','));
+}
+export function allowed(owner: string, specifier: string) {
+  if (isBuiltin(specifier))
+    return ['runtime', 'local', 'cli', 'node'].includes(owner) && specifier.startsWith('node:');
+  if (specifier === '@freezeci/contracts/v1')
+    return ['core', 'local', 'runtime', 'cli'].includes(owner);
+  if (specifier === '@freezeci/contracts') return false;
+  return (edges[owner] ?? []).includes(specifier);
+}
+const read = (file: string) => readFileSync(file, 'utf8');
+function inspectSource(folder: string, name: string, graph: Map<string, string[]>) {
+  const root = resolve(folder, 'src');
+  for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
+    if (!file.endsWith('.ts') || (name === 'cli' && file === 'index.ts')) continue;
+    const path = join(root, file);
+    const owner = name === 'contracts' && file === 'node.ts' ? 'node' : name;
+    const imports: string[] = [];
+    graph.set(path, imports);
+    function check(spec: string) {
+      if (!spec.startsWith('.')) {
+        if (!allowed(owner, spec)) throw new Error('Blocked import ' + spec + ' in ' + file);
+        return;
+      }
+      const target = resolve(dirname(path), spec.replace(/\.js$/, '.ts'));
+      const local = relative(root, target).split(sep).join('/');
+      if (
+        !spec.endsWith('.js') ||
+        !target.startsWith(root + sep) ||
+        (file.startsWith('v1' + sep) && !local.startsWith('v1/')) ||
+        (name === 'cli' && local === 'index.ts')
+      )
+        throw new Error('Escaped module boundary: ' + file);
+      imports.push(target);
+    }
+    const ast = ts.createSourceFile(file, read(path), ts.ScriptTarget.Latest, true);
+    function walk(node: ts.Node) {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier))
+          check(node.moduleSpecifier.text);
+      } else if (
+        ts.isImportTypeNode(node) &&
+        ts.isLiteralTypeNode(node.argument) &&
+        ts.isStringLiteral(node.argument.literal)
+      )
+        check(node.argument.literal.text);
+      else if (
+        ts.isImportEqualsDeclaration(node) ||
+        (ts.isCallExpression(node) &&
+          (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+            node.expression.getText(ast) === 'require'))
+      )
+        throw new Error('Dynamic dependency in ' + file);
+      ts.forEachChild(node, walk);
+    }
+    walk(ast);
+  }
+}
+export function verifyGraph() {
+  const packages = new Map<string, string[]>(),
+    files = new Map<string, string[]>();
+  const folders = ['apps', 'packages', 'examples'].flatMap((base) =>
+    readdirSync(base, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => join(base, d.name)),
+  );
+  const config = (file: string) => JSON.parse(read(file)) as { references?: { path: string }[] };
+  const references = (file: string) =>
+    (config(file).references ?? []).map((r) => resolve(dirname(file), r.path));
+  exact(
+    references('tsconfig.json'),
+    folders.map((f) => resolve(f)),
+  );
+  for (const folder of folders) {
+    const p = JSON.parse(read(join(folder, 'package.json'))) as {
+      name: string;
+      private: boolean;
+      dependencies: Record<string, string>;
+      devDependencies?: Record<string, string>;
+      optionalDependencies?: unknown;
+      peerDependencies?: unknown;
+    };
+    const name = p.name.replace(/^@freezeci\//, '');
+    if (
+      !Object.hasOwn(edges, name) ||
+      !p.private ||
+      p.name !== '@freezeci/' + name ||
+      packages.has(name) ||
+      p.peerDependencies ||
+      p.optionalDependencies
+    )
+      throw new Error('Unapproved package ' + name);
+    exact(Object.keys(p.dependencies), edges[name]!);
+    const dev: Record<string, string[]> = {
+      engine: ['@types/tar-stream', '@types/yauzl'],
+      checkout: ['@types/express', '@types/pg', 'esbuild'],
+      cli: ['@freezeci/engine', 'commander', 'zod'],
+    };
+    exact(Object.keys(p.devDependencies ?? {}), dev[name] ?? []);
+    const deps = { ...p.dependencies, ...p.devDependencies };
+    const children = Object.keys(deps).filter((d) => d.startsWith('@freezeci/'));
+    for (const key of Object.keys(deps)) {
+      if (
+        children.includes(key) ? deps[key] !== 'workspace:*' : !/^\d+\.\d+\.\d+$/.test(deps[key]!)
+      )
+        throw new Error('Unexpected dependency source');
+    }
+    packages.set(
+      name,
+      children.map((d) => d.split('/')[1]!),
+    );
+    exact(
+      references(join(folder, 'tsconfig.json')),
+      children.map((d) => resolve('packages', d.split('/')[1]!)),
+    );
+    if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
+  }
+  exact([...packages.keys()], Object.keys(edges));
+  acyclic(packages);
+  acyclic(files);
+}

@@ -1,0 +1,60 @@
+name: M1.1 workspace verification
+run-name: M1.1 at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main commit
+        required: true
+        type: string
+      approve:
+        description: Verify only the public workspace and disposable consumer
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: m1-1-verification
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m1-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m1-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Build, typecheck, lint, format and unit test
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          pnpm install --frozen-lockfile
+          pnpm check
+      - name: Install and exercise private tarballs in an offline disposable consumer
+        run: pnpm test:consumer
+      - name: Check tracked files
+        run: git diff --exit-code
