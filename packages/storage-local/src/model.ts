@@ -1,0 +1,75 @@
+import type { Request } from '@freezeci/contracts/v1';
+import type { BlobRef } from './objects.js';
+
+export type Capture = {
+  id: string;
+  investigation: string;
+  attempt: string;
+  project: string;
+  policy: string;
+  manifest: string;
+  created: number;
+  days: number;
+  signer: string;
+  signature: string;
+  fixture: boolean;
+  completeness: 'complete' | 'partial' | 'failed';
+  parts: BlobRef[];
+};
+export type Limits = { capacity: number; minimumFree: number; days: number };
+export const defaults: Limits = { capacity: 10000000000, minimumFree: 536870912, days: 7 };
+export const verbs = [
+  'publish',
+  'pin',
+  'unpin',
+  'remove',
+  'reconcile',
+  'rebuild',
+  'migrate',
+  'backup',
+  'rotate-signing',
+  'rotate-encryption',
+  'revoke',
+  'limits',
+  'rewrap',
+] as const;
+export type Verb = (typeof verbs)[number];
+export type Claim = {
+  request: Request;
+  action: Verb;
+  nonce: string;
+  digest: string;
+  expires: number;
+  peak: number;
+  scope: string;
+  payload: string;
+  selection: string;
+  destinations: string[];
+};
+export type Event =
+  | { type: 'claim'; claim: Claim }
+  | { type: 'commit'; nonce: string; capture: Capture }
+  | { type: 'abort'; nonce: string }
+  | { type: 'finish'; nonce: string; limits?: Limits; rewrapped?: BlobRef[] }
+  | { type: 'tombstone'; nonce: string; id: string }
+  | { type: 'released'; nonce: string };
+export type Status = 'claimed' | 'committed' | 'aborted' | 'deleting';
+export type Operation = Claim & { status: Status; fence: number };
+export function empty() {
+  return {
+    seq: 0,
+    hash: '0'.repeat(64),
+    captures: new Map<string, Capture>(),
+    pins: new Set<string>(),
+    dead: new Set<string>(),
+    ops: new Map<string, Operation>(),
+    limits: { ...defaults },
+  };
+}
+export type State = ReturnType<typeof empty>;
+export function live(s: State) {
+  return [...s.captures.values()].filter((c) => !s.dead.has(c.id));
+}
+export function pending(s: State) {
+  return [...s.ops.values()].filter((o) => o.status === 'claimed' || o.status === 'deleting');
+}

@@ -1,0 +1,262 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { Id, Hash } from '@freezeci/contracts/v1';
+import { sql, transaction, healthy } from './database.js';
+import { bytes, uid, sync, atomic, stat } from './files.js';
+import { fail } from './errors.js';
+import {
+  sha,
+  fresh,
+  signature,
+  authenticated,
+  encodeRing,
+  decodeRing,
+  descriptor,
+  unlock,
+  type Provider,
+  type Ring,
+} from './keys.js';
+import { empty, type State, type Event } from './model.js';
+
+function witness(
+  id: string,
+  principal: string,
+  provider: Provider,
+  expected: string,
+  head: string,
+) {
+  return Buffer.from(
+    'freezeci.head/1/' + JSON.stringify([id, principal, uid(), provider, expected, head]),
+  );
+}
+function body(id: string, seq: number, previous: string, data: string) {
+  return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
+}
+function advance(state: State, e: Event) {
+  if (e.type === 'claim') {
+    if (
+      state.ops.has(e.claim.nonce) ||
+      [...state.ops.values()].some((o) => o.scope === e.claim.scope)
+    )
+      fail('conflict');
+    state.ops.set(e.claim.nonce, { ...e.claim, status: 'claimed', fence: state.seq + 1 });
+    return;
+  }
+  const op = state.ops.get(e.nonce);
+  if (!op || op.status !== (e.type === 'released' ? 'deleting' : 'claimed')) fail('conflict');
+  if (e.type === 'commit') state.captures.set(e.capture.id, e.capture);
+  if (e.type === 'tombstone') state.dead.add(e.id);
+  if (e.type === 'finish') {
+    if (op.action === 'pin') state.pins.add(op.request.target);
+    if (op.action === 'unpin') state.pins.delete(op.request.target);
+    if (e.limits) state.limits = e.limits;
+    for (const b of e.rewrapped ?? []) {
+      for (const c of state.captures.values())
+        for (const p of c.parts)
+          if (p.file === b.file) {
+            p.epoch = b.epoch;
+            p.wrapped = b.wrapped;
+          }
+    }
+  }
+  op.status = e.type === 'abort' ? 'aborted' : e.type === 'tombstone' ? 'deleting' : 'committed';
+}
+export interface Session {
+  root: string;
+  db: DatabaseSync;
+  id: string;
+  principal: string;
+  ring: Ring;
+  master: Buffer;
+  state: State;
+  provider: Provider;
+}
+export function bootstrap(root: string, provider: Provider) {
+  const id = randomUUID(),
+    principal = randomUUID();
+  const master = unlock(provider, id, true);
+  const ring = fresh();
+  const vault = encodeRing(master, ring, id);
+  decodeRing(master, vault, id);
+  master.fill(0);
+  const db = sql(join(root, 'receipts.sqlite'), 'create');
+  try {
+    transaction(db, () => {
+      db.exec(
+        'CREATE TABLE vault(id TEXT PRIMARY KEY, principal TEXT, owner INTEGER, provider TEXT, sealed BLOB, expected TEXT, head TEXT, proof TEXT) STRICT; CREATE TABLE ledger(seq INTEGER PRIMARY KEY, data TEXT, sig TEXT) STRICT; PRAGMA user_version=1',
+      );
+      db.prepare('INSERT INTO vault VALUES(?,?,?,?,?,?,?,?)').run(
+        id,
+        principal,
+        uid(),
+        provider,
+        vault,
+        sha(JSON.stringify(ring)),
+        empty().hash,
+        signature(
+          ring.ledger.private,
+          witness(id, principal, provider, sha(JSON.stringify(ring)), empty().hash),
+        ),
+      );
+    });
+  } finally {
+    db.close();
+  }
+  sync(root);
+}
+export function append(s: Session, event: Event, keysChanged = false) {
+  const { db, state, ring, id, master } = s;
+  if (state.seq >= 20000) fail('quota');
+  const data = JSON.stringify(event);
+  if (Buffer.byteLength(data) > 1048576) fail('quota');
+  const seq = state.seq + 1;
+  const record = body(id, seq, state.hash, data);
+  const sig = signature(ring.ledger.private, record);
+  const head = sha(record);
+  advance(state, event);
+  transaction(db, () => {
+    if (keysChanged) {
+      const vault = encodeRing(master, ring, id);
+      decodeRing(master, vault, id);
+      db.prepare('UPDATE vault SET sealed=?, expected=? WHERE id=?').run(
+        vault,
+        sha(JSON.stringify(ring)),
+        id,
+      );
+    }
+    const proof = signature(
+      ring.ledger.private,
+      witness(id, s.principal, s.provider, sha(JSON.stringify(ring)), head),
+    );
+    if (
+      db
+        .prepare('UPDATE vault SET head=?,proof=? WHERE head=? AND id=?')
+        .run(head, proof, state.hash, id).changes !== 1
+    )
+      fail('conflict');
+    db.prepare('INSERT INTO ledger VALUES(?,?,?)').run(seq, data, sig);
+  });
+  state.seq = seq;
+  state.hash = head;
+}
+function replay(db: DatabaseSync, ring: Ring, id: string, head: string) {
+  const state = empty();
+  for (const row of db.prepare('SELECT seq, data, sig FROM ledger ORDER BY seq').iterate()) {
+    if (
+      row.seq !== state.seq + 1 ||
+      state.seq >= 20000 ||
+      typeof row.data !== 'string' ||
+      row.data.length > 1048576
+    )
+      fail('corrupt');
+    const record = body(id, row.seq, state.hash, row.data);
+    if (!authenticated(ring.ledger.pub, record, String(row.sig))) fail('untrusted');
+    const e: Event = JSON.parse(row.data);
+    advance(state, e);
+    state.seq++;
+    state.hash = sha(record);
+  }
+  if (head !== state.hash) fail('corrupt');
+  return state;
+}
+export async function session<T>(
+  root: string,
+  provider: Provider,
+  write: boolean,
+  fn: (s: Session) => Promise<T>,
+  getMaster: (id: string) => Buffer,
+  restore?: string,
+) {
+  const path = join(root, 'receipts.sqlite');
+  // Opening a hot journal permits only SQLite's own rollback before a read.
+  const db = sql(path, write || stat(path + '-journal') ? 'write' : 'read');
+  let master: Buffer | undefined;
+  try {
+    healthy(db);
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) fail('unsupported');
+    const v = db.prepare('SELECT * FROM vault').get();
+    const id = Id.parse(v?.id),
+      principal = Id.parse(v?.principal);
+    if (!v || v.owner !== uid() || v.provider !== provider || !(v.sealed instanceof Uint8Array))
+      fail('denied');
+    const expected = Hash.parse(v.expected);
+    const restoreSecret = restore ? descriptor(4) : undefined;
+    let ring: Ring;
+    try {
+      ring =
+        restore && restoreSecret
+          ? recoverRing(root, id, expected, restore, restoreSecret)
+          : decodeRing((master = getMaster(id)), Buffer.from(v.sealed), id);
+      if (
+        restoreSecret &&
+        provider !== 'secret-service' &&
+        timingSafeEqual(restoreSecret, (master = getMaster(id)))
+      )
+        fail('denied');
+    } finally {
+      restoreSecret?.fill(0);
+    }
+    if (sha(JSON.stringify(ring)) !== expected) fail('backup-stale');
+    if (
+      !authenticated(
+        ring.ledger.pub,
+        witness(id, principal, provider, expected, Hash.parse(v.head)),
+        String(v.proof),
+      )
+    )
+      fail('untrusted');
+    const state = replay(db, ring, id, Hash.parse(v.head));
+    if (restore) {
+      if (!write || provider === 'disposable') fail('denied');
+      master = provider === 'secret-service' ? unlock(provider, id, true) : getMaster(id);
+      const sealed = encodeRing(master, ring, id);
+      decodeRing(master, sealed, id);
+      transaction(db, () => db.prepare('UPDATE vault SET sealed=? WHERE id=?').run(sealed, id));
+    }
+    if (!master) fail('locked');
+    return await fn({ root, db, id, principal, provider, master, ring, state });
+  } finally {
+    master?.fill(0);
+    db.close();
+  }
+}
+function backupFile(root: string, name: string) {
+  if (!Id.safeParse(name).success) fail('unsafe');
+  return join(root, 'recovery', name + '.sealed');
+}
+function recoverRing(
+  root: string,
+  id: string,
+  expected: string,
+  backup: string,
+  provided?: Buffer,
+) {
+  const key = provided ?? descriptor(4);
+  try {
+    const ring = decodeRing(key, bytes(backupFile(root, backup)), id, true);
+    if (sha(JSON.stringify(ring)) !== expected) fail('backup-stale');
+    return ring;
+  } finally {
+    if (!provided) key.fill(0);
+  }
+}
+export function backup(s: Session, nonce: string) {
+  if (s.provider === 'disposable') fail('denied');
+  const key = descriptor(4);
+  try {
+    if (timingSafeEqual(key, s.master)) fail('denied');
+    const path = backupFile(s.root, nonce);
+    const b = encodeRing(key, s.ring, s.id, true);
+    atomic(path, b);
+    const restored = decodeRing(key, bytes(path), s.id, true);
+    if (sha(JSON.stringify(restored)) !== sha(JSON.stringify(s.ring))) fail('backup-stale');
+  } finally {
+    key.fill(0);
+  }
+}
+export function verifyBackup(s: Session, id: string) {
+  if (!stat(backupFile(s.root, id))) fail('missing-key');
+  recoverRing(s.root, s.id, sha(JSON.stringify(s.ring)), id);
+  return { backup: id, matched: true, offsiteCopyVerified: false };
+}
