@@ -54,7 +54,16 @@ export function usage(root: string, state: State) {
       if (ops.some((o) => o.status === 'claimed' && key.startsWith('staging/' + o.nonce + '-')))
         reserved -= size;
     } else if (key.startsWith('recovery/') && /\.(?:sealed|catalog)$/.test(key)) backup += size;
-    else if (!['catalog.sqlite', 'receipts.sqlite', 'gate.sqlite'].includes(key)) {
+    else if (
+      ![
+        'catalog.sqlite',
+        'receipts.sqlite',
+        'gate.sqlite',
+        'receipts.sqlite-journal',
+        'gate.sqlite-journal',
+        'catalog.sqlite-journal',
+      ].includes(key)
+    ) {
       quarantined += size;
       residualFiles++;
     }

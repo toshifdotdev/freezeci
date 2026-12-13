@@ -41,9 +41,9 @@ export async function execute(
       fail('conflict');
     return receipt(previous);
   }
+  if (s.state.seq !== plan.revision) fail('conflict');
   const d = await effects(s, input, plan.nonce);
-  if (s.state.seq !== plan.revision || (await fingerprint(d)) !== (await fingerprint(plan.details)))
-    fail('conflict');
+  if ((await fingerprint(d)) !== (await fingerprint(plan.details))) fail('conflict');
   const claim = authorize();
   const nonce = claim.nonce,
     action = claim.action;

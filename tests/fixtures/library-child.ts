@@ -11,7 +11,7 @@ function interrupt() {
   process.exit(77);
 }
 // Process-local instrumentation in a disposable child. No production fault APIs.
-if (point) {
+if (point && point !== 'rendezvous') {
   const original = DatabaseSync.prototype.exec;
   let commits = 0;
   DatabaseSync.prototype.exec = function (sql) {
@@ -54,11 +54,11 @@ async function main() {
   if (verb === 'init') return initialize(opts, yes);
   const lib = library(opts);
   try {
-    if (verb === 'check') return lib.check();
-    if (verb === 'list') return lib.list();
-    if (verb === 'verify') return lib.verify(value);
-    if (verb === 'restore') return lib.recoverKeys(value, yes);
-    if (verb === 'verify-backup') return lib.verifyBackup(value);
+    if (verb === 'check') return await lib.check();
+    if (verb === 'list') return await lib.list();
+    if (verb === 'verify') return await lib.verify(value);
+    if (verb === 'restore') return await lib.recoverKeys(value, yes);
+    if (verb === 'verify-backup') return await lib.verifyBackup(value);
     const item = sample(value || 'one');
     const input: Command =
       verb === 'publish'
@@ -67,6 +67,11 @@ async function main() {
           ? { action: verb, target: value }
           : { action: verb as Command['action'] };
     const plan = await lib.plan(input);
+    if (point === 'rendezvous') {
+      process.stdout.write('ready\n');
+      await new Promise<void>((resolve) => process.stdin.once('data', () => resolve()));
+      process.stdin.pause();
+    }
     return await lib.execute(plan, yes, item.parts);
   } finally {
     lib.close();

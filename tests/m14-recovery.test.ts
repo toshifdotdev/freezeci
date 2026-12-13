@@ -12,7 +12,7 @@ import {
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { sample } from './fixtures/library-sample.ts';
 const dirs: string[] = [];
@@ -75,6 +75,57 @@ function lab(provider = 'headless') {
   call('init');
   return { home, call, pass, recovery };
 }
+it.each([
+  ['publish', 'publish'],
+  ['pin', 'remove'],
+])(
+  'fences independent processes racing %s and %s',
+  async (left, right) => {
+    const { home, call } = lab();
+    const publish = left === 'publish';
+    if (!publish) call('publish');
+    const file = join(home, '..', 'test-0');
+    function start(verb: string) {
+      const fd = openSync(file, 'r');
+      const args = [
+        'tests/fixtures/library-child.ts',
+        home,
+        'headless',
+        verb,
+        'rendezvous',
+        publish ? 'one' : sample().id,
+      ];
+      const child = spawn(process.execPath, args, {
+        stdio: ['pipe', 'pipe', 'ignore', fd],
+        timeout: 15000,
+      });
+      closeSync(fd);
+      const ready = new Promise<void>((resolve, reject) => {
+        child.stdout!.once('data', (data: Buffer) => {
+          if (data.toString() === 'ready\n') resolve();
+          else reject(Error('rendezvous refused'));
+        });
+        child.once('exit', () => reject(Error('early exit')));
+      });
+      const done = new Promise<number | null>((resolve) => child.once('close', resolve));
+      return { child, ready, done };
+    }
+    const a = start(left),
+      b = start(right);
+    try {
+      await Promise.all([a.ready, b.ready]);
+      a.child.stdin!.end('x');
+      b.child.stdin!.end('x');
+      const codes = await Promise.all([a.done, b.done]);
+      expect([...codes].sort()).toEqual([0, 6]);
+      expect(call('check').healthy).toBe(true);
+      expect(call('list')).toHaveLength(publish || codes[0] === 0 ? 1 : 0);
+    } finally {
+      for (const proc of [a, b]) if (proc.child.exitCode === null) proc.child.kill();
+    }
+  },
+  30000,
+);
 it.each(['reservation', 'write', 'space', 'flush', 'promotion', 'before-commit', 'after-commit'])(
   'recovers exactly once after %s',
   (point) => {
