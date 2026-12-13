@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { createServer } from 'node:net';
+import { createServer, type Socket } from 'node:net';
 import { join as path } from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
@@ -268,13 +268,21 @@ export async function supervise(
     return '';
   }
   let chain = Promise.resolve();
+  let closing = false;
+  const connections = new Set<Socket>();
   const server = createServer((channel) => {
+    if (closing) {
+      channel.destroy();
+      return;
+    }
+    connections.add(channel);
+    channel.once('close', () => connections.delete(channel));
     let line = '',
       used = false;
     channel.on('error', () => {});
     channel.setTimeout(150000, () => channel.destroy());
     channel.on('data', (chunk: Buffer) => {
-      if (used) return;
+      if (used || closing) return;
       line += chunk.toString();
       if (line.length > 4096) {
         channel.destroy();
@@ -302,8 +310,11 @@ export async function supervise(
     exit = await child(e, dir, wire, signal);
   } finally {
     childMs = elapsed(began);
-    server.close();
+    closing = true;
+    const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+    for (const connection of connections) connection.destroy();
     await chain;
+    await closed;
     for (const row of rows.values()) {
       try {
         await dispose(row.lease);

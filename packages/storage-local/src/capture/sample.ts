@@ -53,6 +53,9 @@ export type SampleReview = Awaited<ReturnType<typeof previewCapture>> & {
   producer: string;
   execution: string;
   expires: number;
+  head: string | null;
+  epoch: number | null;
+  blocked: string | null;
 };
 export async function captureSample(
   options: SampleOptions,
@@ -64,28 +67,56 @@ export async function captureSample(
     const e = await reviewTarget(input);
     const plan = await previewCapture(input);
     const key = issuer();
-    let entered = false;
-    async function proceed(sessionContext?: Session, blocked?: string) {
-      entered = true;
-      const s = sessionContext;
+    let master: Buffer | undefined;
+    const provider = (id: string) => {
+      if (input.provider === 'headless' || input.provider === 'protected-file') {
+        master ??= unlock(input.provider, id);
+        return Buffer.from(master);
+      }
+      return unlock(input.provider, id);
+    };
+    function witness(s: Session) {
       if (
-        s &&
-        (pending(s.state).length ||
-          drift(s.root, s.state) !== 'ok' ||
-          s.ring.revoked.includes(s.ring.signer.id))
+        pending(s.state).length ||
+        drift(s.root, s.state) !== 'ok' ||
+        s.ring.revoked.includes(s.ring.signer.id)
       )
         fail('incomplete');
+      return {
+        principal: s.principal,
+        signer: s.ring.signer.id,
+        library: s.id,
+        head: s.state.hash,
+        epoch: s.ring.epoch,
+      };
+    }
+    try {
+      let owner: ReturnType<typeof witness> | undefined;
+      let blocked: string | undefined;
+      if (input.enabled) {
+        try {
+          owner = await locked(input.home, false, () =>
+            session(input.home, input.provider, false, async (s) => witness(s), provider),
+          );
+        } catch (error) {
+          blocked = reason(error);
+        }
+      }
       const issuedMs = Date.now(),
         expires = issuedMs + 300000;
       const review: SampleReview = {
         ...plan,
-        principal: s?.principal ?? 'test-only',
-        signer: s?.ring.signer.id ?? 'none',
-        library: s?.id ?? 'none',
+        principal: owner?.principal ?? 'test-only',
+        signer: owner?.signer ?? 'none',
+        library: owner?.library ?? 'none',
         producer: key.id,
         execution: e.executionId,
         expires,
-        enabled: !!s,
+        enabled: !!owner,
+        permissions: owner ? plan.permissions : plan.permissions.slice(0, 3),
+        head: owner?.head ?? null,
+        epoch: owner?.epoch ?? null,
+        blocked: blocked ?? null,
       };
       const approval = await fingerprint(review);
       const ch = await challenge({
@@ -102,45 +133,39 @@ export async function captureSample(
         (await approve(structuredClone(review))) === true && !signal.aborted,
         'approval',
       );
-      const current = await reviewTarget(input);
-      requireCheck(
-        e.policyDigest === plan.policy &&
-          current.policyDigest === plan.policy &&
-          current.profileDigest === e.profileDigest,
-        'identity',
-      );
       const take = consent(ch, 'yes', Date.now, signal);
-      take(ch.digest);
-      const ctx: Context | undefined = s
-        ? { s, producer: { key, approval, expires, signer: s.ring.signer.id, library: s.id } }
-        : undefined;
-      const scratch = mkdtempSync(join(tmpdir(), 'fz13-'));
-      let summary: Awaited<ReturnType<typeof supervise>> | undefined;
-      try {
-        summary = await supervise(e, scratch, signal, ctx, blocked);
-        return summary;
-      } finally {
+      async function proceed(s?: Session) {
+        if (s) requireCheck(JSON.stringify(witness(s)) === JSON.stringify(owner), 'conflict');
+        const current = await reviewTarget(input);
+        requireCheck(
+          e.policyDigest === plan.policy &&
+            current.policyDigest === plan.policy &&
+            current.profileDigest === e.profileDigest,
+          'identity',
+        );
+        take(ch.digest);
+        const ctx: Context | undefined = s
+          ? { s, producer: { key, approval, expires, signer: s.ring.signer.id, library: s.id } }
+          : undefined;
+        const scratch = mkdtempSync(join(tmpdir(), 'fz13-'));
+        let summary: Awaited<ReturnType<typeof supervise>> | undefined;
         try {
-          rmSync(scratch, { recursive: true, force: true });
-        } catch {
-          summary?.issues.push('cleanup');
+          summary = await supervise(e, scratch, signal, ctx, blocked);
+          return summary;
+        } finally {
+          try {
+            rmSync(scratch, { recursive: true, force: true });
+          } catch {
+            summary?.issues.push('cleanup');
+          }
         }
       }
-    }
-    if (!input.enabled) return await proceed();
-    try {
+      if (!owner) return await proceed();
       return await locked(input.home, true, () =>
-        session(
-          input.home,
-          input.provider,
-          true,
-          (s) => proceed(s),
-          (id) => unlock(input.provider, id),
-        ),
+        session(input.home, input.provider, true, (s) => proceed(s), provider),
       );
-    } catch (error) {
-      if (entered) throw error;
-      return await proceed(undefined, reason(error));
+    } finally {
+      master?.fill(0);
     }
   } catch (error) {
     if (error instanceof CaptureError) throw error;

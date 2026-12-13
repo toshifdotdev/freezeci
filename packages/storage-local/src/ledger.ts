@@ -33,18 +33,20 @@ function witness(
 function body(id: string, seq: number, previous: string, data: string) {
   return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
 }
-function advance(state: State, e: Event) {
+function advance(state: State, e: Event, validate = false) {
   if (e.type === 'claim') {
     if (
       state.ops.has(e.claim.nonce) ||
       [...state.ops.values()].some((o) => o.scope === e.claim.scope)
     )
       fail('conflict');
+    if (validate) return;
     state.ops.set(e.claim.nonce, { ...e.claim, status: 'claimed', fence: state.seq + 1 });
     return;
   }
   const op = state.ops.get(e.nonce);
   if (!op || op.status !== (e.type === 'released' ? 'deleting' : 'claimed')) fail('conflict');
+  if (validate) return;
   if (e.type === 'commit') state.captures.set(e.capture.id, e.capture);
   if (e.type === 'tombstone') state.dead.add(e.id);
   if (e.type === 'finish') {
@@ -114,7 +116,7 @@ export function append(s: Session, event: Event, keysChanged = false) {
   const record = body(id, seq, state.hash, data);
   const sig = signature(ring.ledger.private, record);
   const head = sha(record);
-  advance(state, event);
+  advance(state, event, true);
   transaction(db, () => {
     if (keysChanged) {
       const vault = encodeRing(master, ring, id);
@@ -137,6 +139,7 @@ export function append(s: Session, event: Event, keysChanged = false) {
       fail('conflict');
     db.prepare('INSERT INTO ledger VALUES(?,?,?)').run(seq, data, sig);
   });
+  advance(state, event);
   state.seq = seq;
   state.hash = head;
 }
