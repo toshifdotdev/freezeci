@@ -1,0 +1,17 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "packages/contracts"
+    },
+    {
+      "path": "packages/engine"
+    },
+    {
+      "path": "examples/checkout"
+    },
+    {
+      "path": "apps/cli"
+    }
+  ]
+}

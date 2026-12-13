@@ -1,0 +1,16 @@
+schema: 1
+fixture: pr184-v1
+trust: local-reviewed-synthetic
+isolation: disposable-per-run
+cleanup: owned-after-each
+destination: local
+capture: unexpected-failures
+trace: synthetic-only
+payments: in-process-fake
+outbound: denied
+limits:
+  dumpTimeoutMs: 30000
+  dumpBytes: 4194304
+  traceBytes: 8388608
+  imageBytes: 200000000
+  bundleBytes: 240000000
