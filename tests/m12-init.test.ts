@@ -85,8 +85,18 @@ it.each(['checkout', 'reservation'])(
     writeFileSync(join(cwd, '.env'), 'DO_NOT_READ=private-canary');
     writeFileSync(join(cwd, 'playwright.config.ts'), "throw new Error('private-canary')");
     const before = readdirSync(cwd);
+    const guarded = spawnSync(process.execPath, [fixture, 'static', 'doctor', '--json'], {
+      cwd,
+      env: { HOME: home },
+      encoding: 'utf8',
+    });
+    expect(guarded.status).toBe(0);
+    expect(JSON.parse(guarded.stdout).data.checks).toContainEqual(
+      expect.objectContaining({ name: 'Docker', state: 'blocked' }),
+    );
     const report = data('init', '--selector', 'hold-item', '--non-interactive');
     expect(report.ok).toBe(true);
+    console.log('PROPOSAL', kind, report.data.digest, report.data.yaml);
     expect(report.data.policy).toMatchObject({
       project: kind,
       capture: { trace: 'excluded', ci: 'disabled' },
@@ -169,6 +179,7 @@ it('refusal and simulated disk exhaustion preserve project files', async () => {
   const { tty, cwd, config } = setup();
   const before = readdirSync(cwd);
   const refused = await tty('init --selector buy --apply', 'no');
+  console.log('CANCEL SESSION', refused.text);
   expect(refused.code).toBe(130);
   expect(refused.text).toContain('cancelled');
   const disk = await tty('init --selector buy --apply', 'yes', 'space');

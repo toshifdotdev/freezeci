@@ -51,6 +51,10 @@ export function yamlData(text: string) {
   if (/^[ \t]*%|\$|[\u202a-\u202e\u2066-\u2069]/m.test(text)) throw new SetupError('invalid-yaml');
   const lines = new LineCounter(),
     locations = new Map<string, Location>();
+  const position = (offset: number) => {
+    const { line, col } = lines.linePos(offset);
+    return { line, column: col };
+  };
   try {
     const doc = parseDocument(text, {
       lineCounter: lines,
@@ -60,12 +64,12 @@ export function yamlData(text: string) {
       schema: 'core',
     });
     const issue = doc.errors[0] ?? doc.warnings[0];
-    if (issue) throw new SetupError('invalid-yaml', '', lines.linePos(issue.pos[0]));
+    if (issue) throw new SetupError('invalid-yaml', '', position(issue.pos[0]));
     let nodes = 0;
     function walk(n: unknown, path: string, depth: number) {
       if (++nodes > 512 || depth > 8) throw new SetupError('too-large');
       if (!isMap(n) && !isSeq(n) && !isScalar(n)) throw new SetupError('invalid-yaml');
-      const at = lines.linePos(n.range?.[0] ?? 0);
+      const at = position(n.range?.[0] ?? 0);
       if (n.anchor || n.tag) throw new SetupError('invalid-yaml', '', at);
       locations.set(path, at);
       if (isMap(n)) {
@@ -83,7 +87,7 @@ export function yamlData(text: string) {
             throw new SetupError(
               'invalid-yaml',
               '',
-              lines.linePos(isScalar(key) ? (key.range?.[0] ?? 0) : 0),
+              position(isScalar(key) ? (key.range?.[0] ?? 0) : 0),
             );
           walk(pair.value, path ? path + '.' + key.value : key.value, depth + 1);
         }
