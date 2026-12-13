@@ -1,14 +1,23 @@
 {
   "name": "@freezeci/contracts",
-  "version": "0.0.0-m0.1",
+  "version": "0.1.0-m1.1",
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/index.js"
+    ".": "./dist/index.js",
+    "./m0": "./dist/m0/index.js",
+    "./v1": "./dist/v1/index.js",
+    "./browser": "./dist/v1/index.js",
+    "./node": {
+      "node": "./dist/node.js"
+    }
   },
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist/**/*.js",
+    "dist/**/*.d.ts"
+  ],
   "dependencies": {
     "zod": "4.6.7"
-  },
-  "devDependencies": {}
+  }
 }
