@@ -210,3 +210,5 @@ export {
   type SampleOptions,
   type SampleReview,
 } from './capture/sample.js';
+export { environments, type Approval, type RestorePlan } from './restore/api.js';
+export type { Experiment, Mode, Action } from './restore/types.js';

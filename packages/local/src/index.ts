@@ -26,6 +26,8 @@ export {
   type Publication,
   chunks,
 } from '@freezeci/storage-local';
+export { environments, type Approval, type RestorePlan } from '@freezeci/storage-local';
+export type { Experiment, Mode, Action } from '@freezeci/storage-local';
 
 export {
   captureSample,
@@ -33,3 +35,5 @@ export {
   type SampleOptions,
   type SampleReview,
 } from '@freezeci/storage-local';
+export { environments, type Approval, type RestorePlan } from '@freezeci/storage-local';
+export type { Experiment, Mode, Action } from '@freezeci/storage-local';
