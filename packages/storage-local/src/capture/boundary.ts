@@ -67,7 +67,7 @@ export async function boundary(
       const ms = budget(b.remaining, e.policy.limits);
       const abort = AbortSignal.timeout(ms);
       timing.exportStart = stamp();
-      await verifySource(l, p, services.db, services.app);
+      await verifySource(l, p, services.db, services.app, abort);
       identity = true;
       db = await snapshot(services.source, abort, async (data, instant) => {
         timing.before = true;
@@ -86,11 +86,12 @@ export async function boundary(
   } finally {
     timing.cleanupStart = stamp();
     try {
-      await verifySource(l, p, services.db, services.app);
-      const absent = await clearSource(services.source);
+      const cleanupSignal = AbortSignal.timeout(5000);
+      await verifySource(l, p, services.db, services.app, cleanupSignal);
+      const absent = await clearSource(services.source, cleanupSignal);
       timing.after = !absent;
       timing.cleanup = absent ? 'succeeded' : 'failed';
-      if (absent && db) timing.order = 'proved';
+      if (absent && db && !b.manual) timing.order = 'proved';
     } catch {
       timing.cleanup = 'failed';
     }

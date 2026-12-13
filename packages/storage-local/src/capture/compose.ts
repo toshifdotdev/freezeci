@@ -144,8 +144,8 @@ export async function dispose(l: Lease) {
     requireCheck(!(await inventory(l, kind)).length, 'cleanup');
   }
 }
-async function service(l: Lease, name: string, image: string) {
-  const c = await inspect('container', l.project + '-' + name + '-1');
+async function service(l: Lease, name: string, image: string, signal?: AbortSignal) {
+  const c = await inspect('container', l.project + '-' + name + '-1', signal);
   requireCheck(
     c.Config.Labels[label] === l.owner &&
       c.Config.Labels['com.docker.compose.service'] === name &&
@@ -178,16 +178,23 @@ async function service(l: Lease, name: string, image: string) {
   requireCheck(c.Image === image, 'identity');
   return String(c.Id);
 }
-export async function verifySource(l: Lease, p: Prepared, db: string, app: string) {
+export async function verifySource(
+  l: Lease,
+  p: Prepared,
+  db: string,
+  app: string,
+  signal?: AbortSignal,
+) {
   requireCheck(
-    (await service(l, l.db, p.database)) === db && (await service(l, l.app, p.image)) === app,
+    (await service(l, l.db, p.database, signal)) === db &&
+      (await service(l, l.app, p.image, signal)) === app,
     'ownership',
   );
-  await inspectIsolation(l, [db, app]);
+  await inspectIsolation(l, [db, app], signal);
 }
-async function inspectIsolation(l: Lease, members: string[]) {
-  const net = await inspect('network', l.project + '_private'),
-    vol = await inspect('volume', l.project + '_data');
+async function inspectIsolation(l: Lease, members: string[], signal?: AbortSignal) {
+  const net = await inspect('network', l.project + '_private', signal),
+    vol = await inspect('volume', l.project + '_data', signal);
   requireCheck(
     net.Internal &&
       net.Labels[label] === l.owner &&

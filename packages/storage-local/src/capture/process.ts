@@ -22,6 +22,10 @@ export const reasons = [
   'aborted',
   'publication',
   'db-init',
+  'db-settings',
+  'db-version',
+  'db-definition',
+  'db-fingerprint',
   'db-start',
   'app-start',
 ] as const;
@@ -64,7 +68,9 @@ export function launch(file: string, args: string[], ms: number, signal?: AbortS
   });
   child.stdin.on('error', () => {});
   const done = new Promise<boolean>((resolve) => {
-    child.once('error', () => resolve(false));
+    child.once('error', () => {
+      if (!child.pid) resolve(false);
+    });
     child.once('close', (code) => resolve(code === 0));
   });
   return { child, done, cancelled };
@@ -98,17 +104,22 @@ export async function run(
   input?: string | Buffer,
   ms = 15000,
   limit = 131072,
+  signal?: AbortSignal,
 ) {
   const chunks: Buffer[] = [];
-  for await (const c of stream(file, args, limit, ms, input)) chunks.push(c);
+  for await (const c of stream(file, args, limit, ms, input, signal)) chunks.push(c);
   return Buffer.concat(chunks);
 }
 export const dockerArgs = (args: string[]) => ['--host', 'unix:///var/run/docker.sock', ...args];
-export async function docker(args: string[], input?: string, ms?: number) {
-  return (await run('docker', dockerArgs(args), input, ms)).toString().trim();
+export async function docker(args: string[], input?: string, ms?: number, signal?: AbortSignal) {
+  return (await run('docker', dockerArgs(args), input, ms, 131072, signal)).toString().trim();
 }
-export async function inspect(kind: 'image' | 'container' | 'network' | 'volume', id: string) {
-  const data: unknown = JSON.parse(await docker([kind, 'inspect', id]));
+export async function inspect(
+  kind: 'image' | 'container' | 'network' | 'volume',
+  id: string,
+  signal?: AbortSignal,
+) {
+  const data: unknown = JSON.parse(await docker([kind, 'inspect', id], undefined, 15000, signal));
   requireCheck(Array.isArray(data) && data.length === 1, 'identity');
   return data[0];
 }

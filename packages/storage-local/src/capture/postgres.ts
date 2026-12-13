@@ -29,8 +29,8 @@ const psql = (id: string, role: string) => [
   '-d',
   'sample',
 ];
-export async function query(db: string, sql: string, role = 'postgres') {
-  return docker(psql(db, role), sql + ';\n');
+export async function query(db: string, sql: string, role = 'postgres', signal?: AbortSignal) {
+  return docker(psql(db, role), sql + ';\n', 15000, signal);
 }
 export type SourceDB = {
   container: string;
@@ -71,7 +71,7 @@ export async function initializeSource(
     /^[0-9a-f]{48}$/.test(app) && /^[a-f0-9-]{36}$/.test(owner) && /^[a-f0-9-]{36}$/.test(run),
     'profile',
   );
-  const server = version(await query(id, 'show server_version'));
+  const server = version(await query(id, 'show server_version').catch(() => reject('db-version')));
   const exportTool = version(await docker(['exec', id, 'pg_dump', '--version'])),
     importTool = version(await docker(['exec', id, 'pg_restore', '--version']));
   requireCheck(
@@ -80,8 +80,8 @@ export async function initializeSource(
       importTool === server &&
       (await query(
         id,
-        "select current_database(),current_setting('server_encoding'),current_setting('lc_collate'),(select count(*) from pg_namespace where nspname !~ '^pg_' and nspname<>'information_schema')",
-      )) === 'sample|UTF8|C|1',
+        "select current_database(),current_setting('server_encoding'),(select datcollate from pg_database where datname=current_database()),(select count(*) from pg_namespace where nspname !~ '^pg_' and nspname<>'information_schema')",
+      ).catch(() => reject('db-settings'))) === 'sample|UTF8|C|1',
     'schema',
   );
   await query(
@@ -104,8 +104,12 @@ export async function initializeSource(
  GRANT INSERT,SELECT,UPDATE ON ALL TABLES IN SCHEMA ${schema} TO sample_app;
  REVOKE ALL ON consistency_probe FROM sample_app;
  ALTER ROLE sample_app SET search_path TO ${schema},pg_catalog`,
+  ).catch(() => reject('db-definition'));
+  const fingerprint = sha(
+    await query(id, scope(schema, run) + structure(schema), 'sample_reader').catch(() =>
+      reject('db-fingerprint'),
+    ),
   );
-  const fingerprint = sha(await query(id, scope(schema, run) + structure(schema), 'sample_reader'));
   return {
     container: id,
     owner,
@@ -120,7 +124,7 @@ export async function initializeSource(
     fingerprint,
   };
 }
-export async function clearSource(d: SourceDB) {
+export async function clearSource(d: SourceDB, signal?: AbortSignal) {
   requireCheck(/^[a-f0-9-]{36}$/.test(d.owner), 'ownership');
   return (
     (await query(
@@ -133,6 +137,8 @@ export async function clearSource(d: SourceDB) {
         ';select (' +
         d.empty +
         ');COMMIT',
+      'postgres',
+      signal,
     )) === 't'
   );
 }
