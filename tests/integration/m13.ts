@@ -1,3 +1,4 @@
+import { outcomes } from './m13-outcomes.ts';
 import { controls } from './m13-controls.ts';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -137,9 +138,13 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
   };
   await initialize(input, approve);
   stage = 'baseline';
+  const first = performance.now();
   const off = await captureSample({ ...input, enabled: false }, approve);
+  const disabled = Math.round(performance.now() - first);
   stage = 'capture';
+  const start = performance.now();
   const on = await captureSample(input, approve);
+  const enabled = Math.round(performance.now() - start);
   for (const [label, value] of [
     ['baseline', off],
     ['capture', on],
@@ -194,9 +199,9 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
       project,
       mode,
       index,
-      off: off.overall,
-      on: on.overall,
-      delta: on.overall - off.overall,
+      off: disabled,
+      on: enabled,
+      delta: enabled - disabled,
       child: on.childMs - off.childMs,
       prepare: on.preparation,
       baselinePrepare: off.preparation,
@@ -239,6 +244,15 @@ try {
         reason(error),
         error instanceof Error && error.name === 'AssertionError' ? 'assert' : 'adapter',
       );
+    }
+  }
+  if (!errors.length) {
+    stage = 'execution-controls';
+    try {
+      await outcomes(root, revision);
+    } catch (error) {
+      errors.push(stage);
+      console.log('M13 rejection', stage, reason(error));
     }
   }
   if (errors.length) process.exitCode = 1;
