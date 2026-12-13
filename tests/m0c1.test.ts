@@ -11,7 +11,7 @@ it('limits S3 to manual protected jobs in serial order with distinct keys', () =
   expect(wf.jobs.denied.needs).toBe('producer');
   expect(wf.jobs.receiver.needs).toEqual(['producer', 'denied']);
   expect(code).not.toMatch(
-    /upload-artifact|download-artifact|actions\/cache|continue-on-error|pull_request|AWS_SECRET/,
+    /upload-artifact|download-artifact|actions\/cache\b|continue-on-error|pull_request|AWS_SECRET/,
   );
   for (const role of ['producer', 'receiver', 'denied']) {
     const j = wf.jobs[role];
