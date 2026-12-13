@@ -1,8 +1,10 @@
 # FreezeCI
 
-[Local evidence library](docs/library.md) covers M1.4 storage, trust, approval, recovery and generated-only verification. No live M1 producer or restoration is included.
+[Capture a synthetic failure](docs/capture.md) with Playwright, isolated PostgreSQL 17 and a pinned Compose application. M1.3 scopes this to two reviewed examples. Compare the signed original with a retry. Restoration is still unavailable in M1.
 
-[Start with one synthetic project](docs/getting-started.md) · [Configuration and editor guide](docs/configuration.md). M1.2 adds offline proposals, diagnostics and terminal-only configuration writes with private recovery. Capture and restore remain outside this CLI.
+[Local evidence library](docs/library.md) covers M1.4 storage, trust, approval, recovery and generated-only verification.
+
+[Start with one synthetic project](docs/getting-started.md) · [Configuration and editor guide](docs/configuration.md). M1.2 adds offline proposals, diagnostics and terminal-only configuration writes with private recovery. Setup never starts a live workload.
 
 [Workspace and contracts](docs/m1-1.md) documents the M1.1 offline preview, inert plans, package boundaries and verification. The new CLI never invokes the historical engine. No packages have been published.
 

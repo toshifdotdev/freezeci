@@ -15,7 +15,7 @@ Local evidence library · supply --home /private/path --provider secret-service|
   list | inspect ID | verify ID | compare ID ID | pin ID | unpin ID | cleanup --capture ID
   trust list | rotate-signing | rotate-encryption | rewrap | revoke FINGERPRINT
   trust backup | verify-backup ID | recover ID
-Changes preview by default. --apply requires the owner's terminal. No live capture or restore.`;
+Changes preview by default. --apply requires the owner's terminal. Storage commands never launch a capture or restore.`;
 export function isLibrary(args: string[]) {
   return [
     'storage',

@@ -1,6 +1,6 @@
 # Local evidence library
 
-M1.4 provides encrypted local storage and trust operations. The publication port accepts **generated, synthetic fixtures only**. A verified record means the approved format, signature, policy, ownership and available bytes agree. Nothing in this package runs a captured application. The legacy proof has separate keys and storage. Never point these commands at a legacy store.
+M1.4 provides encrypted local storage and trust operations. The caller-supplied publication port accepts **generated, synthetic fixtures only**. The separate [M1.3 sample supervisor](capture.md) binds its own scoped producer, signed receipt and live application evidence to the approved attempt. Streamed objects authenticate the role, scope, file and frame sequence. The key envelope binds the final length and digest. Existing fixture objects retain their original format. A verified record means the approved format, signature, policy, ownership and available bytes agree. Nothing in this package runs a captured application. The legacy proof has separate keys and storage. Never point these commands at a legacy store.
 
 ## Start with a private home
 
