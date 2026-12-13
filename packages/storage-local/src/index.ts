@@ -203,3 +203,10 @@ export function library(options: Options) {
 function sameResult(a: unknown, b: unknown) {
   return JSON.stringify(a) === JSON.stringify(b);
 }
+
+export {
+  captureSample,
+  previewCapture,
+  type SampleOptions,
+  type SampleReview,
+} from './capture/sample.js';

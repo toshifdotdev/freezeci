@@ -26,3 +26,10 @@ export {
   type Publication,
   chunks,
 } from '@freezeci/storage-local';
+
+export {
+  captureSample,
+  previewCapture,
+  type SampleOptions,
+  type SampleReview,
+} from '@freezeci/storage-local';

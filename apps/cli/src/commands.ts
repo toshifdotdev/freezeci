@@ -1,3 +1,5 @@
+import { createInterface } from 'node:readline/promises';
+import { captureSample, previewCapture, type SampleOptions } from '@freezeci/local';
 import { storageCommand, isLibrary, libraryHelp } from './library.js';
 import { ContractError } from '@freezeci/contracts/v1';
 import { preview, sanitized, projects, SetupError, advice, editorSchema } from '@freezeci/local';
@@ -23,7 +25,17 @@ export async function command(argv: readonly string[]) {
         args[1] === '--help' &&
         ['init', 'config', 'doctor', 'prepare', 'status'].includes(args[0]!))
     )
-      return success(guide + libraryHelp, { help: guide + libraryHelp });
+      return success(
+        guide +
+          libraryHelp +
+          '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
+        {
+          help:
+            guide +
+            libraryHelp +
+            '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
+        },
+      );
     if (args.length === 1 && ['--version', 'version', '-V'].includes(args[0]!))
       return success(version, { version });
     if (args.length === 2 && args[0] === 'config' && args[1] === 'schema')
@@ -31,6 +43,61 @@ export async function command(argv: readonly string[]) {
     if (args.length === 3 && args[0] === 'schema' && args[1] === 'preview') {
       const data = await preview(args[2]!);
       return success(data.version + ' valid structure. Unauthenticated. Execution disabled.', data);
+    }
+    if (args[0] === 'capture' || args[0] === 'ci') {
+      const [mode, project, revision, home, provider, retries, apply] = args;
+      if (
+        !project ||
+        !revision ||
+        !home ||
+        !provider ||
+        !['secret-service', 'headless', 'protected-file'].includes(provider) ||
+        !retries ||
+        !/^\d$/.test(retries) ||
+        args.length > 7 ||
+        (apply && apply !== '--apply')
+      )
+        throw new ContractError('invalid-contract');
+      const input: SampleOptions = {
+        mode: mode === 'ci' ? 'ci' : 'local',
+        project,
+        revision,
+        home,
+        provider: provider as SampleOptions['provider'],
+        retries: Number(retries),
+        enabled: true,
+        shard: 'single',
+      };
+      if (!apply) {
+        const plan = await previewCapture(input);
+        return success(JSON.stringify(plan, null, 2), plan);
+      }
+      if (json || !process.stdin.isTTY || !process.stderr.isTTY)
+        throw new ContractError('unavailable-operation');
+      process.once('SIGINT', stop);
+      const result = await captureSample(
+        input,
+        async (review) => {
+          const terminal = createInterface({ input: process.stdin, output: process.stderr });
+          try {
+            return (
+              (await terminal.question(
+                JSON.stringify(review, null, 2) +
+                  '\nExecute this synthetic sample and remove its disposable services? Type the project name to approve. ',
+                { signal: abort.signal },
+              )) === project
+            );
+          } finally {
+            terminal.close();
+          }
+        },
+        abort.signal,
+      );
+      return success(
+        JSON.stringify(result, null, 2),
+        result,
+        result.child.kind === 'exit' ? result.child.code : result.child.kind === 'signal' ? 130 : 4,
+      );
     }
     if (isLibrary(args) && !args.includes('--approve')) {
       process.once('SIGINT', stop);
