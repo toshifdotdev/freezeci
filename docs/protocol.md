@@ -4,7 +4,7 @@
 
 ## Distinct acceptance gates
 
-M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests retrieval of the same signed evidence on a fresh receiver after the producer job ends. A single observation cannot establish a distribution. M0-B.2 adversarial cases and M0-B.3 repeated pairs require subsequent review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
+M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests retrieval of the same signed evidence on a fresh receiver after the producer job ends. A single observation cannot establish a distribution. [M0-B.2](../ci/m0b2.md) covered failure and recovery. [M0-B.3](../ci/m0b3.md) completed 20 fresh cross-runner pairs and awaits review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
 
 The [M0-B.3 protocol](../ci/m0b3.md) governs the owner-approved series after acceptance of B.2. The earlier M0-A and B.1 results remain separate.
 
@@ -16,7 +16,7 @@ The [M0-B.3 protocol](../ci/m0b3.md) governs the owner-approved series after acc
 - The reviewed operator must explicitly approve this synthetic exercise. The public workflow accepts only the owner's exact approved revision. Keep the directory private. Only the matching signed manifest, detached signature, native dump, untagged app archive and approved synthetic trace are handoff files. No credentials, source tree, staging area or private keys travel. Authenticate the producer public key separately. Local originals have manual retention under the owner's control.
 - The final recipient is an independently authorized developer on a clean AMD64 Linux machine. Provide only the pinned toolkit and prerequisites, an authenticated producer key and the approved attempt reference. Exclude the source checkout, original machine, working copies, credentials and cached application image. The present job cannot deliver durable evidence. The final experiment needs a separately approved transfer, independent authorization, runner termination and a second developer.
 
-## Measurement rules
+## M0-A measurement rules
 
 1. Run a warm-up and address correctness or isolation failures before the measured series. Freeze the inputs. Run 20 capture-off and 20 capture-on trials, paired by index with the control first. Keep the same browser trace policy in both arms. The browser version must match on the failure and the retry. Record all attempted observations, including failed trials and abandoned series. Never silently discard failed samples.
 2. Time each runner from preflight through source removal, including image staging, Playwright, finalization and cleanup. Measure the signed capture after its own finalization. Compute each on minus off difference without clamping. These process wall times measure the paired difference on the named host. They exclude any GitHub queue, VM setup, provider transfer or retention work. Time setup separately. Record the monotonic time spent staging the approved image, exporting and storing the database and finalizing the evidence. These internal durations help explain the paired wall-time difference. They cannot replace it. Record total and component file bytes using decimal MB. The capture size excludes the local browser scratch directory, working volumes and installed tools.
