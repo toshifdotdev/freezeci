@@ -35,7 +35,8 @@ test -z "$(docker image ls -aq)"
 test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"
 docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 >/dev/null
-docker run --rm --network none --user postgres --read-only --cap-drop ALL --security-opt=no-new-privileges:true --entrypoint /bin/sh postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 -ec 'test -x /bin/sh; command -v pg_restore;command -v tail'
+docker run --rm --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1m --network none --user postgres --read-only --cap-drop ALL --security-opt=no-new-privileges:true --entrypoint /bin/sh postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 -ec 'test -x /bin/sh; command -v pg_restore;command -v tail'
+test -z "$(docker volume ls -q)"
 echo 'M15 fresh isolated Docker store, database base only'
 unshare --mount --propagation private -- bash -euo pipefail -s -- "$@" "$root/engine.sock" <<'CHILD'
 mount --bind "$7" /var/run/docker.sock

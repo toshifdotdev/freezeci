@@ -135,7 +135,16 @@ export async function independent(o: Config, a: Work, b: Work) {
     () => inventory({ ...a, sentinel: 'wrong' }),
     (err) => code(err) === 'ownership',
   );
+  await assert.rejects(
+    () => inventory({ ...a, sentinel: '' }),
+    (err) => code(err) === 'ownership',
+  );
+  await assert.rejects(
+    () => inventory({ ...a, db: '' }),
+    (err) => code(err) === 'ownership',
+  );
   const marker = 'fz15-' + randomUUID();
+  const peerBaseline = await docker(['volume', 'ls', '-q']);
   const peer = await docker([
     'run',
     '--pull',
@@ -157,7 +166,8 @@ export async function independent(o: Config, a: Work, b: Work) {
     '64m',
     '--pids-limit',
     '12',
-    '--rm',
+    '--tmpfs',
+    '/var/lib/postgresql/data:rw,noexec,nosuid,nodev,size=1m',
     '-d',
     databaseBase,
     '-ec',
@@ -171,6 +181,7 @@ export async function independent(o: Config, a: Work, b: Work) {
   } finally {
     assert.equal((await inspect('container', peer)).Name, '/' + marker);
     await docker(['rm', '-f', peer]);
+    assert.equal(await docker(['volume', 'ls', '-q']), peerBaseline);
   }
   const ns = (db: string) => docker(['exec', db, 'readlink', '/proc/self/ns/net']);
   assert.notEqual(await ns(a.db), await ns(b.db));

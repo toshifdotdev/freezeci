@@ -104,5 +104,10 @@ jobs:
           exit "$failures"
       - name: Install and exercise private tarballs in an offline disposable consumer
         run: pnpm test:consumer
+      - name: Verify private live handoffs and sanitized timing counters
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          node tests/integration/m13.ts | grep -E "^M13 (controls|parallel|manual order|canary|rejection|outcome)"
       - name: Check tracked files
         run: git diff --exit-code

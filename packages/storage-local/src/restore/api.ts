@@ -110,6 +110,15 @@ async function preparePlan(
     previous: old?.phase ?? null,
     idleMinutes,
     peakBytes: peak,
+    resources: {
+      database: { memoryBytes: 402653184, cpuMilli: 1000, pids: 96 },
+      application: mode === 'full' ? { memoryBytes: 201326592, cpuMilli: 1000, pids: 96 } : null,
+    },
+    evidenceImage: evidence
+      ? evidence.image
+        ? 'included-and-authenticated'
+        : 'deliberately-omitted'
+      : 'history-only',
     storage: 'dedicated-plaintext-docker-volume',
     diskBytes: old?.diskBytes ?? 0,
     services: mode === 'full' ? ['postgres', 'application'] : ['postgres'],
@@ -123,6 +132,7 @@ async function preparePlan(
     retry: evidence?.doc.attempt.retry ?? null,
     warnings: [
       'trace-unavailable',
+      ...(evidence && !evidence.image ? ['image-omitted'] : []),
       'trusted-local-daemon',
       'unpublished-cache-may-remain',
       ...(mode === 'database-only' ? ['application-skipped'] : []),

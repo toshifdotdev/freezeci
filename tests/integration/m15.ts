@@ -158,6 +158,9 @@ async function sample(project: string) {
       json.result === 'preview' &&
         json.plan.network === 'loopback-only-private-namespace' &&
         !json.plan.rerun &&
+        json.plan.resources.database.pids === 96 &&
+        json.plan.resources.application.memoryBytes === 201326592 &&
+        json.plan.evidenceImage === 'included-and-authenticated' &&
         json.plan.capture === capture,
     );
     const refused = spawnSync(process.execPath, [...args, '--apply'], {
@@ -184,6 +187,7 @@ async function sample(project: string) {
     assert.ok(
       c.ready &&
         c.mode === 'database-only' &&
+        c.limitations.includes('image-omitted') &&
         c.checks.filter((t) => t.status === 'skipped').length === 2,
     );
     const deniedPromotion = await api.preview({ action: 'promote', copy: c.copy, generation: 1 });
@@ -237,6 +241,8 @@ try {
   if (phase === 'restore') {
     assert.equal(await docker(['ps', '-aq']), '');
     assert.equal(await docker(['volume', 'ls', '-q']), '');
+    assert.equal(await docker(['network', 'ls', '-q', '--filter', 'type=custom']), '');
+    console.log('M15 verified no residual containers, volumes or custom networks');
   }
 } catch (error) {
   console.log(

@@ -57,7 +57,12 @@ export function summary(w: Work) {
     samplePromoted: w.promoted,
     access: 'scoped-probes-only',
     rerun: false,
-    limitations: ['committed-state-only', 'no-external-services', 'trace-unavailable'],
+    limitations: [
+      'committed-state-only',
+      'no-external-services',
+      'trace-unavailable',
+      ...(!w.image ? ['image-omitted'] : []),
+    ],
     next:
       w.phase === 'attention' || !w.result || w.result === 'degraded'
         ? 'review-recovery'
@@ -125,13 +130,18 @@ async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
     },
     !full,
   );
-  await observe(w, 'isolation-after', () => isolated(w, full));
+  await observe(w, 'isolation-after', async () => {
+    await isolated(w, full);
+    if (!full) await verifyCurrent(w, e);
+  });
   await observe(
     w,
     'smoke',
     async () => {
-      await health(w);
-      await verifyCurrent(w, e);
+      if (full) {
+        await health(w);
+        await verifyCurrent(w, e);
+      }
     },
     !full,
   );
