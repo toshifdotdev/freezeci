@@ -105,6 +105,16 @@ describe('closed M0 policy', () => {
   ])('rejects changed public workflow identity %o', (change) => {
     expect(() => originFrom({ ...dispatch, ...change }, sha, 'main')).toThrow('FZ-PERM');
   });
+  it.each(['producer', 'receiver'])('accepts the reviewed M0-B %s job', (job) => {
+    const b = {
+      ...dispatch,
+      GITHUB_WORKFLOW_REF: 'toshifdotdev/freezeci/.github/workflows/m0b.yml@refs/heads/main',
+      GITHUB_JOB: job,
+      GITHUB_RUN_ATTEMPT: '1',
+      FREEZECI_M0B_APPROVED: '1',
+    };
+    expect(originFrom(b, sha, 'main')).toMatchObject({ job, workflowAttempt: 1 });
+  });
   it('excludes ambient credentials and overrides', () => {
     expect(Object.keys(cleanEnvironment())).not.toContain('GITHUB_TOKEN');
     expect(cleanEnvironment()).not.toHaveProperty('DOCKER_HOST');

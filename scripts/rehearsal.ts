@@ -85,9 +85,18 @@ export async function independentCopies(
   receiverHome: string,
   onRestore?: (r: RestoreResult, target: Workspace) => void | Promise<void>,
 ) {
-  const { review, key, source, id } = await confirmEvidence(ws, run);
+  const verified = await confirmEvidence(ws, run);
   await ensureDisk(ws.home, MAX.bundleBytes);
-  const target = workspace(ws.root, receiverHome);
+  return restoreCopies(ws.root, receiverHome, verified, onRestore);
+}
+
+export async function restoreCopies(
+  root: string,
+  receiverHome: string,
+  { review, key, source, id }: Awaited<ReturnType<typeof confirmEvidence>>,
+  onRestore?: (r: RestoreResult, target: Workspace) => void | Promise<void>,
+) {
+  const target = workspace(root, receiverHome);
   const start = performance.now();
   const received = await fetchCapture(target.home, source, key);
   const fetchMs = Math.round(performance.now() - start);

@@ -15,6 +15,7 @@ coverage/
 *.tar
 *.zip
 *.key
+*.age
 *.m0
 *.log
 /docs/pending-receipt.jpeg
