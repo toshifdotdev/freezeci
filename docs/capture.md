@@ -1,6 +1,6 @@
 # Capture a reviewed synthetic sample
 
-Use this workspace to investigate a real browser assertion against a disposable application and PostgreSQL 17. The two enrolled **samples** are the entire qualified project set. Enrollment for ordinary customer projects is deferred until a later restoration check. Nothing here restores an environment.
+Use this workspace to investigate a real browser assertion against a disposable application and PostgreSQL 17. The two enrolled **samples** are the entire qualified project set. Enrollment for ordinary customer projects is deferred until a later restoration check. Use [separate restore operations](restore.md) for the approved samples. The SDK option `omitImage: true` requests a distinct signed partial with an explicit database-only recipe. Missing or damaged included components never qualify for that exception.
 
 ## What runs
 
