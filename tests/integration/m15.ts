@@ -1,6 +1,8 @@
 import { faults } from './m15-faults.ts';
 import { controls, independent, current, sentinel } from './m15-controls.ts';
 import { captureSample, environments, initialize, library, type Experiment } from '@freezeci/local';
+import { syncBuiltinESMExports } from 'node:module';
+import commands, { spawnSync } from 'node:child_process';
 import { existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
@@ -8,6 +10,39 @@ import { docker } from '../../packages/storage-local/dist/capture/process.js';
 import { code } from '../../packages/storage-local/dist/restore/types.js';
 const phase = process.argv[2],
   root = process.argv[3]!;
+if (phase === 'restore') {
+  const permitted = new Set([
+    'create',
+    'exec',
+    'ps',
+    'image',
+    'cp',
+    'run',
+    'container',
+    'inspect',
+    'volume',
+    'start',
+    'network',
+    'stop',
+    'rm',
+  ]);
+  commands.spawn = new Proxy(commands.spawn, {
+    apply(target, self, args) {
+      const child: ReturnType<typeof commands.spawn> = Reflect.apply(target, self, args);
+      const cmd = args[1]?.[2];
+      if (args[0] === 'docker' && permitted.has(cmd)) {
+        const at = new Error().stack?.match(
+          /(?:eligibility|resources|database|execute|api|m15-controls)\.(?:js|ts):\d+/,
+        )?.[0];
+        child.once('close', (exit) => {
+          if (exit !== 0) console.log('M15 process', cmd, at, exit);
+        });
+      }
+      return child;
+    },
+  });
+  syncBuiltinESMExports();
+}
 const yes = async () => true;
 let step = 'start';
 async function sample(project: string) {
@@ -103,9 +138,35 @@ async function sample(project: string) {
     const before = await store.list();
     const full = { action: 'restore', mode: 'full', capture } as const;
     if (project === 'checkout') await controls(options, api, capture, root);
+    step = 'cli';
+    const args = [
+      'apps/cli/dist/main.js',
+      'restore',
+      capture,
+      'full',
+      home,
+      'secret-service',
+      '--json',
+    ];
+    const proposed = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 30000 });
+    assert.equal(proposed.status, 0);
+    const json = JSON.parse(proposed.stdout);
+    assert.ok(
+      json.result === 'preview' &&
+        json.plan.network === 'loopback-only-private-namespace' &&
+        !json.plan.rerun &&
+        json.plan.capture === capture,
+    );
+    const refused = spawnSync(process.execPath, [...args, '--apply'], {
+      encoding: 'utf8',
+      timeout: 30000,
+    });
+    assert.ok(
+      refused.status !== null && refused.status !== 0 && JSON.parse(refused.stdout).ok === false,
+    );
     const a = await act(full);
     assert.ok(a.ready && a.cache === 'cold');
-    const b = await act(full);
+    const b = await act({ ...full, idleMinutes: 1 });
     assert.ok(b.ready && b.cache === 'warm' && a.copy !== b.copy);
     step = 'independent';
     await independent(options, await current(options, a.copy), await current(options, b.copy));
@@ -121,6 +182,23 @@ async function sample(project: string) {
       c.ready &&
         c.mode === 'database-only' &&
         c.checks.filter((t) => t.status === 'skipped').length === 2,
+    );
+    const deniedPromotion = await api.preview({ action: 'promote', copy: c.copy, generation: 1 });
+    assert.ok(deniedPromotion.result === 'blocked' && deniedPromotion.reason === 'authority');
+    const history = await api.status();
+    assert.ok(history.result === 'status' && history.copies.every((item) => item.ready === false));
+    step = 'idle';
+    const clock = Date.now,
+      when = Date.now() + 120000;
+    try {
+      Date.now = () => when;
+      const stopped = await api.watch(b.copy, 1, yes, new AbortController().signal);
+      assert.ok('phase' in stopped && stopped.phase === 'stopped' && stopped.result === 'complete');
+    } finally {
+      Date.now = clock;
+    }
+    console.log(
+      'M15 CLI preview, noninteractive denial, rejected incomplete promotion and clock-advanced idle stop passed',
     );
     const reject = await api.preview({ ...full, capture: omitted });
     assert.ok(reject.result === 'blocked' && reject.reason === 'mode');

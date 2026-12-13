@@ -90,6 +90,7 @@ jobs:
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           dbus-run-session -- bash ci/m15.sh
       - name: Check types, lint, formatting, tests and package boundaries
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           unset GITHUB_STEP_SUMMARY
           failures=0

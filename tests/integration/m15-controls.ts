@@ -54,8 +54,8 @@ export async function controls(o: Config, api: Api, capture: string, root: strin
     const doc = await verifyCapture(s, c);
     assert.ok(doc.recipe.mode === 'full' && doc.build.state === 'verified');
     const db = 'sha256:' + doc.recipe.services[0]!.image;
-    const check = (next: typeof doc, match: RegExp) =>
-      assert.throws(() => qualify(next, 'database-only', db), match);
+    const check = (next: unknown, match: RegExp) =>
+      assert.throws(() => qualify(next as typeof doc, 'database-only', db), match);
     check({ ...doc, build: { ...doc.build, platform: 'unknown' } }, /image/);
     check({ ...doc, build: { ...doc.build, image: '0'.repeat(64) } }, /graph/);
     check({ ...doc, runtime: { ...doc.runtime, importTool: '16.0' } }, /tools/);
@@ -204,7 +204,7 @@ export async function sentinel(root: string) {
     '--label',
     label,
     '--network',
-    network,
+    'none',
     '--user',
     'postgres',
     '--mount',

@@ -34,6 +34,7 @@ test -z "$(docker image ls -aq)"
 test -z "$(docker ps -aq)"
 test -z "$(docker volume ls -q)"
 docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73 >/dev/null
+docker run --rm --network none --user postgres --read-only --cap-drop ALL --security-opt=no-new-privileges:true --entrypoint true postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
 echo 'M15 fresh isolated Docker store, database base only'
 sudo -H -u "$1" env DBUS_SESSION_BUS_ADDRESS="$4" XDG_DATA_HOME="$5" XDG_RUNTIME_DIR="$6" "$3" tests/integration/m15.ts restore "$2"
 INNER

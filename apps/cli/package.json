@@ -14,7 +14,9 @@
     "dist/setup.js",
     "dist/setup.d.ts",
     "dist/library.js",
-    "dist/library.d.ts"
+    "dist/library.d.ts",
+    "dist/environments.js",
+    "dist/environments.d.ts"
   ],
   "dependencies": {
     "@freezeci/contracts": "workspace:*",
