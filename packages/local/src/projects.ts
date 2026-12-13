@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
-import { ContractError, fingerprint } from '@freezeci/contracts/v1';
+import { type Confirm, ContractError, fingerprint } from '@freezeci/contracts/v1';
 import { challenge, consent } from '@freezeci/trust';
 import {
   discoverProject,
@@ -17,6 +17,7 @@ import { apply, recovery, type Target } from './journal.js';
 import { diagnose } from './diagnose.js';
 
 export interface Options {
+  confirm?: Confirm;
   command: string;
   root?: string;
   config: string;
@@ -78,6 +79,7 @@ async function authorize(
   inputs: string,
   preview: string,
   signal: AbortSignal,
+  confirm?: Confirm,
 ) {
   const issuedMs = Date.now();
   const review = await challenge({
@@ -90,22 +92,33 @@ async function authorize(
     issuedMs,
     expiresMs: issuedMs + 300000,
   });
-  const answer = await ask(
-    preview +
-      '\nReview ' +
-      review.digest +
-      ' (approval expires in 5 minutes)\nRecovery ID ' +
-      operation +
-      '\n~/.freezeci-setup/' +
-      operation +
-      ' retains full configuration copies until you remove them.' +
-      '\nType yes to ' +
-      action +
-      ' only ' +
-      pathOf(target) +
-      ' and keep private recovery data [no]: ',
-    signal,
-  );
+  const answer = confirm
+    ? (await confirm({
+        action,
+        target: pathOf(target),
+        operation,
+        digest: review.digest,
+        expires: issuedMs + 300000,
+        summary: preview + '\nPrivate recovery data retained until explicit removal.',
+      })) === true
+      ? 'yes'
+      : 'no'
+    : await ask(
+        preview +
+          '\nReview ' +
+          review.digest +
+          ' (approval expires in 5 minutes)\nRecovery ID ' +
+          operation +
+          '\n~/.freezeci-setup/' +
+          operation +
+          ' retains full configuration copies until you remove them.' +
+          '\nType yes to ' +
+          action +
+          ' only ' +
+          pathOf(target) +
+          ' and keep private recovery data [no]: ',
+        signal,
+      );
   if (answer !== 'yes' || signal.aborted) throw new ContractError('cancelled');
   const consume = consent(review, answer, Date.now, signal);
   return async (current: string) => {
@@ -144,6 +157,7 @@ async function rollback(o: Options, operation: string, signal: AbortSignal): Pro
     await fingerprint(plan),
     human,
     signal,
+    o.confirm,
   );
   await recovery(target, operation, async (actual) => {
     const confirm = await verify(await fingerprint(actual));
@@ -157,7 +171,7 @@ async function rollback(o: Options, operation: string, signal: AbortSignal): Pro
 }
 
 export async function projects(o: Options, signal: AbortSignal): Promise<Answer> {
-  if (o.write && !terminal(o)) throw new SetupError('invalid-options');
+  if (o.write && !terminal(o) && !o.confirm) throw new SetupError('invalid-options');
   if (o.rollback) return rollback(o, o.rollback, signal);
   let inspection;
   try {
@@ -347,7 +361,15 @@ export async function projects(o: Options, signal: AbortSignal): Promise<Answer>
   const id = randomUUID();
   const bind = (state: string) =>
     fingerprint({ state, digest, bytes: hash(yaml), diff: hash(diff) });
-  const verify = await authorize(target, id, 'apply', await bind(identity), human, signal);
+  const verify = await authorize(
+    target,
+    id,
+    'apply',
+    await bind(identity),
+    human,
+    signal,
+    o.confirm,
+  );
   const fresh = await inspect(o);
   const confirm = await verify(await bind(fresh.identity));
   await apply(target, id, original, yaml, confirm, confirm.recheck);

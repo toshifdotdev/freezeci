@@ -210,5 +210,26 @@ export {
   type SampleOptions,
   type SampleReview,
 } from './capture/sample.js';
+export {
+  perform,
+  proposeChange,
+  control,
+  enroll,
+  Rejection,
+  notify,
+  type LiveResult,
+  type Store,
+} from './developer/plans.js';
+export {
+  overview,
+  investigations,
+  copies,
+  activity,
+  events,
+  recovery,
+  type Filters,
+} from './developer/views.js';
+export { withProvider } from './keys.js';
+export { CaptureError } from './capture/process.js';
 export { environments, type Approval, type RestorePlan } from './restore/api.js';
 export type { Experiment, Mode, Action } from './restore/types.js';
