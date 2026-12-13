@@ -1,6 +1,26 @@
 # M0-B.1 · Encrypted handoff on two fresh runners
 
-This is a single, supervised synthetic experiment. The local CLI, capture destination, evidence format and [M0-A proof](README.md) stay local to their machine. Only the separate [B.1 workflow](../.github/workflows/m0b.yml) may pass one encrypted record between jobs. A successful B.1 would establish one cross-runner observation. Repeatability, private provider authorization and [M0-C human evaluation](../docs/protocol.md) remain separate gates.
+This is a single, supervised synthetic experiment. The local CLI, capture destination, evidence format and [M0-A proof](README.md) stay local to their machine. Only the separate [B.1 workflow](../.github/workflows/m0b.yml) may pass one encrypted record between jobs. B.1 established one cross-runner observation. Repeatability, private provider authorization and [M0-C human evaluation](../docs/protocol.md) remain separate gates.
+
+## Observed outcome on 13 December 2026
+
+[Run 49093900465](https://github.com/toshifdotdev/freezeci/actions/runs/49093900465) at [6e8fecc](https://github.com/toshifdotdev/freezeci/commit/6e8fecc488a99a401cdf6eaf0db30293a9aeac7b), attempt 1, passed. This consumes the single B.1 authorization. Do not dispatch it again. Both manual gates were reviewed separately under the same owner's delegated authority.
+
+The producer passed all 108 offline tests and completed 54 seconds before the receiver started. GitHub assigned distinct runner IDs. The receiver reported a different boot, no checkout image or source and no pre-existing owned resources. It authenticated the same signed attempt, passed 14 checks on each copy, verified isolation after mutation and reported zero remaining owned resources. Both ephemeral file cleanup steps passed.
+
+| One observation                                     |              Result |
+| --------------------------------------------------- | ------------------: |
+| Original signed files                               |    80,467,685 bytes |
+| Single encrypted artifact                           |    80,487,553 bytes |
+| Capture process including the test and retry        |             9.436 s |
+| Encryption / upload                                 |   0.116 s / 2.418 s |
+| Download / decryption                               |   2.297 s / 0.138 s |
+| Signature and component verification / local fetch  |   0.137 s / 0.346 s |
+| First restore with image load / second warm restore |  11.632 s / 7.380 s |
+| Download start to first / second verified copy      | 15.311 s / 22.693 s |
+| Run wall time including approvals and queueing      |          4 min 23 s |
+
+The operator verified deletion by ID with an authenticated 404 and zero remaining artifacts. Both one-use secrets were removed. Zero repository caches remained. No private provider denial, human outcome, repeatability, paired overhead or physical erasure claim follows from this result. Future experiments need new keys and explicit approval.
 
 ## Operator checks
 

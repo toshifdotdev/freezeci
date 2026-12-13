@@ -4,7 +4,7 @@
 
 ## Distinct acceptance gates
 
-M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests the same signed evidence after the producer job ends on a different, freshly provisioned receiver. A single observation cannot establish a distribution. M0-B.2 adversarial cases and M0-B.3 repeated pairs require subsequent review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
+M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests retrieval of the same signed evidence on a fresh receiver after the producer job ends. A single observation cannot establish a distribution. M0-B.2 adversarial cases and M0-B.3 repeated pairs require subsequent review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.
 
 ## Fixed inputs
 
