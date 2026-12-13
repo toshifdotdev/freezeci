@@ -366,6 +366,6 @@ export async function remove(s: Session, w: Work) {
     w.volumeStamp = '';
     w.diskBytes = 0;
   }
-  w.phase = 'removed';
   checkpoint(s, w, 'absent');
+  w.phase = 'removed';
 }

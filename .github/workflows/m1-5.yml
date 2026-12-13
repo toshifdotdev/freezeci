@@ -1,0 +1,109 @@
+name: M1.5 workspace verification
+run-name: M1.5 at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main commit
+        required: true
+        type: string
+      approve:
+        description: Run approved local sample capture, isolated restore, lifecycle and regression checks
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: m1-5-verification
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 32
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          npm install --prefix "$RUNNER_TEMP/m1-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
+          echo "$RUNNER_TEMP/m1-tools/node_modules/.bin" >> "$GITHUB_PATH"
+      - name: Install and build the workspace
+        id: build
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          pnpm install --frozen-lockfile
+          pnpm build
+      - name: Prepare disposable Secret Service
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus-x11
+      - name: Check types, lint, formatting, tests and package boundaries
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          failures=0
+          for check in typecheck lint format:check test check:boundaries; do
+            if [[ "$check" == test ]]; then
+              dbus-run-session -- bash -e -o pipefail -c '
+                openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                pnpm test
+              ' || failures=1
+            else
+              pnpm "$check" || failures=1
+            fi
+          done
+          exit "$failures"
+      - name: Install and exercise private tarballs in an offline disposable consumer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm test:consumer
+      - name: Install Chromium on the disposable runner
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Prepare the disposable runner's Docker image store
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        id: docker
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            file=/etc/docker/daemon.json
+            if sudo test -f "$file"; then sudo cat "$file"; else echo '{}'; fi |
+              jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+            sudo dockerd --validate --config-file="$RUNNER_TEMP/daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+            sudo systemctl restart docker
+          fi
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
+          docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+          docker compose version
+          docker buildx version
+          docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify fresh store restoration on the disposable host
+        if: ${{ !cancelled() && steps.docker.outcome == 'success' }}
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          dbus-run-session -- bash ci/m15.sh
+      - name: Check tracked files
+        run: git diff --exit-code
