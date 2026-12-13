@@ -1,11 +1,30 @@
-# Runner review boundary
+# Running the M0 proof
+
+On 13 December 2026 the owner chose GitHub Actions for integration, browser, Docker, live fault, benchmark and other long-running checks. Keep local work to editing and quick focused checks. This keeps the development machine responsive and records Linux measurements separately from earlier Windows rehearsals.
+
+## Dispatch
+
+The [active workflow](../.github/workflows/m0.yml) runs only by manual dispatch. The owner reviews the full commit on `main`, confirms the synthetic execution and passes that exact revision. For an already reviewed, clean checkout synced with the public repository, run the following as the owner.
+
+```sh
+gh workflow run m0.yml --repo toshifdotdev/freezeci --ref main -f approve=true -f revision="$(git rev-parse HEAD)"
+gh run list --repo toshifdotdev/freezeci --workflow m0.yml --limit 3
+```
+
+Check the run's revision, attempt number, individual step outcomes and summary. A skipped job supplies no proof. The job checks the canonical public repository and owner IDs, [original and triggering actors](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts), branch and exact revision. It does not rely on branch protection for this owner-reviewed dispatch. The toolkit checks the provider identity again before preparing the build. Keep repository write access restricted. The runner trusts the reviewed workflow and code, including dependency pins. Local environment variables cannot authenticate an unknown producer.
+
+Use the [standard public Ubuntu runner](https://docs.github.com/en/billing/concepts/product-billing/github-actions). Do not enable larger runners, repository secrets, automatic PR runs, cache uploads or evidence uploads. The job enables the [containerd image store](https://docs.docker.com/engine/storage/containerd/) on its disposable VM if needed, then pulls only pinned images. Repository access is read-only. No checkout credentials persist. Logs and summaries are public. Keep manifests, keys, captured files, dumps, traces, viewing links and row contents off those surfaces.
+
+The workflow runs the locked build and offline suite, checks one signed capture against its Actions identity, then runs integration and negative controls, one warm-up pair and a separate 20-pair distribution. It verifies both signed copies and both restore reports for every pair. Read threshold misses even on a green run. A test exit and its capture review have separate steps. This measures a local transfer within one VM. When the job ends, no evidence is available for independent retrieval.
+
+## Portable reference
 
 The [manual workflow template](m0.github-actions.yml.example) is inert. It expects the toolkit alone at repository root, an approved protected branch, a freshly provisioned Linux AMD64 runner, the exact allowlisted repository in `FREEZECI_APPROVED_REPOSITORY` and deliberate consent. It pins [checkout](https://github.com/actions/checkout/commit/3d3c42e5aac5ba805825da76410c181273ba90b1) and [setup-node](https://github.com/actions/setup-node/commit/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce). The test step returns the Playwright exit code. The local verification step is separately reported and allowed to fail. The source uses the real checked-out commit and [workflow run and attempt identifiers](https://docs.github.com/en/actions/reference/workflows-and-actions/variables). PR 184 is a scenario label.
 
-Do not enable a workflow, publish code or transfer files on the local M0 authorization. A completed local template run would still lose its files when the runner disappears. For a future owner-approved test, review these changes first.
+The protected-branch example is separate from the active owner workflow. Before any future external evidence handoff, review these additional requirements.
 
-1. Confirm the specific private repository, protected workflow, spending limit, storage owner, readers and retention. [Repository readers can access GitHub artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts). If that set exceeds the approved recipients, stop. Never silently choose a different destination.
+1. Confirm the repository, protected workflow, spending limit, private storage owner, readers and retention. [Repository readers can access GitHub artifacts](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts). If that set exceeds the approved recipients, stop. Never silently choose a different destination.
 2. Approve a transfer policy for that single run. Independently authenticate the producer fingerprint through a trusted record. Limit the transfer to the verified flat attempt directory. Do not transfer runner scratch files, private keys, customer credentials, unrelated attachments or caches. Use approved encryption for sensitive material. Validate that a denied user cannot retrieve it. A provider error must stay separate from the original test result.
 3. Record the exact provider receipt, available components, actual expiry, bytes and job delta. Confirm the runner has terminated. Arrange a separate participant and clean machine, following the [receiver guide](../docs/receiver.md). Use the [controlled protocol](../docs/protocol.md) for the blinded comparison. Record failures as well as successes.
 
-No provider, grant or expiration behavior has been exercised by local tests. This milestone has no hosted identity service.
+The current job does not exercise storage grants, denied retrieval or expiration. This milestone has no hosted identity service.

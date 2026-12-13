@@ -8,6 +8,8 @@ The checkout uses order 184 from a fictional stationery shop. The first request 
 
 On the implementation machine, see the [Windows rehearsal notes](docs/windows.md) for the workspace-local toolchain.
 
+**Contributing?** Use the [manual GitHub Actions workflow](ci/README.md) for Docker, integration and performance tests. The commands below describe the controlled fixture and are also used for approved independent evaluation.
+
 ## Prepare the synthetic source
 
 Use Node 22.23.2, pnpm 10.34.10, Docker Engine 28+ with BuildKit and a compatible image store, Compose 2.24+, x64, and Linux containers. The target host is Linux AMD64. A Windows controller with Docker Desktop is a separate rehearsal. Only a trusted local daemon is allowed. Do not point Docker to a remote context. Keep the workspace private. Allow space for dependencies, the browser, Docker images and evidence. Use an isolated toolkit checkout and operating system account.
@@ -82,7 +84,7 @@ pnpm review:proof --series "$experiment"
 
 Run integration, fault and paired experiments sequentially on an idle host. Set `experiment` to the UUID printed at the beginning of a completed series. The read-only [review command](scripts/review-proof.ts) checks the run and restore receipts against individual measurements and recomputes the distributions. It verifies the signatures and hashes of both stored copies. The local timing and test reports remain operator-controlled measurements, independent of the signed capture. On PowerShell use `$env:FREEZECI_M0_APPROVE='1'` only for the approved integration invocation. `check` builds, type checks, lints, checks formatting and runs offline units and contracts. Docker exercises need the prepared synthetic fixture. The integration test launches the real checkout, opens an authenticated read-only receipt in Chromium at 320 pixels wide and modifies only the first restored database. It checks anonymous access, writes and the missing retry order. The fault suite accepts `--only <name>`. The [benchmark](scripts/proof.ts) creates a uniquely labelled experiment image, checks ownership and absence of tags and users, then removes only that experiment image before each first restore. It retains the shared base cache. The second restore uses the reloaded image. Reserve at least 4.6 GB on the evidence disk for 20 pairs in addition to installed tools and images.
 
-The [CI template](ci/README.md) is for review. It cannot upload artifacts. Local results cannot establish GitHub Actions behavior, independent authorization or time saved by a human investigator.
+Follow the [CI policy and dispatch guide](ci/README.md). Run integration and all long-running checks on GitHub Actions. Keep local checks lightweight. A single job cannot establish independent authorization, survival after runner loss or time saved by a human investigator.
 
 ## Failure semantics
 
