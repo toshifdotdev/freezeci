@@ -92,7 +92,7 @@ async function checkStored(input: SampleOptions, ids: string[]) {
               262144,
             )
           ).toString();
-          const retry = doc.attempt.retry;
+          const retry = doc.outcome.status === 'passed';
           if (input.project === 'checkout') {
             const marker = /purchase-[a-f0-9-]{36}/.exec(sql)?.[0];
             witness(
@@ -100,7 +100,7 @@ async function checkStored(input: SampleOptions, ids: string[]) {
                 sql.includes(marker + '\t' + (retry ? 'confirmed' : 'pending') + '\t2400') &&
                 sql.includes(marker + '\tsucceeded\tevent184') &&
                 sql.includes(marker + '\t1') &&
-                (retry !== 0 || sql.includes(marker + '\t2')),
+                (retry || sql.includes(marker + '\t2')),
               'checkout-oracle',
             );
             markers.add(marker);
@@ -138,13 +138,16 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
   };
   await initialize(input, approve);
   stage = 'baseline';
-  const first = performance.now();
-  const off = await captureSample({ ...input, enabled: false }, approve);
-  const disabled = Math.round(performance.now() - first);
+  async function timed(enabled: boolean) {
+    const start = performance.now();
+    const value = await captureSample({ ...input, enabled }, approve);
+    return { value, ms: Math.round(performance.now() - start) };
+  }
+  const first = await timed(index % 2 === 0);
   stage = 'capture';
-  const start = performance.now();
-  const on = await captureSample(input, approve);
-  const enabled = Math.round(performance.now() - start);
+  const second = await timed(index % 2 === 1);
+  const [{ value: off, ms: disabled }, { value: on, ms: enabled }] =
+    index % 2 ? [first, second] : [second, first];
   for (const [label, value] of [
     ['baseline', off],
     ['capture', on],
@@ -218,22 +221,82 @@ async function pair(project: string, mode: SampleOptions['mode'], index: number)
     }),
   );
 }
+async function lane(
+  shard: string,
+  initialFailures: number,
+  retries: number,
+  omitComparison = false,
+) {
+  const input: SampleOptions = {
+    project: 'checkout',
+    mode: 'ci',
+    revision,
+    retries,
+    enabled: true,
+    provider: 'disposable',
+    home: join(root, shard),
+    shard,
+    initialFailures,
+    ...(omitComparison ? { omitComparison: true } : {}),
+  };
+  await initialize(input, approve);
+  const trial = await captureSample(input, approve);
+  witness(
+    trial.child.kind === 'exit' && trial.child.code === 0 && !trial.issues.length,
+    'lane-exit',
+  );
+  const rows = trial.attempts;
+  witness(
+    rows.length === initialFailures + 1 &&
+      rows.every(
+        (row, i) =>
+          row.status === (i < initialFailures ? 'failed' : 'passed') &&
+          row.cleanup === 'succeeded' &&
+          row.disposal === 'verified',
+      ),
+    'lane-results',
+  );
+  const originals = rows.filter((row) => row.record);
+  witness(
+    originals.length === initialFailures + Number(initialFailures > 0 && !omitComparison) &&
+      originals.every((row) => row.capture === 'complete'),
+    'lane-originals',
+  );
+  if (initialFailures === 0 || omitComparison)
+    witness(rows.at(-1)?.capture === 'skipped', 'lane-skip');
+  else witness(rows.at(-1)?.record?.comparisonOf === rows[0]?.id, 'first-parent');
+  await checkStored(
+    input,
+    originals.map((row) => row.id),
+  );
+  return rows.map((row) => row.id);
+}
+async function parallel() {
+  const results = await Promise.allSettled([lane('east', 2, 2), lane('west', 1, 1, true)]);
+  const ids = results.flatMap((r) => (r.status === 'fulfilled' ? r.value : []));
+  witness(ids.length === 5 && new Set(ids).size === 5, 'parallel');
+  await lane('immediate', 0, 0);
+  console.log(
+    'M13 parallel isolated workers, distinct shards, two failures, passing comparison, optional omission and initial pass verified',
+  );
+}
 try {
   witness(
     process.env.RUNNER_ENVIRONMENT === 'github-hosted' && process.env.GITHUB_SHA === revision,
     'authorization',
   );
-  for (const [project, mode] of [
-    ['checkout', 'ci'],
-    ['reservation', 'local'],
-  ] as const) {
-    try {
-      await pair(project, mode, 1);
-    } catch (error) {
-      errors.push(stage);
-      console.log('M13 rejection', stage, reason(error));
+  for (const index of [1, 2])
+    for (const [project, mode] of [
+      ['checkout', 'ci'],
+      ['reservation', 'local'],
+    ] as const) {
+      try {
+        await pair(project, mode, index);
+      } catch (error) {
+        errors.push(stage);
+        console.log('M13 rejection', stage, reason(error));
+      }
     }
-  }
   if (!errors.length) {
     stage = 'database-controls';
     try {
@@ -252,6 +315,15 @@ try {
     stage = 'execution-controls';
     try {
       await outcomes(root, revision);
+    } catch (error) {
+      errors.push(stage);
+      console.log('M13 rejection', stage, reason(error));
+    }
+  }
+  if (!errors.length) {
+    stage = 'lanes';
+    try {
+      await parallel();
     } catch (error) {
       errors.push(stage);
       console.log('M13 rejection', stage, reason(error));

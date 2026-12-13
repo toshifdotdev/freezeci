@@ -27,6 +27,8 @@ export type Target = {
   mode: 'local' | 'ci';
   retries: number;
   shard: string;
+  initialFailures?: number;
+  omitComparison?: true;
 };
 export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin'] {
   if (input.mode === 'local')
@@ -91,6 +93,12 @@ export async function reviewTarget(target: Target) {
       /^[a-z0-9-]{1,24}$/.test(target.shard),
     'profile',
   );
+  const initialFailures = target.initialFailures ?? 1;
+  requireCheck(
+    [0, 1, 2].includes(initialFailures) &&
+      (target.omitComparison === undefined || target.omitComparison === true),
+    'profile',
+  );
   const o = origin(target, process.env);
   const git = async (...args: string[]) => (await run('git', args)).toString().trim();
   requireCheck(
@@ -119,7 +127,11 @@ export async function reviewTarget(target: Target) {
   }
   const config = parseConfig((await tracked(root + '/freezeci.yaml')).toString());
   if (config.kind !== 'current') reject('profile');
-  const { policy } = await resolvePolicy(config.value, config.locations);
+  const { policy } = await resolvePolicy(
+    config.value,
+    config.locations,
+    target.omitComparison ? { cli: { retryComparison: false } } : {},
+  );
   const profile = definition.parse(JSON.parse((await tracked(root + '/profile.json')).toString()));
   const source = await tracked(root + '/src/live.ts');
   const lock = await tracked('pnpm-lock.yaml', 150000);
@@ -146,6 +158,7 @@ export async function reviewTarget(target: Target) {
   );
   const profileDigest = await fingerprint({
     profile,
+    initialFailures,
     source: sha(source),
     lock: sha(lock),
     integration,
@@ -154,6 +167,7 @@ export async function reviewTarget(target: Target) {
   const policyDigest = await fingerprint({ policy, profileDigest });
   return {
     target,
+    initialFailures,
     origin: o,
     policy,
     profile,

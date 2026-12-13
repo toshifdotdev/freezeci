@@ -211,7 +211,7 @@ export async function provision(l: Lease, e: Enrollment, p: Prepared, retry: num
   for (const kind of ['container', 'volume', 'network'] as const)
     requireCheck(!(await inventory(l, kind)).length, 'ownership');
   const password = randomBytes(24).toString('hex');
-  const spec = configuration(l, p, retry, password);
+  const spec = configuration(l, p, retry < e.initialFailures ? 0 : 1, password);
   const start = async (name: string, image: string) => {
     await docker(
       [
