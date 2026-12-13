@@ -214,7 +214,7 @@ export async function supervise(
   server.listen(wire);
   await once(server, 'listening');
   const began = performance.now();
-  let exit: RunResult = { kind: 'unknown' };
+  let exit: RunResult;
   try {
     exit = await child(e, dir, wire, signal);
   } finally {

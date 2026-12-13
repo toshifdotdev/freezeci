@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { databaseBase, type Prepared } from './archive.js';
-import { docker, inspect, requireCheck } from './process.js';
+import { docker, inspect, requireCheck, reject, reason } from './process.js';
 import type { Enrollment } from './profile.js';
 import { initializeSource } from './postgres.js';
 const label = 'io.freezeci.m13.owner';
@@ -161,9 +161,13 @@ async function service(l: Lease, name: string, image: string) {
         (v) => v === null || (Array.isArray(v) && v.length === 0),
       ) &&
       Object.keys(c.NetworkSettings.Networks).join() === l.project + '_private' &&
+      (name !== l.db ||
+        c.Mounts.filter((m: { Type: string }) => m.Type === 'volume').length === 1) &&
       c.Mounts.every(
         (m: { Type: string; Name: string; Destination: string }) =>
-          m.Type === 'tmpfs' ||
+          (m.Type === 'tmpfs' &&
+            name === l.db &&
+            ['/tmp', '/var/run/postgresql'].includes(m.Destination)) ||
           (name === l.db &&
             m.Type === 'volume' &&
             m.Name === l.project + '_data' &&
@@ -179,14 +183,20 @@ export async function verifySource(l: Lease, p: Prepared, db: string, app: strin
     (await service(l, l.db, p.database)) === db && (await service(l, l.app, p.image)) === app,
     'ownership',
   );
+  await inspectIsolation(l, [db, app]);
+}
+async function inspectIsolation(l: Lease, members: string[]) {
   const net = await inspect('network', l.project + '_private'),
     vol = await inspect('volume', l.project + '_data');
   requireCheck(
     net.Internal &&
       net.Labels[label] === l.owner &&
-      Object.keys(net.Containers).sort().join() === [db, app].sort().join() &&
+      Object.keys(net.Containers).sort().join() === members.sort().join() &&
       vol.Labels[label] === l.owner &&
-      vol.Options.type === 'tmpfs',
+      vol.Driver === 'local' &&
+      vol.Options.device === 'tmpfs' &&
+      vol.Options.type === 'tmpfs' &&
+      vol.Options.o === 'size=192m,uid=70,gid=70,mode=0700,nosuid,nodev,noexec',
     'ownership',
   );
 }
@@ -199,8 +209,6 @@ export async function provision(l: Lease, e: Enrollment, p: Prepared, retry: num
     await docker(
       [
         'compose',
-        '--env-file',
-        '/dev/null',
         '--project-name',
         l.project,
         '-f',
@@ -218,11 +226,15 @@ export async function provision(l: Lease, e: Enrollment, p: Prepared, retry: num
       ],
       spec,
       95000,
-    );
+    ).catch(() => reject(name === l.db ? 'db-start' : 'app-start'));
     return service(l, name, image);
   };
   const db = await start(l.db, p.database);
-  const source = await initializeSource(db, e, l.owner, l.run, password);
+  await inspectIsolation(l, [db]);
+  const source = await initializeSource(db, e, l.owner, l.run, password).catch((error) => {
+    if (reason(error) === 'tool') reject('db-init');
+    throw error;
+  });
   const app = await start(l.app, p.image);
   await verifySource(l, p, db, app);
   return { db, app, source };

@@ -44,7 +44,7 @@ export async function command(argv: readonly string[]) {
       const data = await preview(args[2]!);
       return success(data.version + ' valid structure. Unauthenticated. Execution disabled.', data);
     }
-    if (args[0] === 'capture' || args[0] === 'ci') {
+    if ((args[0] === 'capture' || args[0] === 'ci') && !args.includes('--approve')) {
       const [mode, project, revision, home, provider, retries, apply] = args;
       if (
         !project ||

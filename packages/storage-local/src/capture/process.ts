@@ -21,6 +21,9 @@ export const reasons = [
   'tool',
   'aborted',
   'publication',
+  'db-init',
+  'db-start',
+  'app-start',
 ] as const;
 export type Reason = (typeof reasons)[number];
 export class CaptureError extends Error {
@@ -41,7 +44,15 @@ export function requireCheck(value: unknown, issue: Reason): asserts value {
 }
 export function environment() {
   const { PATH, HOME, LANG, TMPDIR, PLAYWRIGHT_BROWSERS_PATH } = process.env;
-  return { PATH, HOME, LANG, TMPDIR, PLAYWRIGHT_BROWSERS_PATH, CI: 'true' };
+  return {
+    PATH,
+    HOME,
+    LANG,
+    TMPDIR,
+    PLAYWRIGHT_BROWSERS_PATH,
+    COMPOSE_DISABLE_ENV_FILE: 'true',
+    CI: 'true',
+  };
 }
 export function launch(file: string, args: string[], ms: number, signal?: AbortSignal) {
   const cancelled = AbortSignal.timeout(ms);

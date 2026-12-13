@@ -135,6 +135,6 @@ export async function captureSample(
     }
   } catch (error) {
     if (error instanceof CaptureError) throw error;
-    throw Error(reason(error));
+    throw Error(reason(error), { cause: undefined });
   }
 }

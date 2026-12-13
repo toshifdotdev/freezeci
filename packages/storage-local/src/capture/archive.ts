@@ -107,6 +107,13 @@ export async function prepare(e: Enrollment, dir: string) {
   );
   const result = JSON.parse(readFileSync(meta, 'utf8'));
   const id = readFileSync(iid, 'utf8').trim();
+  for (const name of ['containerimage.digest', 'containerimage.config.digest']) {
+    if (name in result)
+      requireCheck(
+        typeof result[name] === 'string' && /^sha256:[a-f0-9]{64}$/.test(result[name]),
+        'identity',
+      );
+  }
   const manifest: string = result['containerimage.digest'] ?? id,
     config: string = result['containerimage.config.digest'] ?? id;
   requireCheck(
@@ -139,14 +146,20 @@ export async function prepare(e: Enrollment, dir: string) {
 export type Prepared = Awaited<ReturnType<typeof prepare>>;
 
 // Narrow USTAR reader for Docker's untagged containerd export. Never extract paths.
-function header(b: Buffer) {
-  const field = (at: number, n: number) =>
-    b
-      .subarray(at, at + n)
-      .toString('ascii')
-      .split('\0')[0]!
-      .trim();
-  const oct = (at: number, n: number) => parseInt(field(at, n), 8);
+export function header(b: Buffer) {
+  const field = (at: number, n: number) => {
+    const raw = b.subarray(at, at + n);
+    const end = raw.indexOf(0);
+    check(end < 0 || !raw.subarray(end).some(Boolean));
+    const value = raw.subarray(0, end < 0 ? raw.length : end);
+    check(value.every((byte) => byte >= 33 && byte <= 126));
+    return value.toString('ascii');
+  };
+  const oct = (at: number, n: number) => {
+    const value = b.subarray(at, at + n).toString('latin1');
+    check(/^ *[0-7]+ *$/.test(value.replaceAll(String.fromCharCode(0), ' ')));
+    return parseInt(value, 8);
+  };
   const size = oct(124, 12);
   check(
     b.length === 512 &&
@@ -251,16 +264,16 @@ export class ArchiveCheck {
     check(
       index.schemaVersion === 2 &&
         index.manifests.length === 1 &&
-        index.manifests[0].digest === p.manifest &&
+        /^sha256:[a-f0-9]{64}$/.test(index.manifests[0].digest) &&
         legacy.length === 1 &&
         !legacy[0].RepoTags?.length &&
         json('oci-layout').imageLayoutVersion === '1.0.0',
     );
-    const m = json(blob(p.manifest)),
+    const manifest = String(index.manifests[0].digest);
+    const m = json(blob(manifest)),
       conf = json(blob(m.config.digest));
     check(
-      [p.manifest, m.config.digest].includes(p.config) &&
-        [p.manifest, m.config.digest].includes(p.image) &&
+      [p.manifest, p.config, p.image].every((x) => [manifest, m.config.digest].includes(x)) &&
         m.layers.length === 6 &&
         legacy[0].Config === blob(m.config.digest) &&
         equal(
@@ -297,7 +310,9 @@ export class ArchiveCheck {
         file.name === 'app.cjs' &&
         file.uid === 1000 &&
         file.gid === 1000 &&
-        (file.mode & 511) === 292 &&
+        file.mode === 292 &&
+        raw.length % 512 === 0 &&
+        raw.length >= 1536 + Math.ceil(file.size / 512) * 512 &&
         sha(raw.subarray(512, 512 + file.size)) === p.bundle &&
         !raw.subarray(512 + file.size).some(Boolean),
     );
