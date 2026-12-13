@@ -1,3 +1,8 @@
+import { developer } from './developer.js';
+import { options as setupOptions } from './setup.js';
+import { randomUUID } from 'node:crypto';
+import { failure, openService, Rejection } from '@freezeci/local';
+import { Notice, Id } from '@freezeci/contracts/v1';
 import { environmentCommand, environmentHelp } from './environments.js';
 import { createInterface } from 'node:readline/promises';
 import { captureSample, previewCapture, type SampleOptions } from '@freezeci/local';
@@ -7,6 +12,90 @@ import { preview, sanitized, projects, SetupError, advice, editorSchema } from '
 import { options, guide } from './setup.js';
 export const version = '0.1.0-m1.4';
 export async function command(argv: readonly string[]) {
+  const [first, second, third] = argv.filter((x) => x !== '--json');
+  const setup =
+    first !== 'help' &&
+    argv.some((x) => ['config', 'init', 'doctor', 'prepare', 'status'].includes(x)) &&
+    !argv.some((x) => ['--help', '-h'].includes(x));
+  if (
+    setup &&
+    (argv.includes('--events') ||
+      argv.includes('--request-id') ||
+      argv.includes('--ascii') ||
+      argv.includes('--verbose') ||
+      argv.includes('--color')) &&
+    second !== 'schema' &&
+    !argv.includes('--approve')
+  ) {
+    const api = openService();
+    let id: string = randomUUID();
+    const events = argv.includes('--events') && !argv.includes('--json');
+    let output = '';
+    try {
+      const index = argv.indexOf('--request-id');
+      if (index >= 0) id = Id.parse(argv[index + 1]);
+      if ((argv.includes('--events') && argv.includes('--json')) || argv.includes('--apply'))
+        throw new Rejection('usage');
+      const options = setupOptions(
+        argv.filter(
+          (x, i) =>
+            !(index >= 0 && (i === index || i === index + 1)) &&
+            !['--events', '--verbose', '--ascii', '--color'].includes(x),
+        ),
+      );
+      const result = await api.projects(options, {
+        requestId: id,
+        onEvent: (n) => {
+          if (events) output += JSON.stringify(n) + '\n';
+        },
+      });
+      const json = argv.includes('--json');
+      return {
+        exit: result.exit,
+        stdout: events ? output.trim() : json ? JSON.stringify(result) : (result.data?.human ?? ''),
+        stderr: events || json ? '' : (result.problem?.next ?? ''),
+      };
+    } catch (error) {
+      const result = failure('project', id, error);
+      return {
+        exit: result.exit,
+        stdout: events
+          ? JSON.stringify(
+              Notice.parse({
+                schema: 'freezeci.progress/1',
+                stream: randomUUID(),
+                operation: id,
+                sequence: 1,
+                elapsedMs: 0,
+                stage: 'finished',
+                terminal: true,
+                result,
+              }),
+            )
+          : argv.includes('--json')
+            ? JSON.stringify(result)
+            : '',
+        stderr: events || argv.includes('--json') ? '' : result.problem!.next,
+      };
+    } finally {
+      api.close();
+    }
+  }
+  const compatibility =
+    setup ||
+    first === 'schema' ||
+    first === 'environment' ||
+    (first === 'restore' && ['full', 'database-only'].includes(third ?? '')) ||
+    ((first === 'ci' || first === 'capture') && second !== 'run' && argv.length >= 6) ||
+    (argv.length === 1 && ['version', '--version', '-V'].includes(first ?? '')) ||
+    argv.includes('--approve');
+  if (
+    !compatibility ||
+    argv.includes('--events') ||
+    (argv.includes('--apply') &&
+      (!!process.env.CI || argv.includes('--help') || argv.includes('-h')))
+  )
+    return developer(argv, version);
   const json = argv.includes('--json');
   const args = argv.filter((x) => x !== '--json');
   function success(text: string, data: object, exit = 0) {

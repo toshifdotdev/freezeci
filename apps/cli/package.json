@@ -16,7 +16,13 @@
     "dist/library.js",
     "dist/library.d.ts",
     "dist/environments.js",
-    "dist/environments.d.ts"
+    "dist/environments.d.ts",
+    "dist/developer.js",
+    "dist/developer.d.ts",
+    "dist/interface.js",
+    "dist/interface.d.ts",
+    "dist/display.js",
+    "dist/display.d.ts"
   ],
   "dependencies": {
     "@freezeci/contracts": "workspace:*",

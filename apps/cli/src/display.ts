@@ -1,0 +1,294 @@
+import { Envelope, inventoryCommands, type Response, type Notice } from '@freezeci/contracts/v1';
+import type { Input } from './interface.js';
+export const guide = `FreezeCI    Local investigations
+
+Start        init [--sample]   doctor   prepare   status
+Configure    config show | validate | explain | diff | migrate | rollback | recover | schema
+Enroll       storage init   trust list | inspect | backup | verify-backup | recover
+Record       capture run | ci run --profile checkout|reservation --revision SHA
+Investigate  list   inspect ID   verify ID   compare LEFT RIGHT
+Restore      restore ID [--mode full|database] [--idle-minutes N]
+Manage       env list | inspect | stop | resume | watch | idle-stop | promote | remove | recover
+Monitor      operation list | show | watch | recover | cancel | apply
+Maintain     storage usage | check | operations | limits | reconcile | rebuild | migrate
+Protect      trust rotate-signing | rotate-encryption | rewrap | revoke
+Retain       pin ID   unpin ID   cleanup --capture ID
+Automate     automation enroll | list | revoke
+Tools        schema preview FILE   version   completion bash|zsh|fish|powershell
+
+Changes default to preview. Add --apply for owner review.
+Run freezeci help restore for an example. Press Ctrl+C to cancel.
+Global       --json or --events   --non-interactive   --verbose   --offline
+             --no-color   --color   --ascii   --request-id UUID
+Library      --home PATH   --provider secret-service|headless|protected-file
+Project      --root DIR   --config FILE   --profile NAME`;
+export function help(topic: string) {
+  if (!topic) return guide;
+  const verbs = inventoryCommands.filter((k) => k === topic || k.startsWith(topic + ' '));
+  const extra: Record<string, string> = {
+    restore:
+      'freezeci restore ID --mode database --dry-run\nOmit ID in a terminal to choose. Full is the default. No automatic fallback.\n' +
+      warning,
+    list: '--profile NAME   --limit 1..50   --cursor TOKEN',
+    inspect: 'ID   --section overview|components|timing|trust   --metadata-only',
+    operation:
+      'watch ID [--cursor TOKEN] [--follow]   recover ID [--apply]\napply --apply --plan-file FILE --approve-plan SHA\nAutomation adds --grant ID --profile NAME --request-id ID --non-interactive and protected descriptor 5.',
+    automation:
+      'enroll --apply --plan-file FILE   revoke ID --apply\nRequires owner review. One exact signed capture or restore per grant.',
+    storage: 'init [--apply]   limits CAPACITY MINIMUM_FREE DAYS [WARNING CRITICAL]',
+    env: 'Use a working ID. Omit it to choose in a terminal.\n' + warning,
+    capture: 'run --profile checkout|reservation --revision SHA [--shard NAME] [--retries 0..6]',
+    ci: 'run --profile checkout|reservation --revision SHA   Reviewed GitHub workflow only.',
+  };
+  return [
+    'FreezeCI    ' + topic,
+    '',
+    ...verbs.map((v) => '  freezeci ' + v),
+    '',
+    extra[topic.split(' ')[0]!] ?? guide,
+    '',
+    'Preview first. Use --apply for a fresh review.',
+  ].join('\n');
+}
+export const warning =
+  'Plaintext PostgreSQL volume. Use protected private host storage.\nStop keeps the volume. Remove permanently erases the working copy.';
+type Row = Record<string, unknown>;
+const row = (v: unknown): Row => (v && typeof v === 'object' ? (v as Row) : {});
+const list = (v: unknown) => (Array.isArray(v) ? v.map(row) : []);
+const value = (v: unknown) =>
+  v === null || v === undefined ? 'none' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+const size = (v: unknown) =>
+  typeof v === 'number' ? (v / 1048576).toFixed(1) + ' MiB' : 'unknown';
+function fields(v: Row) {
+  return Object.entries(v).map(([k, x]) => k.padEnd(15) + ' ' + value(x));
+}
+export function review(p: Envelope) {
+  const d = p.details;
+  const labels = [
+    'Review    ' + p.action.command,
+    'Request   ' + p.id,
+    'Project   ' + p.project,
+    'Scope     ' + p.scope,
+    'Expires   ' + new Date(p.expires).toISOString(),
+    'Plan      ' + p.digest,
+  ];
+  if (d.schema === 'freezeci.environment-plan/1')
+    labels.push(
+      '',
+      'Investigation   ' + d.capture,
+      'Environment     ' + d.copy + '   generation ' + d.generation,
+      'Mode            ' + d.mode,
+      'Authentication  ' + d.authenticated,
+      'Services        ' + value(d.services),
+      'Peak disk       ' + size(d.peakBytes),
+      'Network         ' + d.network + ' / no published ports',
+      'Effect          ' + d.effect,
+      'Recovery        ' + d.compensation,
+      '',
+      warning,
+    );
+  if ('revision' in p.action)
+    labels.push(
+      'Run the approved synthetic test and remove disposable services.',
+      'Local daemon and pinned images required. No external publication.',
+    );
+  if (p.action.command === 'cleanup')
+    labels.push('Permanent deletion of original evidence. Confirm the exact capture.');
+  return [
+    ...labels,
+    '',
+    'Exact approval scope',
+    ...fields(p.action),
+    ...fields(d),
+    'Owner           ' + p.principal,
+    'Library         ' + p.library,
+    'Authority       ' + p.head + ' epoch ' + p.epoch,
+    'Machine         ' + p.machine,
+  ].join('\n');
+}
+export function display(input: Input, destination: NodeJS.WriteStream = process.stdout) {
+  const ascii = input.has('ascii') || process.env.TERM === 'dumb';
+  const width = Math.min(
+    120,
+    Math.max(24, destination.columns || Number(process.env.COLUMNS) || 90),
+  );
+  const color =
+    !input.has('no-color') &&
+    (input.has('color') ||
+      (destination.isTTY && process.env.NO_COLOR === undefined && process.env.TERM !== 'dumb'));
+  function render(raw: string, kind = '36') {
+    let lines = raw.replace(/[^\P{Cc}\n]|[\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
+    if (ascii)
+      lines = lines.replace(/[^ -~\n]/gu, (x) => '\\u{' + x.codePointAt(0)!.toString(16) + '}');
+    const out: string[] = [];
+    for (let line of lines.split('\n')) {
+      if (
+        line.includes('freezeci ') &&
+        input.has('home') &&
+        /^[a-zA-Z0-9_./-]+$/.test(input.v('home'))
+      )
+        line = line.replaceAll('freezeci ', 'freezeci --home ' + input.v('home') + ' ');
+      if (line.includes('freezeci ') && input.has('provider'))
+        line = line.replaceAll('freezeci ', 'freezeci --provider ' + input.v('provider') + ' ');
+      if (
+        line.includes('freezeci ') &&
+        !line.startsWith('Run ') &&
+        line.includes('-') &&
+        /[a-f0-9]{8}-/.test(line)
+      ) {
+        out.push(line);
+        continue;
+      }
+      while (line.length > width) {
+        const index = line.lastIndexOf(' ', width);
+        const at = index > 0 ? index : line.indexOf(' ', width);
+        if (at < 1) break;
+        out.push(line.slice(0, at));
+        line = line.slice(at).trimStart();
+      }
+      out.push(line);
+    }
+    if (color && out[0]) out[0] = '\x1b[1;' + kind + 'm' + out[0] + '\x1b[0m';
+    return out.join('\n');
+  }
+  function progress(n: Notice) {
+    const stage: Record<string, string> = {
+      authentication: 'Authenticate evidence',
+      decryption: 'Decrypt verified components',
+      archive: 'Prepare application image',
+      import: 'Import PostgreSQL snapshot',
+      facts: 'Check committed facts',
+      schema: 'Verify schema',
+      application: 'Start application',
+      smoke: 'Check readiness',
+      'isolation-before': 'Verify private network',
+      'isolation-after': 'Recheck isolation',
+      authorized: 'Authorized',
+      database: 'Check database snapshot',
+      capture: 'Run synthetic profile',
+    };
+    return render(
+      (ascii ? '-> ' : '› ') + (stage[n.stage] ?? n.stage) + '    ' + n.elapsedMs + ' ms',
+    );
+  }
+  function result(r: Response) {
+    const d = row(r.data);
+    const lines = [r.command + '    ' + r.status.toUpperCase()];
+    if (r.problem) {
+      const e = r.problem;
+      return render(
+        [
+          ...lines,
+          e.code + ' / ' + e.reason,
+          e.why,
+          'Changes    ' + e.changed + '    Original    ' + e.original,
+          'Recovery   ' + (e.recovery ? 'review required' : 'no action recorded'),
+          'Request    ' + r.requestId,
+          '',
+          'Next    ' + e.next,
+          ...(input.has('home') && !/^[a-zA-Z0-9_./-]+$/.test(input.v('home'))
+            ? ['Keep the original --home setting when running these commands.']
+            : []),
+          ...(e.recovery
+            ? ['Inspect before retrying.  freezeci operation recover ' + r.requestId]
+            : []),
+        ].join('\n'),
+        '33',
+      );
+    }
+    if (typeof r.data === 'string') return r.command === 'completion' ? r.data : render(r.data);
+    if (Envelope.safeParse(r.data).success)
+      return render(
+        review(Envelope.parse(r.data)) + '\n\nPreview only. No changes. Add --apply to review.',
+      );
+    if ('items' in d) {
+      lines.push(String(d.total) + ' records', '');
+      if (r.command === 'list') lines.push('Project        Outcome     Attempt   Integrity');
+      for (const x of list(d.items)) {
+        if (r.command === 'list')
+          lines.push(
+            value(x.project).padEnd(15) +
+              value(x.status).padEnd(12) +
+              value(x.attempt).padEnd(10) +
+              x.integrity,
+            '  ' + x.id + '   ' + x.test + (x.pinned ? '   pinned' : ''),
+          );
+        else if (x.copy)
+          lines.push(x.phase + '   ' + x.mode + '   generation ' + x.generation, '  ' + x.copy);
+        else lines.push(x.command + '   ' + x.status, '  ' + x.id);
+      }
+      if (d.next) lines.push('More    --cursor ' + d.next);
+      if (r.command === 'env list')
+        lines.push('Last receipts only. Use env inspect ID --apply for live checks.', warning);
+      if (r.command === 'list')
+        lines.push('', 'Next    ' + (d.total ? 'freezeci inspect ID' : 'freezeci help capture'));
+    } else if (r.command === 'inspect' && !d.section) {
+      lines.push(
+        d.project + ' / ' + d.test,
+        'Investigation   ' + d.investigation,
+        'Capture         ' + d.id,
+        'Observed        ' + d.status + '   attempt ' + d.attempt + '   ' + value(d.observation),
+        'Cause           ' + d.cause,
+      );
+      for (const x of list(d.retries))
+        lines.push('Related         attempt ' + x.attempt + '   ' + x.outcome + '   ' + x.id);
+      lines.push(
+        'Captured        ' + d.created + '   ' + d.origin + '   ordering ' + d.timing,
+        'Evidence        ' + d.capture + '   ' + size(d.bytes),
+        'Integrity       ' + d.integrity + '   signed manifest and components',
+        'Restore         ' + d.eligible,
+        '',
+      );
+      for (const x of list(d.components))
+        lines.push(
+          value(x.role).padEnd(16) + x.state + '   ' + (x.bytes ? size(x.bytes) : value(x.reason)),
+        );
+      lines.push(
+        '',
+        'Next    freezeci ' +
+          (d.eligible === 'blocked' ? 'verify ' : 'restore ') +
+          d.id +
+          (d.eligible === 'preview-database-only' ? ' --mode database' : ''),
+      );
+    } else if (d.schema === 'freezeci.environment/1') {
+      lines.push(
+        'Working copy   ' + d.copy + '   generation ' + d.generation,
+        'Mode           ' + d.mode + ' / ' + d.phase,
+        'Ready          ' + d.ready,
+        'Checks         ' +
+          list(d.checks).filter((x) => x.status === 'pass').length +
+          ' passed, ' +
+          list(d.checks).filter((x) => x.status === 'skipped').length +
+          ' skipped',
+        'Operation      ' + r.requestId,
+      );
+      if (d.persistent)
+        lines.push(
+          warning,
+          '',
+          'Next    freezeci env ' + (d.phase === 'running' ? 'inspect ' : 'resume ') + d.copy,
+        );
+      else lines.push('Original encrypted evidence retained.');
+    } else if (r.command === 'storage usage')
+      lines.push(
+        'Capacity     ' + size(d.capacity) + '   ' + d.warning,
+        'Library      ' + size(d.totalLibrary),
+        'Reserved     ' + size(d.reserved),
+        'Available    ' + size(d.available),
+        'Quarantined  ' + size(d.quarantined),
+        'Working volumes are separate.',
+        'Next    freezeci storage check',
+      );
+    else if ('attempts' in d)
+      lines.push(
+        'Test outcome   ' + value(d.child),
+        ...list(d.attempts).map((x) => x.id + '  ' + x.status + '   ' + x.capture),
+        'Next    freezeci list',
+      );
+    else if (d.human) lines.push(value(d.human));
+    else lines.push(...fields(d));
+    if (input.has('verbose')) lines.push('', 'Details', ...fields(d));
+    return render(lines.join('\n'), '32');
+  }
+  return { render, result, progress };
+}
