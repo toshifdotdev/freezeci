@@ -1,0 +1,9 @@
+{
+  "schema": "sales",
+  "projectId": "31cf5c24-4121-4d8a-9e63-c9a0f314c066",
+  "tables": "CREATE TABLE orders(marker text primary key,status text not null,amount_cents int not null);\nCREATE TABLE payments(marker text references orders,status text,event_id text);\nCREATE TABLE deliveries(marker text references orders,delivery int);",
+  "witness": "select (select count(*)=1 from orders o join payments p using(marker) where marker='purchase-'||current_setting('sample.run') and p.status='succeeded' and exists(select from deliveries where deliveries.marker=o.marker)) and (select count(*) from orders)=1 and (select count(*) from payments)=1 and (select count(*) from deliveries) in (1,2) and not exists(select from deliveries d left join orders o using(marker) where o.marker is null) and (select count(*) from deliveries)=(select case when status='pending' then 2 else 1 end from orders)",
+  "reset": "TRUNCATE deliveries,payments,orders",
+  "expected": "confirmed",
+  "empty": "select not exists(select from orders) and not exists(select from payments) and not exists(select from deliveries)"
+}

@@ -18,7 +18,13 @@ export function acyclic(graph: Map<string, string[]>) {
 }
 const edges: Record<string, string[]> = {
   contracts: ['zod'],
-  'storage-local': ['@freezeci/contracts', '@freezeci/core', '@freezeci/trust', 'zod'],
+  'storage-local': [
+    '@freezeci/config',
+    '@freezeci/contracts',
+    '@freezeci/core',
+    '@freezeci/trust',
+    'zod',
+  ],
   config: ['@freezeci/contracts', 'yaml', 'zod'],
   trust: ['@freezeci/contracts', 'zod'],
   core: ['@freezeci/contracts'],
@@ -33,6 +39,7 @@ const edges: Record<string, string[]> = {
   ],
   cli: ['@freezeci/local', '@freezeci/contracts'],
   engine: ['@freezeci/contracts', 'fflate', 'tar-stream', 'yaml', 'yauzl', 'zod'],
+  reservation: ['express', 'pg', 'zod'],
   checkout: ['express', 'pg', 'zod'],
 };
 function exact(actual: string[], expected: string[]) {
@@ -136,6 +143,7 @@ export function verifyGraph() {
     exact(Object.keys(p.dependencies), edges[name]!);
     const dev: Record<string, string[]> = {
       engine: ['@types/tar-stream', '@types/yauzl'],
+      reservation: ['@types/express', '@types/pg', 'esbuild'],
       checkout: ['@types/express', '@types/pg', 'esbuild'],
       cli: ['@freezeci/engine', 'commander', 'zod'],
     };

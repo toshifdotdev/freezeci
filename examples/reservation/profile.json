@@ -1,0 +1,9 @@
+{
+  "schema": "warehouse",
+  "projectId": "fbb8d7c2-18af-4f4a-a204-4117cf06dde0",
+  "tables": "CREATE TABLE inventory(sku int primary key,available int);\nCREATE TABLE reservations(reference text primary key,sku int references inventory,qty int,status text);\nCREATE TABLE adjustments(entry int primary key,ref text references reservations,delta int);\nINSERT INTO inventory VALUES(77,10);",
+  "witness": "select (select count(*)=1 from reservations r join adjustments a on a.ref=r.reference join inventory i using(sku) where reference='hold_'||replace(current_setting('sample.run'),'-','') and qty=2 and delta=-2 and available=8) and (select count(*) from inventory)=1 and (select count(*) from reservations)=1 and (select count(*) from adjustments)=1",
+  "reset": "TRUNCATE adjustments,reservations,inventory",
+  "expected": "available 8",
+  "empty": "select not exists(select from inventory) and not exists(select from reservations) and not exists(select from adjustments)"
+}
