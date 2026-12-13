@@ -13,7 +13,7 @@ export * from './identity.js';
 export * from './manifest.js';
 export * from './operation.js';
 export * from './policy.js';
-export { canonical, fingerprint, maxDocumentBytes } from './json.js';
+export { canonical, fingerprint, maxDocumentBytes, decodeDocument } from './json.js';
 
 const Document = z.discriminatedUnion('schema', [
   Attempt,

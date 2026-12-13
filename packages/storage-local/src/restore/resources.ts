@@ -231,7 +231,7 @@ export async function allocate(s: Session, w: Work) {
 }
 const bootstrap =
   "const fs=require('fs');let n=0;const t=setInterval(()=>{if(++n>600)process.exit(1);if(!fs.existsSync('/tmp/key'))return;clearInterval(t);const key=fs.readFileSync('/tmp/key','utf8');fs.unlinkSync('/tmp/key');if(!/^[0-9a-f]{48}$/.test(key))process.exit(1);process.env.APP_PASSWORD=key;require('/app.cjs')},100)";
-export async function application(s: Session, w: Work, password: string) {
+export async function application(s: Session, w: Work, password: string, passed: boolean) {
   demand(w.mode === 'full' && /^[0-9a-f]{48}$/.test(password), 'mode');
   checkpoint(s, w, 'start-app');
   if (!w.app) {
@@ -254,7 +254,7 @@ export async function application(s: Session, w: Work, password: string) {
       '--env',
       'DB_SERVICE=localhost',
       '--env',
-      'VARIANT=first',
+      'VARIANT=' + (passed ? 'retry' : 'first'),
       '--entrypoint',
       'node',
       w.image,
@@ -306,7 +306,7 @@ export async function isolated(w: Work, app: boolean) {
       w.app,
       'node',
       '-e',
-      `const net=require('net');async function denied(host){return new Promise((done,fail)=>{const s=net.connect(443,host,()=>{s.destroy();fail()});s.on('error',()=>done());s.setTimeout(800,()=>{s.destroy();fail()})})}
+      `const net=require('net');async function denied(host){return new Promise((done,fail)=>{const s=net.connect(443,host,()=>{s.destroy();fail()});s.on('error',e=>(host==='example.invalid'?['ENOTFOUND','EAI_AGAIN']:['ENETUNREACH','EHOSTUNREACH','EADDRNOTAVAIL']).includes(e.code)?done():fail());s.setTimeout(800,()=>{s.destroy();fail()})})}
  Promise.all(['192.0.2.1','169.254.169.254','172.17.0.1','2001:db8::1','example.invalid'].map(denied)).catch(()=>process.exit(1))`,
     ]);
   }
@@ -326,7 +326,17 @@ export async function stop(s: Session, w: Work) {
   checkpoint(s, w, 'stop-db');
   if (active.db) {
     await docker(
-      ['exec', w.db, 'pg_ctl', '-D', data, '-m', 'fast', '-w', '-t', '15', 'stop'],
+      [
+        'exec',
+        w.db,
+        'sh',
+        '-ec',
+        'if test -f ' +
+          data +
+          '/postmaster.pid;then pg_ctl -D ' +
+          data +
+          ' -m fast -w -t 15 stop;fi',
+      ],
       undefined,
       20000,
     );
@@ -337,13 +347,36 @@ export async function stop(s: Session, w: Work) {
   demand(!after.db && !after.app, 'cleanup');
 }
 export async function remove(s: Session, w: Work) {
+  w.deleting = true;
+  if (w.detach) {
+    demand(w.machine === (await machine()), 'daemon');
+    if (w.detach === 'volume' && !(await volumes()).includes(w.volume)) {
+      demand(!w.db && w.volumeCleared, 'ownership');
+      w.volumeStamp = '';
+      w.diskBytes = 0;
+      w.detach = null;
+    } else if (w.detach !== 'volume' && !(await ids()).includes(w[w.detach])) {
+      demand(
+        !(await docker(['ps', '-a', '--format', '{{.Names}}']))
+          .split('\n')
+          .includes(names(w) + '-' + w.detach),
+        'ownership',
+      );
+      if (w.detach === 'db') demand(w.volumeCleared, 'ownership');
+      w[w.detach] = '';
+      w.detach = null;
+    }
+  }
+
   const active = await inventory(w);
   if (w.app) {
+    w.detach = 'app';
     checkpoint(s, w, 'remove-app');
     if (active.app) await docker(['stop', '--time', '2', w.app]);
     await docker(['rm', w.app]);
     demand(!(await ids()).includes(w.app), 'cleanup');
     w.app = '';
+    w.detach = null;
     checkpoint(s, w, 'app-absent');
   }
   if (w.db) {
@@ -351,19 +384,23 @@ export async function remove(s: Session, w: Work) {
     if (active.db) await docker(['stop', '--time', '1', w.db]);
     await inventory(w);
     w.volumeCleared = true;
+    w.detach = 'db';
     checkpoint(s, w, 'detach-db');
     await docker(['rm', w.db]);
     demand(!(await ids()).includes(w.db), 'cleanup');
     w.db = '';
+    w.detach = null;
     checkpoint(s, w, 'db-absent');
   }
   if (w.volumeStamp) {
     demand(w.volumeCleared && w.sealed, 'ownership');
     await inventory(w);
+    w.detach = 'volume';
     checkpoint(s, w, 'remove-volume');
     await docker(['volume', 'rm', w.volume]);
     demand(!(await volumes()).includes(w.volume), 'cleanup');
     w.volumeStamp = '';
+    w.detach = null;
     w.diskBytes = 0;
   }
   checkpoint(s, w, 'absent');

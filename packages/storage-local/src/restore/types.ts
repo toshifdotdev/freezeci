@@ -51,6 +51,10 @@ export type Work = {
   dbCreated: string;
   appCreated: string;
   sealed: boolean;
+  deleting: boolean;
+  detach: 'db' | 'app' | 'volume' | null;
+  version: 1;
+  decryptMs: number;
   volumeCleared: boolean;
   diskBytes: number;
   idleMinutes: number;

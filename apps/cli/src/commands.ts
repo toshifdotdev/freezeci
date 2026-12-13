@@ -1,3 +1,4 @@
+import { environmentCommand, environmentHelp } from './environments.js';
 import { createInterface } from 'node:readline/promises';
 import { captureSample, previewCapture, type SampleOptions } from '@freezeci/local';
 import { storageCommand, isLibrary, libraryHelp } from './library.js';
@@ -28,11 +29,13 @@ export async function command(argv: readonly string[]) {
       return success(
         guide +
           libraryHelp +
+          environmentHelp +
           '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
         {
           help:
             guide +
             libraryHelp +
+            environmentHelp +
             '\n  capture | ci PROJECT REVISION HOME PROVIDER RETRIES [--apply] · reviewed synthetic sample only',
         },
       );
@@ -43,6 +46,10 @@ export async function command(argv: readonly string[]) {
     if (args.length === 3 && args[0] === 'schema' && args[1] === 'preview') {
       const data = await preview(args[2]!);
       return success(data.version + ' valid structure. Unauthenticated. Execution disabled.', data);
+    }
+    if ((args[0] === 'restore' || args[0] === 'environment') && !args.includes('--approve')) {
+      process.once('SIGINT', stop);
+      return await environmentCommand(args, json, abort.signal);
     }
     if ((args[0] === 'capture' || args[0] === 'ci') && !args.includes('--approve')) {
       const [mode, project, revision, home, provider, retries, apply] = args;

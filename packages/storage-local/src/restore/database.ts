@@ -232,6 +232,16 @@ export async function importRows(
       signal,
     );
   } catch {
+    await query(w.db, 'ALTER ROLE sample_import NOLOGIN');
+    await query(
+      w.db,
+      "select pg_terminate_backend(pid,2500) from pg_stat_activity where usename='sample_import'",
+    );
+    demand(
+      (await query(w.db, "select count(*) from pg_stat_activity where usename='sample_import'")) ===
+        '0',
+      'rollback',
+    );
     const tables = Object.keys(cols).map(
       (name) => '(select count(*) from ' + p.definition.schema + '.' + name + ')',
     );
@@ -255,7 +265,12 @@ export async function checkSchema(w: Work, p: Profile) {
  and not has_table_privilege('sample_app',c.oid,'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER,REFERENCES')
  and has_table_privilege('sample_app',c.oid,'SELECT')=(c.relname<>'consistency_probe'))
  and not exists(select from pg_roles where rolname='sample_import')
- and not exists(select from pg_roles where rolname in ('sample_reader','sample_app') and (rolsuper or rolcreatedb or rolcreaterole or rolbypassrls or rolreplication or has_schema_privilege(oid,'${n}','CREATE')))
+ and not exists(select from pg_extension where extname<>'plpgsql')
+ and not exists(select from pg_namespace where nspname !~ '^pg_' and nspname not in ('information_schema','public','${n}'))
+ and not exists(select from pg_auth_members join pg_roles on member=pg_roles.oid where rolname in ('sample_app','sample_reader'))
+ and (select rolconfig @> array['default_transaction_read_only=on','search_path=${n}, pg_catalog'] from pg_roles where rolname='sample_app')
+ and (select rolconfig @> array['default_transaction_read_only=on'] from pg_roles where rolname='sample_reader')
+ and not exists(select from pg_roles where rolname in ('sample_reader','sample_app') and (rolsuper or rolcreatedb or rolcreaterole or rolbypassrls or rolreplication or has_database_privilege(oid,'sample','CREATE,TEMPORARY') or has_schema_privilege(oid,'${n}','CREATE')))
  and not exists(select from pg_proc where pronamespace='${n}'::regnamespace)
  from pg_class c where relnamespace='${n}'::regnamespace and relkind='r'`,
   );

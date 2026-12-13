@@ -49,6 +49,7 @@ export function summary(w: Work) {
     originalChecks: w.originalChecks,
     elapsedMs: w.elapsedMs,
     cache: w.cache,
+    decryptMs: w.decryptMs,
     diskBytes: w.diskBytes,
     persistent: w.phase !== 'removed',
     idleMinutes: w.idleMinutes,
@@ -58,7 +59,7 @@ export function summary(w: Work) {
     rerun: false,
     limitations: ['committed-state-only', 'no-external-services', 'trace-unavailable'],
     next:
-      w.phase === 'attention' || !w.result
+      w.phase === 'attention' || !w.result || w.result === 'degraded'
         ? 'review-recovery'
         : w.phase === 'removed'
           ? 'none'
@@ -120,7 +121,7 @@ async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
     w,
     'application',
     async () => {
-      if (full) await application(s, w, await grant(w));
+      if (full) await application(s, w, await grant(w), e.doc.outcome.status === 'passed');
     },
     !full,
   );
@@ -155,7 +156,10 @@ async function reopen(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
   await isolated(w, false);
   await verifyCurrent(w, e);
   guard(w, signal);
-  if (full) await observe(w, 'resume-app', async () => application(s, w, await grant(w)));
+  if (full)
+    await observe(w, 'resume-app', async () =>
+      application(s, w, await grant(w), e.doc.outcome.status === 'passed'),
+    );
   await verifyRunning(s, w, e);
   w.phase = 'running';
 }
@@ -196,7 +200,10 @@ export async function execute(
   }
   if (action === 'stop' || action === 'idle-stop') w.phase = 'stopping';
   if (action === 'resume') w.phase = 'starting';
-  if (action === 'remove') w.phase = 'removing';
+  if (action === 'remove') {
+    w.phase = 'removing';
+    w.deleting = true;
+  }
   w.result = null;
   w.reason = null;
   w.checks = [];
@@ -206,8 +213,11 @@ export async function execute(
     if (fresh && e) await initial(s, w, e, signal);
     else if (action === 'resume' && e) await reopen(s, w, e, signal);
     else if (action === 'remove' || action === 'recover') {
-      demand(action === 'remove' || prior !== 'running', 'state');
-      await observe(w, 'removal', () => remove(s, w));
+      demand(action === 'remove' || prior !== 'removed', 'state');
+      if (action === 'recover' && w.originalChecks.length && !w.deleting) {
+        await observe(w, 'safe-stop', () => stop(s, w));
+        w.phase = 'stopped';
+      } else await observe(w, 'removal', () => remove(s, w));
       w.verified = false;
     } else if (action === 'stop' || action === 'idle-stop') {
       await observe(w, 'stop', () => stop(s, w));
@@ -228,9 +238,11 @@ export async function execute(
         w.promoted = true;
       }
     } else refuse('state');
+    if (w.phase === 'running') guard(w, signal);
     w.result = 'complete';
   } catch (error) {
     w.verified = false;
+    if (action === 'promote') w.promoted = false;
     w.reason = code(error);
     w.result = signal.aborted || w.reason === 'cancelled' ? 'cancelled' : 'failed';
     if (fresh && Date.now() <= w.expiry + 120000) {
@@ -239,9 +251,28 @@ export async function execute(
       } catch {
         w.phase = 'attention';
       }
-    } else w.phase = 'attention';
+    } else {
+      w.phase = 'attention';
+      if (['resume', 'inspect', 'promote'].includes(action)) {
+        try {
+          await stop(s, w);
+        } catch {
+          /* Changed ownership or daemon state must stay visible. */
+        }
+      }
+    }
   }
   w.elapsedMs = elapsed(begin);
-  checkpoint(s, w, 'receipt');
+  try {
+    checkpoint(s, w, 'receipt');
+  } catch {
+    const saved = s.state.work.get(w.copy);
+    w.reason =
+      saved?.operation === w.operation && saved.intent === 'receipt'
+        ? 'projection-repair'
+        : 'receipt-recovery';
+    w.result = 'degraded';
+    w.verified = false;
+  }
   return summary(w);
 }

@@ -30,6 +30,12 @@ function prepare(input: Experiment, s: Session) {
   const w = s.state.work.get(input.copy);
   demand(w && w.generation === input.generation && w.phase !== 'removed', 'stale');
   switch (input.action) {
+    case 'stop':
+      demand(
+        w.phase === 'running' || (w.phase === 'attention' && w.originalChecks.length > 0),
+        'state',
+      );
+      break;
     case 'resume':
       demand(w.phase === 'stopped' && w.result === 'complete', 'state');
       break;
@@ -39,7 +45,14 @@ function prepare(input: Experiment, s: Session) {
     case 'remove':
       break;
     case 'promote':
-      demand(!w.promoted && w.mode === 'full' && w.verified, 'authority');
+      demand(
+        w.phase === 'running' &&
+          w.result === 'complete' &&
+          !w.promoted &&
+          w.mode === 'full' &&
+          w.verified,
+        'authority',
+      );
       break;
     case 'idle-stop':
       demand(idle(w, Date.now()), 'idle');
@@ -115,11 +128,13 @@ async function preparePlan(
       ...(mode === 'database-only' ? ['application-skipped'] : []),
     ],
     effect:
-      intent.action === 'recover' || intent.action === 'remove'
-        ? 'destroy-exact-working-generation'
-        : intent.action === 'restore'
-          ? 'persist-until-explicit-removal'
-          : 'scoped-' + intent.action,
+      intent.action === 'recover' && old?.originalChecks.length && !old.deleting
+        ? 'preserve-volume-and-stop'
+        : intent.action === 'recover' || intent.action === 'remove'
+          ? 'destroy-exact-working-generation'
+          : intent.action === 'restore'
+            ? 'persist-until-explicit-removal'
+            : 'scoped-' + intent.action,
     compensation: 'unpublished-resources-only-within-two-minutes-after-expiry',
     recovery: 'review-ownership-before-discard',
     original: 'immutable',
@@ -259,6 +274,10 @@ export function environments(options: { home: string; provider: Provider }) {
               image: e!.image,
               dbImage: e!.db,
               sealed: false,
+              deleting: false,
+              detach: null,
+              version: 1,
+              decryptMs: 0,
               volumeCleared: false,
               diskBytes: 0,
               idleMinutes: plan.idleMinutes,
@@ -276,6 +295,7 @@ export function environments(options: { home: string; provider: Provider }) {
               verifiedAt: null,
             };
         w.operation = plan.operation;
+        w.decryptMs = e?.decrypt ?? 0;
         w.plan = plan.digest;
         w.action = plan.action;
         w.expiry = plan.expires;
@@ -289,7 +309,11 @@ export function environments(options: { home: string; provider: Provider }) {
     try {
       return await access(false, async (s) => ({
         result: 'status' as const,
-        copies: [...s.state.work.values()].map(summary),
+        copies: [...s.state.work.values()].map((w) => ({
+          ...summary(w),
+          ready: false,
+          observation: 'last-receipt' as const,
+        })),
       }));
     } catch (error) {
       return blocked(error);

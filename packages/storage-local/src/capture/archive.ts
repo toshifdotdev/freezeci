@@ -1,3 +1,4 @@
+import { decodeDocument } from '@freezeci/contracts/v1';
 import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
@@ -188,6 +189,7 @@ export class ArchiveCheck {
   private ends = 0;
   private name = '';
   private members = new Map<string, Buffer>();
+  private sizes = new Map<string, number>();
   private hash = createHash('sha256');
   private keep: Buffer[] = [];
   private retained = 0;
@@ -239,6 +241,7 @@ export class ArchiveCheck {
             !this.members.has(name) &&
             /^(manifest\.json|index\.json|oci-layout|blobs\/sha256\/[a-f0-9]{64})$/.test(name),
         );
+        this.sizes.set(name, size);
         this.left = size;
         this.pad = (512 - (size % 512)) % 512;
         this.name = name;
@@ -256,6 +259,7 @@ export class ArchiveCheck {
     const json = (name: string) => {
       const b = get(name);
       check(b.length <= 131072);
+      decodeDocument(b);
       return JSON.parse(b.toString());
     };
     const blob = (d: string) => 'blobs/sha256/' + d.slice(7);
@@ -301,6 +305,16 @@ export class ArchiveCheck {
         m.layers[i].digest === 'sha256:' + baseBlobs[i] &&
           this.members.has(blob(m.layers[i].digest)),
       );
+    for (const entry of [index.manifests[0], m.config, ...m.layers]) {
+      check(
+        /^sha256:[a-f0-9]{64}$/.test(entry.digest) &&
+          this.sizes.get(blob(entry.digest)) === entry.size &&
+          !entry.urls &&
+          !entry.data &&
+          !entry.annotations?.['org.opencontainers.image.ref.name'] &&
+          !entry.annotations?.['io.containerd.image.name'],
+      );
+    }
     const layer = get(blob(m.layers[5].digest));
     const raw = layer[0] === 31 ? gunzipSync(layer, { maxOutputLength: 9437184 }) : layer;
     check('sha256:' + sha(raw) === p.layers[5]);
