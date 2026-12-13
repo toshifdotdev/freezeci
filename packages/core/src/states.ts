@@ -27,7 +27,14 @@ type State<A extends Axis> =
   keyof (typeof edges)[A] | Destination<(typeof edges)[A][keyof (typeof edges)[A]]>;
 export function transition<A extends Axis>(axis: A, from: State<A>, to: State<A>) {
   const rules: Record<string, readonly string[]> = edges[axis];
-  if (!rules || !Object.hasOwn(rules, from) || !rules[String(from)]?.includes(String(to)))
+  if (
+    typeof from !== 'string' ||
+    typeof to !== 'string' ||
+    !Object.hasOwn(edges, axis) ||
+    !rules ||
+    !Object.hasOwn(rules, from) ||
+    !rules[from]?.includes(to)
+  )
     throw new ContractError('invalid-transition');
   return to;
 }

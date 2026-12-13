@@ -49,12 +49,22 @@ jobs:
           test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
           npm install --prefix "$RUNNER_TEMP/m1-tools" --ignore-scripts --no-fund --no-audit pnpm@10.34.10
           echo "$RUNNER_TEMP/m1-tools/node_modules/.bin" >> "$GITHUB_PATH"
-      - name: Build, typecheck, lint, format and unit test
+      - name: Install and build the workspace
+        id: build
         run: |
           unset GITHUB_STEP_SUMMARY
           pnpm install --frozen-lockfile
-          pnpm check
+          pnpm build
+      - name: Check types, lint, formatting, tests and package boundaries
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          failures=0
+          for check in typecheck lint format:check test check:boundaries; do
+            pnpm "$check" || failures=1
+          done
+          exit "$failures"
       - name: Install and exercise private tarballs in an offline disposable consumer
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: pnpm test:consumer
       - name: Check tracked files
         run: git diff --exit-code
