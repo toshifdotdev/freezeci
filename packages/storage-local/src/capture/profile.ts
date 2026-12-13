@@ -1,0 +1,167 @@
+import { randomUUID } from 'node:crypto';
+import { readFileSync, lstatSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { z } from 'zod';
+import { parseConfig, resolvePolicy } from '@freezeci/config';
+import { Id, fingerprint, type Attempt } from '@freezeci/contracts/v1';
+import { sha } from '../keys.js';
+import { reject, requireCheck, run } from './process.js';
+
+const sql = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((s) => !s.includes('\\') && !s.includes('\0'));
+const definition = z.strictObject({
+  schema: z.string().regex(/^[a-z]{2,24}$/),
+  projectId: Id,
+  tables: sql,
+  witness: sql,
+  empty: sql,
+  reset: sql,
+  expected: z.string().min(1).max(64),
+});
+export type Target = {
+  project: string;
+  revision: string;
+  mode: 'local' | 'ci';
+  retries: number;
+  shard: string;
+};
+export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin'] {
+  if (input.mode === 'local')
+    return {
+      kind: 'local',
+      authority: 'reported',
+      branch: null,
+      runId: randomUUID(),
+      checkout: input.revision,
+      dirty: false,
+    };
+  const {
+    GITHUB_REPOSITORY_ID: id,
+    GITHUB_RUN_ID: runId,
+    GITHUB_RUN_ATTEMPT: attempt,
+    GITHUB_JOB: job,
+  } = env;
+  requireCheck(
+    input.mode === 'ci' &&
+      env.GITHUB_ACTIONS === 'true' &&
+      env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+      env.GITHUB_REPOSITORY === 'toshifdotdev/freezeci' &&
+      id === '1494777878' &&
+      env.GITHUB_ACTOR_ID === '222249489' &&
+      env.GITHUB_REF === 'refs/heads/main' &&
+      env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
+      env.GITHUB_SHA === input.revision &&
+      env.FREEZECI_APPROVED_SHA === input.revision &&
+      env.GITHUB_WORKFLOW_REF ===
+        'toshifdotdev/freezeci/.github/workflows/m1-3.yml@refs/heads/main' &&
+      job === 'check' &&
+      runId &&
+      /^[1-9][0-9]{0,23}$/.test(runId) &&
+      attempt === '1',
+    'origin',
+  );
+  return {
+    kind: 'github-actions',
+    authority: 'runner-reported',
+    branch: 'main',
+    repositoryId: id,
+    runId,
+    workflow: 'm1-3.yml',
+    workflowAttempt: 1,
+    job,
+    matrix: null,
+    shard: input.shard,
+    checkout: input.revision,
+    dirty: false,
+    pullRequest: null,
+  };
+}
+export async function reviewTarget(target: Target) {
+  requireCheck(
+    process.platform === 'linux' &&
+      process.arch === 'x64' &&
+      /^[a-z][a-z0-9-]{1,35}$/.test(target.project) &&
+      /^[a-f0-9]{40}$/.test(target.revision) &&
+      Number.isInteger(target.retries) &&
+      target.retries >= 0 &&
+      target.retries <= 6 &&
+      /^[a-z0-9-]{1,24}$/.test(target.shard),
+    'profile',
+  );
+  const o = origin(target, process.env);
+  const git = async (...args: string[]) => (await run('git', args)).toString().trim();
+  requireCheck(
+    (await git('rev-parse', 'HEAD')) === target.revision &&
+      (await git('rev-parse', '--show-toplevel')) === process.cwd() &&
+      !(await git('status', '--porcelain', '--untracked-files=no')),
+    'origin',
+  );
+  const root = 'examples/' + target.project;
+  async function tracked(path: string, max = 65536) {
+    const actual = resolve(path);
+    const st = lstatSync(actual);
+    requireCheck(
+      st.isFile() && st.nlink === 1 && st.size <= max && realpathSync(actual) === actual,
+      'profile',
+    );
+    const data = readFileSync(actual);
+    requireCheck(
+      data.length <= max &&
+        data.equals(
+          await run('git', ['show', target.revision + ':' + path], undefined, 10000, max),
+        ),
+      'profile',
+    );
+    return data;
+  }
+  const config = parseConfig((await tracked(root + '/freezeci.yaml')).toString());
+  if (config.kind !== 'current') reject('profile');
+  const { policy } = await resolvePolicy(config.value, config.locations);
+  const profile = definition.parse(JSON.parse((await tracked(root + '/profile.json')).toString()));
+  const source = await tracked(root + '/src/live.ts');
+  const lock = await tracked('pnpm-lock.yaml', 150000);
+  const capture = policy.capture;
+  requireCheck(
+    policy.project === target.project &&
+      policy.profile === target.project + '-pg17' &&
+      policy.data.schemaProfile === target.project + '-v1' &&
+      policy.data.credentialRef === 'test-db-reader' &&
+      policy.application.imageProfile === 'reviewed-build' &&
+      !policy.application.mocks.length &&
+      capture.framework === 'playwright' &&
+      capture.project === 'chromium' &&
+      capture.boundary === 'before-owned-cleanup' &&
+      /^[a-z]+$/.test(policy.data.service) &&
+      /^[a-z]+$/.test(policy.application.service) &&
+      (target.mode === 'local' || capture.ci === 'unexpected-failures'),
+    'profile',
+  );
+  const integration = await Promise.all(
+    ['fixture', 'rpc', 'config', 'reporter', 'sample.spec'].map(async (k) =>
+      sha(await tracked('playwright/live/' + k + '.ts')),
+    ),
+  );
+  const profileDigest = await fingerprint({
+    profile,
+    source: sha(source),
+    lock: sha(lock),
+    integration,
+    revision: target.revision,
+  });
+  const policyDigest = await fingerprint({ policy, profileDigest });
+  return {
+    target,
+    origin: o,
+    policy,
+    profile,
+    policyDigest,
+    profileDigest,
+    root,
+    source,
+    executionId: randomUUID(),
+  };
+}
+export type Enrollment = Awaited<ReturnType<typeof reviewTarget>>;

@@ -61,7 +61,7 @@ export async function describe(
     peak: specs.reduce((n, x) => n + sizeOnDisk(x.size), 0),
   };
 }
-function signed(bytes: Buffer, fixture: boolean) {
+export function signed(bytes: Buffer, fixture: boolean) {
   return Buffer.concat([
     Buffer.from(fixture ? 'freezeci.fixture/1\0' : 'freezeci.capture/1\0'),
     bytes,
@@ -74,6 +74,26 @@ export function find(s: Session, id: string) {
   return c;
 }
 export async function verifyCapture(s: Session, c: Capture) {
+  if (!c.fixture) {
+    const p = c.producer;
+    const op = p ? s.state.ops.get(p.grant) : undefined;
+    if (
+      !p ||
+      !op ||
+      op.action !== 'publish' ||
+      op.request.target !== c.id ||
+      op.request.projectId !== c.project ||
+      op.request.policyDigest !== c.policy ||
+      op.selection !== sha(p.key) ||
+      op.payload !== p.attempt ||
+      !authenticated(
+        p.key,
+        Buffer.from('freezeci.producer/1/' + op.digest + '/' + c.manifest),
+        p.signature,
+      )
+    )
+      fail('untrusted');
+  }
   const pub = s.ring.public[c.signer];
   if (!pub) fail('untrusted');
   if (s.ring.revoked.includes(c.signer)) fail('revoked');
@@ -92,6 +112,14 @@ export async function verifyCapture(s: Session, c: Capture) {
     specs.length !== c.parts.length
   )
     fail('corrupt');
+  if (
+    !c.fixture &&
+    (!c.producer ||
+      doc.attempt.origin.checkout !== c.producer.revision ||
+      (doc.build.state === 'verified' &&
+        (doc.build.image !== c.producer.image || doc.build.config !== c.producer.config)))
+  )
+    fail('untrusted');
   for (const expected of specs) {
     const part = c.parts.find((p) => p.component === expected.component);
     if (
@@ -120,7 +148,7 @@ export async function inspect(s: Session, c: Capture) {
     investigation: c.investigation,
     manifest: c.manifest,
     signer: c.signer,
-    origin: c.fixture ? 'generated-fixture' : 'signed-original',
+    origin: c.fixture ? 'generated-fixture' : 'synthetic-application',
     completeness: c.completeness,
     status,
     executable: false,

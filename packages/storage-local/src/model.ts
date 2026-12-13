@@ -13,6 +13,17 @@ export type Capture = {
   signer: string;
   signature: string;
   fixture: boolean;
+  producer?: {
+    key: string;
+    grant: string;
+    signature: string;
+    image: string;
+    config: string;
+    attempt: string;
+    worker: number;
+    shard: string;
+    revision: string;
+  };
   completeness: 'complete' | 'partial' | 'failed';
   parts: BlobRef[];
 };

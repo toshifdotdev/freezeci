@@ -16,7 +16,13 @@ export type ObjectSpec = {
   size: number;
   scope: string;
 };
-export type BlobRef = ObjectSpec & { file: string; epoch: number; wrapped: string; wire: string };
+export type BlobRef = ObjectSpec & {
+  streaming?: true;
+  file: string;
+  epoch: number;
+  wrapped: string;
+  wire: string;
+};
 const context = (obj: ObjectSpec & { file: string }) =>
   'freezeci/object/1/' + JSON.stringify([obj.file, obj.role, obj.scope, obj.hash, obj.size]);
 export function rewrap(r: Ring, obj: BlobRef) {
@@ -33,14 +39,24 @@ export function rewrap(r: Ring, obj: BlobRef) {
 }
 export const objectName = (operation: string, spec: ObjectSpec) =>
   sha(JSON.stringify([operation, spec.component, spec.hash]));
+function frameContext(obj: BlobRef | (ObjectSpec & { file: string; streaming?: true })) {
+  return obj.streaming
+    ? 'freezeci/stream/1/' + JSON.stringify([obj.file, obj.role, obj.scope])
+    : context(obj);
+}
 export async function store(
   root: string,
   r: Ring,
   descriptor: ObjectSpec,
   stream: Source,
   operation: string,
+  streaming = false,
 ) {
-  const obj = { ...descriptor, file: objectName(operation, descriptor) };
+  const obj = {
+    ...descriptor,
+    ...(streaming ? { streaming: true as const } : {}),
+    file: objectName(operation, descriptor),
+  };
   const key = secret(),
     path = join(root, 'staging', operation + '-' + obj.file);
   const fd = create(path);
@@ -51,7 +67,7 @@ export async function store(
     index = 0;
   const buffer = Buffer.alloc(block);
   function push(chunk: Buffer, final = false) {
-    const encrypted = seal(key, chunk, context(obj) + '/' + index++ + '/' + Number(final));
+    const encrypted = seal(key, chunk, frameContext(obj) + '/' + index++ + '/' + Number(final));
     write(fd, encrypted);
     wire.update(encrypted);
   }
@@ -78,7 +94,12 @@ export async function store(
         }
       }
     }
-    if (count !== obj.size || digest.digest('hex') !== obj.hash) fail('corrupt');
+    const actual = digest.digest('hex');
+    if (streaming) {
+      if (!count) fail('incomplete');
+      obj.hash = actual;
+      obj.size = count;
+    } else if (count !== obj.size || actual !== obj.hash) fail('corrupt');
     if (offset) push(buffer.subarray(0, offset));
     push(Buffer.alloc(0), true);
     fsyncSync(fd);
@@ -110,6 +131,7 @@ export function verifyObject(
   r: Ring,
   obj: BlobRef,
   path = join(root, 'objects', obj.file),
+  inspectBlock?: (plain: Buffer) => void,
 ) {
   const key = unseal(wrapping(r, obj.epoch), Buffer.from(obj.wrapped, 'hex'), context(obj));
   const total = sizeOnDisk(obj.size);
@@ -127,8 +149,9 @@ export function verifyObject(
         n = Math.min(remain, block);
       const data = exact(h.fd, n + 28);
       wire.update(data);
-      const plain = unseal(key, data, context(obj) + '/' + i++ + '/' + Number(final));
+      const plain = unseal(key, data, frameContext(obj) + '/' + i++ + '/' + Number(final));
       digest.update(plain);
+      if (!final) inspectBlock?.(plain);
       if (obj.role === 'manifest') out.push(plain);
       else plain.fill(0);
       if (final) break;

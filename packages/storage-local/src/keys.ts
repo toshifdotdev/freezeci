@@ -34,7 +34,7 @@ export function unseal(key: Buffer, data: Buffer, context: string) {
     fail('corrupt');
   }
 }
-function pair() {
+export function pair() {
   const key = generateKeyPairSync('ed25519');
   const pub = key.publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
   return {
