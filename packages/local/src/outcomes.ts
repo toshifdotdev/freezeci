@@ -203,6 +203,15 @@ export function failure(
     next = advice[error.issue];
   } else if (error instanceof StorageError) next = problem(error).action;
   else if (!groups.some((g) => g[2].includes(reason))) reason = 'internal';
+  if (reason === 'receipt-recovery') {
+    why =
+      'Part of the operation may already be committed. Inspect active and inactive generations before recovery.';
+    next = 'freezeci env resources';
+  }
+  if (command === 'rerun' && reason === 'provenance') {
+    why = 'Cannot run the selected test with the verified build, seed, checkout and browser.';
+    next = 'Restore the reviewed checkout and inspect the operation receipt.';
+  }
   if (reason === 'ambiguous') {
     why = 'More than one item matches that name or prefix.';
     next = 'Run freezeci list or freezeci env list and choose an exact ID.';
@@ -250,6 +259,20 @@ export function failure(
   });
 }
 export function outcomeOf(command: string, id: string, v: LiveResult): Response {
+  if ('payload' in v && 'issue' in v) {
+    const observed = v.payload.exit as { kind: string; code?: number; signal?: string } | undefined;
+    const exit =
+      observed?.kind === 'exit'
+        ? observed.code
+        : observed?.kind === 'signal'
+          ? 128 + (constants.signals[observed.signal as keyof typeof constants.signals] ?? 2)
+          : undefined;
+    if (v.issue) {
+      const r = failure(command, id, new Rejection(v.issue), true, v);
+      return { ...r, exit: exit ?? r.exit };
+    }
+    return success(command, id, v, 'complete', exit ?? 0);
+  }
   if ('child' in v) {
     const child = v.child;
     const exit =

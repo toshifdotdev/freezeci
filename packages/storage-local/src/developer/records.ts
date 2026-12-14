@@ -220,8 +220,21 @@ export function push(s: Session, event: Notice) {
     const item = get(s, event.operation);
     if (item?.kind !== 'operation' || item.result || event.sequence !== item.events.length + 1)
       fail('conflict');
-    item.events.push(event);
-    item.result = event.result;
+    // Never retain row contents or private finding text in watchable activity.
+    const sensitive = [
+      'db rows',
+      'db query',
+      'env compare',
+      'checkpoint compare',
+      'finding list',
+      'finding record',
+    ].includes(item.command);
+    const retained =
+      event.result && sensitive
+        ? { ...event, result: { ...event.result, data: { redacted: true } } }
+        : event;
+    item.events.push(retained);
+    item.result = retained.result;
     put(s, item);
     return item.cancel;
   });

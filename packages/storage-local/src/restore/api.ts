@@ -33,7 +33,10 @@ function prepare(input: Experiment, s: Session) {
   demand(
     !w.slot &&
       !w.pending &&
-      ![...s.state.work.values()].some((v) => v.slot && v.copy === w.copy && v.phase !== 'removed'),
+      (input.action === 'inspect' ||
+        ![...s.state.work.values()].some(
+          (v) => v.slot && v.copy === w.copy && v.phase !== 'removed',
+        )),
     'busy',
   );
   if (input.action === 'promote') demand(!w.dirty && !w.build, 'authority');

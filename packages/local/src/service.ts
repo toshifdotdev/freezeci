@@ -29,6 +29,8 @@ import {
   overview,
   investigations,
   copies,
+  checkpoints,
+  resourceList,
   activity,
   events,
   recovery,
@@ -378,6 +380,10 @@ export function openService(options: LocalOptions = {}) {
         await sleep(500, undefined, { signal }).catch(() => undefined);
       }
     },
+    checkpoints: (filters: Filters = {}, opt: Call = {}) =>
+      read('checkpoint list', opt, () => checkpoints(store, filters)),
+    resources: (filters: Filters = {}, opt: Call = {}) =>
+      read('env resources', opt, () => resourceList(store, filters)),
     recover: (id: string, opt: Call = {}) =>
       read(
         'operation recover',

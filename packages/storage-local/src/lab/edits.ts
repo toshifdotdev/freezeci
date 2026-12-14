@@ -12,7 +12,14 @@ export function editScope(p: Profile, edit: Edit) {
   return {
     table: sales ? 'sales.orders' : 'warehouse.inventory',
     field: sales ? 'amount_cents' : 'available',
-    row: edit.kind === 'update' ? 'original' : 'debug-' + edit.key,
+    row:
+      edit.kind === 'update'
+        ? sales
+          ? 'original'
+          : '77'
+        : sales
+          ? 'debug-' + edit.key
+          : String(1000 + edit.key),
     current: edit.kind === 'insert' ? null : edit.before,
     proposed: edit.kind === 'delete' ? null : edit.kind === 'insert' ? edit.value : edit.after,
     expectedRows: 1,
@@ -76,6 +83,7 @@ export function prepareEdit(p: Profile, rows: Rows, edit: Edit) {
 // A pending catalog record fences every other operation on this generation.
 // A row lock orders rollback reconciliation against a statement already in flight.
 export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit: Edit) {
+  await control(w);
   const change = prepareEdit(p, rows, edit);
   c.check();
   w.revision = (w.revision ?? 0) + 1;
@@ -102,6 +110,7 @@ export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit
  INSERT INTO fz_control.edits VALUES ('${c.id}','${c.digest}',${w.revision},'open');COMMIT`;
   try {
     await query(w.db, setup);
+    demand(await control(w), 'permissions');
     w.pending.armed = true;
     checkpoint(c.s, w, 'mutation-armed');
     c.check();
@@ -126,6 +135,28 @@ export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit
   progress.getStore()?.('witness');
   return reconcileEdit(c, w, p);
 }
+async function control(w: Work) {
+  const status = await query(
+    w.db,
+    `SELECT CASE WHEN to_regnamespace('fz_control') IS NULL THEN 'absent'
+ WHEN EXISTS(SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname='fz_control' AND c.relname='edits' AND c.relkind='r' AND c.relpersistence='p'
+ AND c.relowner='postgres'::regrole AND n.nspowner=c.relowner AND NOT c.relrowsecurity
+ AND NOT c.relhastriggers AND NOT c.relhasrules AND NOT c.relhassubclass AND NOT c.relispartition
+ AND NOT EXISTS(SELECT FROM pg_policy WHERE polrelid=c.oid)
+ AND NOT EXISTS(SELECT FROM pg_roles WHERE rolname IN ('sample_app','sample_reader') AND
+ (has_schema_privilege(oid,n.oid,'USAGE,CREATE') OR has_table_privilege(oid,c.oid,'INSERT,SELECT,UPDATE,DELETE,TRUNCATE,TRIGGER')))
+ AND (SELECT string_agg(attname||':'||atttypid::regtype::text,',' ORDER BY attnum)='id:uuid,plan:text,revision:bigint,status:text'
+ AND bool_and(attnotnull AND NOT atthasdef AND NOT attisdropped AND attidentity='' AND attgenerated='' AND attacl IS NULL)
+ FROM pg_attribute WHERE attrelid=c.oid AND attnum>0)
+ AND (SELECT string_agg(contype::text||conkey::text,',' ORDER BY contype)='p{1},u{3}' AND bool_and(convalidated AND NOT condeferrable)
+ FROM pg_constraint WHERE conrelid=c.oid AND contype<>'n')
+ AND (SELECT count(*)=2 AND bool_and(indisvalid AND indisunique AND indexprs IS NULL AND indpred IS NULL) FROM pg_index WHERE indrelid=c.oid)
+ ) THEN 'trusted' ELSE 'blocked' END`,
+  );
+  demand(status === 'absent' || status === 'trusted', 'permissions');
+  return status === 'trusted';
+}
 function whereTicket(w: Work) {
   const t = w.pending;
   demand(
@@ -142,16 +173,16 @@ export async function reconcileEdit(c: Context, w: Work, p: Profile) {
   const t = w.pending;
   demand(t, 'state');
   await isolated(w, w.mode === 'full');
-  const has = await query(w.db, "select to_regclass('fz_control.edits') is not null");
-  const verdict =
-    has === 't'
-      ? await query(
-          w.db,
-          "BEGIN;SET LOCAL lock_timeout=4000;UPDATE fz_control.edits SET status=CASE WHEN status='open' THEN 'rolled-back' ELSE status END WHERE " +
-            whereTicket(w) +
-            ' RETURNING status;COMMIT',
-        )
-      : '';
+  demand((await checkSchema(w, p)) === w.schemaDigest, 'schema');
+  const has = await control(w);
+  const verdict = has
+    ? await query(
+        w.db,
+        "BEGIN;SET LOCAL lock_timeout=4000;UPDATE fz_control.edits SET status=CASE WHEN status='open' THEN 'rolled-back' ELSE status END WHERE " +
+          whereTicket(w) +
+          ' RETURNING status;COMMIT',
+      )
+    : '';
   demand(
     verdict === 'committed' ||
       verdict === 'rolled-back' ||

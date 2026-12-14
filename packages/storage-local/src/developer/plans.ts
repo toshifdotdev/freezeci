@@ -12,6 +12,9 @@ import {
   type Stage,
   Notice,
 } from '@freezeci/contracts/v1';
+import { Study, isStudy } from '@freezeci/contracts/v1';
+import { reviewStudy, investigate } from '../lab/operations.js';
+import { code, demand } from '../restore/types.js';
 import { restoring } from '../restore/api.js';
 import { progress, type Experiment } from '../restore/types.js';
 import { projects } from '../restore/profiles.js';
@@ -38,6 +41,48 @@ const admin = (a: Change): Command['action'] =>
   a.command === 'cleanup' ? 'remove' : (a.command.split(' ').at(-1) as Command['action']);
 async function prepare(o: Store, s: Session, a: Change, b: Seed) {
   const { id, scope, owner, created } = b;
+  if (isStudy(a.command)) {
+    const action = Study.parse(a);
+    try {
+      const plan = reviewStudy(s, action, id);
+      return {
+        ...plan,
+        run: (signal: AbortSignal) =>
+          locked(o.home, true, () =>
+            access(o, true, async (current) => {
+              const envelope = Envelope.parse(b);
+              validate(current, envelope);
+              demand(
+                canonical(plan.details) === canonical(reviewStudy(current, action, id).details),
+                'stale',
+              );
+              const check = () => {
+                const item = get(current, id);
+                demand(
+                  item?.kind === 'operation' &&
+                    item.digest === envelope.digest &&
+                    !item.cancel &&
+                    !signal.aborted,
+                  'cancelled',
+                );
+                demand(Date.now() >= created && Date.now() < envelope.expires, 'expiry');
+              };
+              return investigate({
+                s: current,
+                action,
+                id,
+                digest: envelope.digest,
+                signal,
+                expires: envelope.expires,
+                check,
+              });
+            }),
+          ),
+      };
+    } catch (error) {
+      throw new Rejection(code(error));
+    }
+  }
   if (a.command === 'capture run' || a.command === 'ci run') {
     const input: SampleOptions = {
       ...o,

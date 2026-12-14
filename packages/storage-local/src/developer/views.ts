@@ -152,6 +152,13 @@ export function investigations(o: Store, filters: Filters = {}) {
     return page(s, items, 'list', filters);
   });
 }
+import { resources, snapshots } from '../lab/operations.js';
+export function checkpoints(o: Store, f: Filters = {}) {
+  return access(o, false, async (s) => page(s, snapshots(s), 'checkpoints', f));
+}
+export function resourceList(o: Store, f: Filters = {}) {
+  return access(o, false, async (s) => page(s, resources(s), 'resources', f));
+}
 export function copies(o: Store, filters: Filters = {}) {
   return access(o, false, async (s) =>
     page(
@@ -199,6 +206,14 @@ export function recovery(o: Store, id: string) {
     const row = get(s, Id.parse(id));
     if (row?.kind !== 'operation') fail('unavailable');
     const w = s.state.work.get(row.scope);
+    if (w?.pending?.id === id) return { command: 'db reconcile' as const, target: w.copy };
+    const inactive = [...s.state.work.values()].find(
+      (v) =>
+        v.slot &&
+        v.phase !== 'removed' &&
+        (v.operation === id || v.copy === id || (v.copy === row.scope && w?.operation === id)),
+    );
+    if (inactive) return { command: 'env reconcile' as const, target: inactive.copy };
     if (w && w.operation === id && (!w.result || w.phase === 'attention'))
       return { command: 'env recover' as const, target: w.copy, generation: w.generation };
     const operation = [...s.state.ops.values()].find((item) => item.request.requestId === id);

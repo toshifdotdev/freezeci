@@ -224,6 +224,8 @@ export {
   overview,
   investigations,
   copies,
+  checkpoints,
+  resourceList,
   activity,
   events,
   recovery,
