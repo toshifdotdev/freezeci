@@ -153,7 +153,7 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
           owner: {
             home: 'fixture',
             target: pick[1]!,
-            project: 'synthetic',
+            project: '31cf5c24-4121-4d8a-9e63-c9a0f314c066',
             principal: randomUUID(),
             library: randomUUID(),
             machine: 'synthetic',
