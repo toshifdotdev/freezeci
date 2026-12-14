@@ -46,7 +46,7 @@ let current = '';
 const allowed = [
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
-  /^M182 (?:view|axe|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
+  /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage (?:parts [01] [01]|file [1-9]\d{0,2}(?: \d{1,6}){4})$/,
 ];
 for (const source of lines) {
@@ -163,8 +163,12 @@ try {
         once(
           new RegExp((label === 'compatibility' ? '^M18 browser ' : '^M182 view ') + width + ' '),
         );
-        if (label === 'paired') once(new RegExp('^M182 axe ' + width + ' 8 '));
+        if (label === 'paired') {
+          once(new RegExp('^M182 page ' + width + ' 50 '));
+          once(new RegExp('^M182 axe ' + width + ' 8 '));
+        }
       }
+    if (label === 'paired') once(/^M182 reconnect 3 /);
     if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
     if (label === 'live') {
       once(/^M182 isolated principals 2 projects 1 foreign reads 0$/);

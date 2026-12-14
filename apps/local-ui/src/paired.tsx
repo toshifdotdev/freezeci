@@ -357,7 +357,9 @@ export function Paired() {
         </header>
         <main id="main" tabIndex={-1} ref={main}>
           {view && scope.current ? (
-            <div ref={panel}>
+            // Masking is synchronous on loss of authority. Keep that hidden
+            // node out of the next public pairing render.
+            <div key="protected" ref={panel}>
               <Activity view={view} api={scope.current} />
             </div>
           ) : (

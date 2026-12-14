@@ -56,6 +56,16 @@ async function pair(page: Page, code: string) {
   await expect(input).toHaveCount(0);
   await expect(page.locator('main')).toBeFocused();
 }
+async function unpaired(page: Page) {
+  await page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
+  const input = page.getByLabel('Pairing code', { exact: true });
+  await expect(input).toBeVisible();
+  await expect(input).toBeEnabled();
+  await expect(input).toHaveValue('');
+  await expect(input).toBeFocused();
+  await expect(page.locator('.activity,.decision,.focus-record,.action-rail')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Pair tab', exact: true })).toBeEnabled();
+}
 async function clean(page: Page) {
   // Next 16.5.1 creates a live region using CSSOM after hydration. Pin its
   // exact host and shadow structure. No other element may carry a style.
@@ -205,9 +215,22 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     console.log('M182 phase browser-pair');
     const now = performance.now();
     const code = host.issue();
-    await pair(page, code);
+    const [firstPage] = await Promise.all([
+      page.waitForResponse(
+        (r) => r.url() === host.origin + '/local/v1/operations' && r.request().method() === 'GET',
+      ),
+      pair(page, code),
+    ]);
     const elapsed = Math.round(performance.now() - now);
     assert.equal(host.ids().length, 1);
+    assert.equal(firstPage.status(), 200);
+    assert(!firstPage.headers()['content-encoding']);
+    const bytes = (await firstPage.body()).length;
+    assert(bytes > 0 && bytes <= 262144);
+    assert.equal(bytes, Number(firstPage.headers()['content-length']));
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
     assert(!(await page.content()).includes(code));
     await clean(page);
     const first = await metrics(page);
@@ -221,6 +244,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     const action = (name: string) => page.getByRole('button', { name, exact: true });
     const rows = page.locator('ol li');
     await expect(rows).toHaveCount(50);
+    if (!audit) console.log('M182 page', width, await rows.count(), bytes);
     await action('Older records').click();
     await expect(rows).toHaveCount(1);
     await rows.first().getByRole('button').click();
@@ -274,7 +298,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     assert.deepEqual(issues, []);
     assert.equal(counts.length, scripts.size);
     await action('End session').click();
-    await page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
+    await unpaired(page);
+    await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
     assert.equal(host.ids().length, 0);
     await expect(rows).toHaveCount(0);
     if (!audit)
@@ -359,9 +384,11 @@ async function interruptions(browser: Browser) {
         await page.getByLabel('Terminal decision').waitFor();
         fixture.approve();
         let count = 0;
+        const retries: number[] = [];
         if (mode === 'disconnect') {
           await page.route('**/events', async (route) => {
             count++;
+            retries.push(performance.now());
             if (count <= 2) await route.abort();
             else await route.fallback();
           });
@@ -384,7 +411,13 @@ async function interruptions(browser: Browser) {
           assert.equal(fixture.tally().changes, 0);
         } else {
           await expect.poll(() => fixture.tally().changes).toBe(1);
-          if (mode === 'disconnect') await expect.poll(() => count, { timeout: 8000 }).toBe(3);
+          if (mode === 'disconnect') {
+            await expect.poll(() => count, { timeout: 8000 }).toBe(3);
+            const delays = retries.slice(1).map((v, i) => Math.ceil(v - retries[i]!));
+            assert.equal(delays.length, 2);
+            assert(delays[0]! >= 449 && delays[1]! >= 899);
+            console.log('M182 reconnect', count, ...delays);
+          }
           await expect(page.getByLabel('Selected operation')).toContainText('Queued');
           assert.equal(fixture.requests.length, 1);
         }
@@ -407,9 +440,10 @@ async function interruptions(browser: Browser) {
       } else if (mode === 'offline') await context.setOffline(true);
       else if (mode === 'trust') fixture.deny();
       else host.all();
-      await page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
-      await expect(page.locator('.activity')).toHaveCount(0);
-      await expect(page.getByLabel('Pairing code', { exact: true })).toHaveValue('');
+      await unpaired(page);
+      if (!['hidden', 'offline', 'freeze', 'history'].includes(mode)) {
+        assert.equal(host.ids().length, 0);
+      }
       assert(![...fixture.records.keys()].some((id) => page.url().includes(id)));
       assert.deepEqual(issues, []);
     } finally {
