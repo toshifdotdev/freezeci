@@ -189,9 +189,9 @@ it('Q2 matches the exact method catalogue, with no implicit HEAD, approval or ge
     const url = prefix + path.replace(':id', id);
     expect(route(url, verb)).toEqual({ name, id: path.includes(':id') ? id : '' });
     for (const v of ['HEAD', 'OPTIONS', 'PUT', 'PATCH'])
-      expect(() => route(url, v)).toThrow('Request refused');
+      expect(() => route(url, v)).toThrow(expect.objectContaining({ status: 405, code: 'method' }));
   }
-  const { http, fixture } = await host();
+  const { http, fixture, origin, server } = await host();
   for (const p of [
     'approve',
     'command',
@@ -206,10 +206,21 @@ it('Q2 matches the exact method catalogue, with no implicit HEAD, approval or ge
     expect(res.status).toBe(status);
     failure(res.text, status);
   }
-  await http
-    .head(prefix + 'version')
-    .set(base)
-    .expect(405);
+  // HEAD without Origin fails the metadata boundary first. Even an
+  // otherwise valid request cannot fall through to Express's GET route.
+  for (const [headers, status] of [
+    [base, 403],
+    [{ ...base, Origin: origin }, 405],
+  ] as const) {
+    const response = await http
+      .head(prefix + 'version')
+      .set(headers)
+      .expect(status);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.headers['access-control-allow-origin']).toBeUndefined();
+    expect(response.text ?? '').toBe('');
+  }
+  expect(server.ids()).toEqual([]);
   await http
     .options(prefix + 'version')
     .set(base)

@@ -10,16 +10,18 @@ import { build, state, sample, signer, row } from './fixture.ts';
 
 const id = randomUUID();
 function frame(sequence = 1): Wire['Frame'] {
+  // The producer serializes the validated frame in schema order. The
+  // consumer also accepts equivalent key orders in fragmented input.
   return {
+    v: 1,
     operation: id,
     stream: id,
     sequence,
-    v: 1,
-    cursor: token(),
     stage: 'authorized',
     elapsedMs: 1,
-    receiptId: null,
+    cursor: token(),
     terminal: false,
+    receiptId: null,
   };
 }
 const packet = (f: object) => Buffer.from('data: ' + JSON.stringify(f) + '\n\n');
@@ -28,7 +30,7 @@ it('Q7 reassembles fragmented byte streams and deduplicates resumes before termi
   const first = frame();
   const bytes = Buffer.concat([
     Buffer.from(': live\n\n'),
-    packet(first),
+    packet(Object.fromEntries(Object.entries(first).reverse())),
     packet(first),
     packet(last),
   ]);
