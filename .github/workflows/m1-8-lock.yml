@@ -1,0 +1,291 @@
+name: M1.8.1 lock measurement
+run-name: M1.8.1 lock measurement at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Independently reviewed full main SHA of the two-file preparation
+        required: true
+        type: string
+      approve:
+        description: Authorize one measurement only after confirming zero incremental cost
+        required: true
+        type: boolean
+        default: false
+
+# No source return. Only a size and digest may leave the disposable resolver.
+permissions:
+  contents: read
+concurrency:
+  group: m18-qualification
+  cancel-in-progress: false
+jobs:
+  measure:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.approve &&
+      github.run_attempt == '1' && github.ref == 'refs/heads/main' &&
+      inputs.revision == github.sha &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' && github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor &&
+      github.workflow_ref == 'toshifdotdev/freezeci/.github/workflows/m1-8-lock.yml@refs/heads/main' &&
+      github.workflow_sha == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Validate dispatch
+        env:
+          REVISION: ${{ inputs.revision }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REPOSITORY" = toshifdotdev/freezeci
+          test "$GITHUB_ACTOR" = toshifdotdev
+          test "$GITHUB_TRIGGERING_ACTOR" = "$GITHUB_ACTOR"
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" = "$GITHUB_SHA" ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /ci/m18-lock-inputs.json
+            /pnpm-lock.yaml
+            /.github/workflows/m1-8-lock.yml
+      - name: Bind the preparation to the reviewed baseline
+        run: |
+          base=9e3d3972c1e729b78d1be551dd7bbd0a4f4cdde3
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$base"
+          files=$(git diff --no-renames --name-status "$base" HEAD)
+          test "$files" = $'A\t.github/workflows/m1-8-lock.yml\nA\tci/m18-lock-inputs.json'
+          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json pnpm-lock.yaml; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            test "$(git ls-tree HEAD -- "$file" | cut -d ' ' -f1)" = 100644
+            test "$(stat -c %h "$file")" = 1
+          done
+          echo '42c8d2cbfb49b10622029dd6aaec23f124c966e522e78a3befa22476c3a902ea  ci/m18-lock-inputs.json' | sha256sum -c --status
+          echo 'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a  pnpm-lock.yaml' | sha256sum -c --status
+          test "$(stat -c %s pnpm-lock.yaml)" = 97914
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.23.2'
+          package-manager-cache: false
+      - name: Measure without installing project dependencies
+        timeout-minutes: 11
+        run: |
+          set -euo pipefail
+          umask 077
+          node_bin=$(command -v node)
+          test "$("$node_bin" --version)" = v22.23.2
+          temp=$(mktemp -d "$RUNNER_TEMP/fzlock.XXXXXXXX")
+          relay=
+          cleanup() {
+            if [[ -n "${relay:-}" ]]; then
+              kill "$relay" 2>/dev/null || true
+              wait "$relay" 2>/dev/null || true
+            fi
+            relay=
+            rm -rf -- "$temp"
+            test ! -e "$temp"
+          }
+          trap cleanup EXIT
+          trap 'exit 130' INT TERM
+          mkdir "$temp/home" "$temp/tool" "$temp/project" "$temp/tmp"
+          cp ci/m18-lock-inputs.json "$temp/inputs.json"
+          cp pnpm-lock.yaml "$temp/project/pnpm-lock.yaml"
+          cd "$temp"
+          clean=(/usr/bin/env -i PATH="$(dirname "$node_bin"):/usr/bin:/bin" HOME="$temp/home" TMPDIR="$temp/tmp" LANG=C.UTF-8)
+          # The exact CLI tarball, size and digest are bound to this revision.
+          # Recheck upstream integrity before approving any dispatch.
+          "${clean[@]}" /usr/bin/curl -q --proto '=https' --silent --fail --max-time 90 \
+            --max-filesize 33554432 --output tool.tgz https://registry.npmjs.org/pnpm/-/pnpm-10.34.10.tgz
+          test "$(stat -c %s tool.tgz)" = 4913888
+          echo 'd3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a  tool.tgz' | sha512sum -c --status
+          tar -xzf tool.tgz --strip-components=1 --no-same-owner --no-same-permissions -C tool
+          test -f tool/bin/pnpm.cjs
+          test ! -L tool/bin/pnpm.cjs
+
+          # Recreate only reviewed manifest bytes. Check the whole scratch tree
+          # after resolution, including empty directories and file types.
+          cat > inventory.mjs <<'NODE'
+          import assert from 'node:assert/strict';
+          import { dirname, join } from 'node:path';
+          import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+          const {schema, workspace, manifests} = JSON.parse(readFileSync('inputs.json','utf8'));
+          assert.equal(schema, 'freezeci.lock-inputs/1');
+          const root = manifests['package.json'];
+          assert.equal(root.packageManager, 'pnpm@10.34.10');
+          assert.deepEqual(root.engines, {node:'22.23.2',pnpm:'10.34.10'});
+          const tool = JSON.parse(readFileSync('tool/package.json','utf8'));
+          assert(tool.name === 'pnpm' && tool.version === '10.34.10');
+          const files = new Map([['pnpm-workspace.yaml', workspace]]);
+          const dirs = new Set();
+          const importers = [];
+          for (const [path, pkg] of Object.entries(manifests)) {
+            assert(/^(?:(?:apps|packages|examples|tools)\/[a-z0-9-]+\/)?package\.json$/.test(path));
+            assert(pkg.private === true);
+            assert(Object.keys(pkg).every(k => ['name','version','private','engines','packageManager','dependencies','devDependencies'].includes(k)));
+            for (const [name, pin] of Object.entries({...pkg.dependencies,...pkg.devDependencies})) {
+              assert(/^(@[a-z0-9-]+\/)?[a-z0-9._-]+$/.test(name));
+              assert(name.startsWith('@freezeci/') ? pin === 'workspace:*' : /^\d+\.\d+\.\d+$/.test(pin));
+            }
+            const dir = dirname(path);
+            importers.push(dir);
+            if (dir !== '.') {
+              dirs.add(dirname(dir));
+              dirs.add(dir);
+            }
+            files.set(path, JSON.stringify(pkg,null,2) + '\n');
+          }
+          assert.equal(importers.length,15);
+          if (process.argv[2] === 'prepare') {
+            for (const [name, bytes] of files) {
+              const path = join('project',name);
+              mkdirSync(dirname(path), {recursive:true});
+              writeFileSync(path, bytes, {flag:'wx'});
+            }
+          } else {
+            const lock = 'pnpm-lock.yaml';
+            const entries = readdirSync('project',{recursive:true,encoding:'utf8'});
+            assert.deepEqual(entries.sort(), [...dirs,...files.keys(),lock].sort());
+            for (const name of dirs) assert(lstatSync(join('project',name)).isDirectory());
+            for (const name of [...files.keys(),lock]) {
+              const path = join('project',name);
+              const st = lstatSync(path);
+              assert(st.isFile() && st.nlink === 1);
+              if (name !== lock) assert(readFileSync(path).equals(Buffer.from(files.get(name))));
+            }
+            const bytes = readFileSync(join('project',lock),'utf8');
+            assert(bytes.startsWith("lockfileVersion: '9.0'\n"));
+            assert(bytes.includes('\n  autoInstallPeers: false\n'));
+            const section = bytes.split('\nimporters:\n')[1].split('\npackages:\n')[0];
+            const names = [...section.matchAll(/^  (\S+):$/gm)].map(m => m[1]);
+            assert.deepEqual(names.sort(),importers.sort());
+          }
+          NODE
+          if ! "${clean[@]}" "$node_bin" inventory.mjs prepare >private 2>&1; then
+            echo 'Invalid tool or inert input inventory'
+            exit 1
+          fi
+
+          # Trust the pinned CLI. The namespace is an egress restriction,
+          # not a filesystem sandbox. A byte relay fixes the destination and
+          # the package manager verifies TLS. The relay cannot inspect content.
+          cat > relay.mjs <<'NODE'
+          import { createServer, connect } from 'node:net';
+          createServer(client => {
+            const upstream = connect(443, 'registry.npmjs.org');
+            const stop = () => {client.destroy(); upstream.destroy();};
+            client.on('error',stop).on('close',stop);
+            upstream.on('error',stop).on('close',stop);
+            client.pipe(upstream).pipe(client);
+          }).listen('registry.sock');
+          NODE
+          "${clean[@]}" "$node_bin" relay.mjs >relay.log 2>&1 &
+          relay=$!
+          for i in {1..50}; do
+            if test -S registry.sock; then break; fi
+            sleep 0.1
+          done
+          test -S registry.sock
+
+          cat > resolve.mjs <<'NODE'
+          import { createServer } from 'node:http';
+          import { connect } from 'node:net';
+          import { spawn } from 'node:child_process';
+          import { once } from 'node:events';
+          import { resolve } from 'node:path';
+          import assert from 'node:assert/strict';
+          let denied = false;
+          let connections = 0;
+          const proxy = createServer((req,res) => {denied = true; res.writeHead(403).end();});
+          proxy.on('connect',(req,socket,head) => {
+            if (req.url !== 'registry.npmjs.org:443') {
+              denied = true;
+              socket.destroy();
+              return;
+            }
+            const tunnel = connect('registry.sock', () => {
+              connections++;
+              socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+              if (head.length) tunnel.write(head);
+              socket.pipe(tunnel).pipe(socket);
+            });
+            const stop = () => {socket.destroy(); tunnel.destroy();};
+            tunnel.on('error',stop).on('close',stop);
+            socket.on('error',stop).on('close',stop);
+          });
+          proxy.listen(0,'127.0.0.1');
+          await once(proxy,'listening');
+          const endpoint = 'http://127.0.0.1:' + proxy.address().port;
+          const tool = resolve('tool/bin/pnpm.cjs');
+          async function run() {
+            const args = ['install','--lockfile-only','--ignore-scripts','--strict-peer-dependencies',
+              '--config.ignore-pnpmfile=true','--config.manage-package-manager-versions=false',
+              '--config.auto-install-peers=false','--config.registry=https://registry.npmjs.org/',
+              '--no-frozen-lockfile'];
+            const child = spawn(process.execPath,[tool,...args],{
+              cwd:'project',stdio:['ignore','inherit','inherit'],
+              env:{...process.env,CI:'true',HTTPS_PROXY:endpoint,HTTP_PROXY:endpoint,
+                npm_config_https_proxy:endpoint,npm_config_userconfig:resolve('home/user.ini'),
+                npm_config_globalconfig:resolve('home/global.ini'),npm_config_ignore_scripts:'true',
+                npm_config_update_notifier:'false',
+                npm_config_store_dir:resolve('store'),XDG_CACHE_HOME:resolve('cache')}
+            });
+            const [code,signal] = await once(child,'exit');
+            assert(code === 0 && !signal && !denied && connections > 0);
+          }
+          await run();
+          process.exit(0);
+          NODE
+
+          # Isolate the network and PID view. Drop privileges before node.
+          if ! sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- /bin/bash -euc '
+            /usr/sbin/ip link set lo up
+            routes=$(/usr/sbin/ip route show default)
+            test -z "$routes"
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH="$3" HOME="$4/home" TMPDIR="$4/tmp" LANG=C.UTF-8 "$5" resolve.mjs
+          ' bash "$(id -u)" "$(id -g)" "$(dirname "$node_bin"):/usr/bin:/bin" "$temp" "$node_bin" >private 2>&1; then
+            # Report only fixed categories, never raw package or registry diagnostics.
+            if grep -Fq 'ERR_PNPM_PEER_DEP_ISSUES' private; then
+              echo 'Resolution blocked by peer constraints'
+            elif grep -Fq 'ERR_PNPM_NO_MATCHING_VERSION' private; then
+              echo 'A required version could not be resolved'
+            else
+              echo 'Registry isolation or strict dependency resolution failed'
+            fi
+            exit 1
+          fi
+          if ! "${clean[@]}" "$node_bin" inventory.mjs verify >private 2>&1; then
+            echo 'Unexpected output inventory, importers or lock settings'
+            exit 1
+          fi
+          lock=project/pnpm-lock.yaml
+          size=$(stat -c %s "$lock")
+          digest=$(sha256sum "$lock" | cut -d' ' -f1)
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+          test "$digest" != d378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a
+          test "$digest" != 47254cbd463e8f2e37408f54d9d488dc708df8aacfc29f8d68da3069ead71ab8
+          if (( size > 150000 )); then
+            printf 'M18 blocked by size limit. Bytes %s sha256 %s\n' "$size" "$digest"
+            exit 1
+          fi
+          cd "$GITHUB_WORKSPACE"
+          cleanup
+          trap - EXIT INT TERM
+          printf 'M18 measurement only. Bytes %s sha256 %s\n' "$size" "$digest"
+      # Approval gates can skip the job. Require a successful measurement
+      # step, this final check and actual job success before using the result.
+      - name: Check the checkout was untouched
+        if: always()
+        run: |
+          status=$(git status --porcelain=v1 -uall)
+          test -z "$status"
