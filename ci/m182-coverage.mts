@@ -228,6 +228,7 @@ const runner = resolve('node_modules/.bin/vitest');
 let complete = false;
 let componentsComplete = false;
 let componentFailure: unknown;
+let suiteEnd = 0;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
@@ -311,6 +312,8 @@ try {
           .sort(),
       ) === JSON.stringify(manifest.files);
   }
+  // Snapshot the byte boundary before importing any component-host code.
+  suiteEnd = lstatSync(recording).size;
   if (process.env.FREEZECI_M182_TIER !== 'fast') {
     try {
       const { exercise } = await import('./m182-components.mts');
@@ -333,14 +336,25 @@ try {
 }
 assert(lstatSync(recording).size < 16777216);
 const hits = new Set<number>(browserHits);
-for (const id of readFileSync(recording, 'utf8').trim().split('\n')) {
-  assert(/^\d+$/.test(id) && Number(id) < count());
-  hits.add(Number(id));
+const record = readFileSync(recording);
+assert(suiteEnd <= record.length && (suiteEnd === 0 || record[suiteEnd - 1] === 10));
+function partition(bytes: Buffer) {
+  const seen = new Set<number>();
+  if (bytes.length)
+    for (const id of bytes.toString().trim().split('\n')) {
+      assert(/^\d+$/.test(id) && Number(id) < count());
+      hits.add(Number(id));
+      seen.add(Number(id));
+    }
+  return seen;
 }
+assert(record.length > 0);
+const suiteHits = partition(record.subarray(0, suiteEnd));
+const hostHits = partition(record.subarray(suiteEnd));
 const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
 console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
 let shortfalls = 0;
-function measure(name: string, scope: string[], minimum?: number) {
+function tally(scope: string[], observedHits: Set<number>) {
   const paths = new Set(scope);
   const lines = new Set<string>(),
     observed = new Set<string>();
@@ -350,16 +364,20 @@ function measure(name: string, scope: string[], minimum?: number) {
     if (!paths.has(site.file)) continue;
     if (site.kind === 'branch') {
       branches++;
-      if (hits.has(i)) covered++;
+      if (observedHits.has(i)) covered++;
     } else {
       const key = site.file + '#' + site.line;
       lines.add(key);
-      if (hits.has(i)) observed.add(key);
+      if (observedHits.has(i)) observed.add(key);
     }
   }
-  console.log('M182 coverage', name, observed.size, lines.size, covered, branches);
+  return [observed.size, lines.size, covered, branches] as const;
+}
+function measure(name: string, scope: string[], minimum?: number) {
+  const counts = tally(scope, hits);
+  console.log('M182 coverage', name, ...counts);
   if (minimum !== undefined) {
-    const [num, den] = name === 'all' ? [observed.size, lines.size] : [covered, branches];
+    const [num, den] = name === 'all' ? [counts[0], counts[1]] : [counts[2], counts[3]];
     if (!den || num * 100 < den * minimum) shortfalls++;
   }
 }
@@ -371,16 +389,19 @@ for (const id of packageIds)
 for (const [tag, min] of Object.entries(totals))
   measure(tag, tag === 'all' ? files : input[tag]!, min);
 console.log('M182 coverage gates', files.length, shortfalls);
+// Diagnostic partition only. Retain the existing union as the sole gate.
+console.log('M182 coverage sources', nodes.size, original.size, browser.size);
+console.log('M182 coverage suite', ...tally(files, suiteHits));
+console.log('M182 coverage host', ...tally(files, hostHits));
+console.log('M182 coverage components', ...tally(files, browserHits));
 if (shortfalls) {
-  // 1-based ordinal in the sorted, tracked manifest. Bounded per-file
-  // counts make gaps actionable without returning source or coverage files.
-  for (const [i, file] of files.entries()) {
-    if (
-      /^(?:apps\/(?:local-api\/src|local-ui\/src|cli\/src\/(?:companion|ui)\.ts)|packages\/(?:local\/src\/dashboard\/|contracts\/src\/local-web\/|storage-local\/src\/developer\/))/.test(
-        file,
-      )
-    )
-      measure('file ' + (i + 1), [file]);
+  // Return only bounded counts grouped by one-based ordinal in the approved inventory.
+  // Four files per row keeps all 110 entries within the existing reporter budget.
+  assert.equal(files.length, 110);
+  for (let i = 0; i < files.length; i += 4) {
+    const values = files.slice(i, i + 4).flatMap((file) => tally([file], hits));
+    assert(values.every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 999999));
+    console.log('M182 coverage rows', i + 1, ...values);
   }
 }
 if (componentFailure) throw componentFailure;

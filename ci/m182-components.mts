@@ -175,23 +175,100 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           host.all();
           assert.deepEqual(host.ids(), []);
         } else {
-          await button('Open details').click();
+          const trigger = button('Open details');
+          const opener = await trigger.elementHandle();
+          assert(opener);
+          await trigger.click();
           const dialog = page.getByRole('dialog');
           await dialog.waitFor();
+          const native = await page.locator('dialog').elementHandle();
+          assert(native);
+          assert(await native.evaluate((el) => el.isConnected && el.matches('dialog[open]:modal')));
+          const close = button('Close details');
+          await expect(close).toBeFocused();
+          console.log('M182 focus opened');
           await dialog.evaluate((el) => el.dispatchEvent(new Event('close')));
           await expect(dialog).toBeVisible();
-          await expect(button('Close details')).toHaveCount(1);
-          await button('Close details').click();
+          await expect(close).toHaveCount(1);
+          assert(await native.evaluate((el) => el.isConnected && el.matches('dialog[open]:modal')));
+          console.log('M182 focus stale');
+          const event = await native.evaluateHandle((el) => {
+            const result = { closed: false };
+            el.addEventListener(
+              'close',
+              (e) => {
+                result.closed = e.isTrusted && !el.hasAttribute('open');
+              },
+              { once: true },
+            );
+            return result;
+          });
+          await close.click();
           await expect(page.getByRole('dialog')).toHaveCount(0);
+          // The role disappears on native close, possibly ahead of React teardown.
+          const early = await page.evaluate(
+            ([el, btn, info]) => [el.isConnected, info.closed, document.activeElement === btn],
+            [native, opener, event] as const,
+          );
+          console.log('M182 focus hidden', ...early.map(Number));
+          await expect(page.locator('dialog')).toHaveCount(0);
+          assert(await native.evaluate((el) => !el.isConnected && !el.hasAttribute('open')));
+          assert(await event.evaluate((result) => result.closed));
+          console.log('M182 focus detached');
+          await expect(trigger).toBeFocused();
+          assert(await opener.evaluate((el) => el.isConnected && document.activeElement === el));
+          console.log('M182 focus restored');
           const divider = page.getByRole('separator');
+          await expect(divider).toHaveAttribute('aria-orientation', 'vertical');
+          const bar = await divider.elementHandle();
+          assert(bar);
+          const inspect = async (stage: 'before' | 'narrow' | 'wide') => {
+            const state = await page.evaluate(
+              ([el, btn]) => {
+                const box = el.getBoundingClientRect();
+                return [
+                  el.isConnected,
+                  el === document.querySelector('[role="separator"]'),
+                  document.activeElement === el,
+                  document.activeElement === btn,
+                  document.hasFocus(),
+                  el.getAttribute('aria-orientation') === 'horizontal',
+                  box.width > 0 && box.height > 0,
+                  document.styleSheets.length > 1,
+                ];
+              },
+              [bar, opener] as const,
+            );
+            console.log('M182 focus', stage, ...state.map(Number));
+            assert(state[0] && state[1] && state[4]);
+            assert.equal(state[5], stage === 'narrow');
+            assert(stage === 'wide' ? state[3] : state[2]);
+          };
           await divider.focus();
+          try {
+            await expect(divider).toBeFocused();
+          } finally {
+            await inspect('before');
+          }
           await page.setViewportSize({ width: 320, height: 760 });
-          await expect(page.getByText(/up and down/)).toHaveCount(1);
-          await expect(divider).toBeFocused();
-          await button('Open details').focus();
+          try {
+            await expect(page.getByText(/up and down/)).toHaveCount(1);
+            await expect(divider).toHaveAttribute('aria-orientation', 'horizontal');
+            await expect(divider).toBeFocused();
+          } finally {
+            await inspect('narrow');
+          }
+          // Begin a separate trigger-preservation case only after divider success.
+          await trigger.focus();
+          await expect(trigger).toBeFocused();
           await page.setViewportSize({ width: 1024, height: 760 });
-          await expect(page.getByText(/left and right/)).toHaveCount(1);
-          await expect(button('Open details')).toBeFocused();
+          try {
+            await expect(page.getByText(/left and right/)).toHaveCount(1);
+            await expect(divider).toHaveAttribute('aria-orientation', 'vertical');
+            await expect(trigger).toBeFocused();
+          } finally {
+            await inspect('wide');
+          }
         }
         const ids: number[] = await page.evaluate(() =>
           Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),

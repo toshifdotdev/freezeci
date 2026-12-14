@@ -47,7 +47,14 @@ const allowed = [
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
-  /^M182 coverage (?:parts [01] [01]|file [1-9]\d{0,2}(?: \d{1,6}){4})$/,
+  /^M182 coverage parts [01] [01]$/,
+  /^M182 coverage (?:suite|host|components)(?: \d{1,6}){4}$/,
+  /^M182 coverage sources 110 \d{1,3} \d{1,3}$/,
+  /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
+  /^M182 coverage rows 109(?: \d{1,6}){8}$/,
+  /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
+  /^M182 memory (?:before|after) [0-2](?: \d{1,12}){7}$/,
+  /^M182 memory (?:activity(?: \d{1,6}){4}|operations(?: \d{1,6}){2})$/,
 ];
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
@@ -60,6 +67,8 @@ for (const source of lines) {
     if (line.includes('Unsafe static export')) notes.add('export inventory');
     if (line.includes('Next changed project settings')) notes.add('export settings');
   }
+  if (line.startsWith('M182 memory ') && label !== 'live') continue;
+  if (/^M182 (?:focus|coverage) /.test(line) && label !== 'coverage') continue;
   if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
   if (
     /^M182 (?:contrast (?:Frost|Carbon|System) (?:quiet-action|action|activity|decision|feedback|focus-record|topline|intro|other)|phase (?:status-(?:untrusted|corrupt|conflict|revoked|denied|busy|unavailable|locked|backup-stale|other)|drop-[0-6]|browser-(?:pair|review)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed)|mutation-stage [0-5] (?:worker|transform|report|selection|assertion))$/.test(
@@ -173,6 +182,11 @@ try {
     if (label === 'paired') once(/^M182 reconnect 3 /);
     if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
     if (label === 'live') {
+      for (const phase of ['before', 'after'])
+        for (const index of [0, 1, 2])
+          once(new RegExp('^M182 memory ' + phase + ' ' + index + ' '));
+      once(/^M182 memory activity /);
+      once(/^M182 memory operations /);
       once(/^M182 isolated principals 2 projects 1 foreign reads 0$/);
       for (const project of ['checkout', 'reservation']) {
         once(new RegExp('^M182 app inventory ' + project + ' restored$'));
@@ -183,6 +197,22 @@ try {
     }
     if (label === 'mutation') once(/^M182 mutation killed 6 total 6$/);
     if (label === 'coverage') {
+      once(/^M182 coverage sources /);
+      once(/^M182 coverage suite /);
+      once(/^M182 coverage host /);
+      once(/^M182 coverage components /);
+      if (process.env.FREEZECI_M182_TIER !== 'fast')
+        for (const tag of [
+          'opened',
+          'stale',
+          'hidden',
+          'detached',
+          'restored',
+          'before',
+          'narrow',
+          'wide',
+        ])
+          once(new RegExp('^M182 focus ' + tag + '( |$)'));
       once(
         process.env.FREEZECI_M182_TIER === 'fast'
           ? /^M182 coverage parts 1 0$/

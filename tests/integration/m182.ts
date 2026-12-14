@@ -109,7 +109,8 @@ async function disposed(origin: string) {
   });
   assert.equal(result, 'ECONNREFUSED');
 }
-async function terminal() {
+type Probe = 'before' | 'after';
+async function terminal(probe?: Probe) {
   const begin = performance.now();
   const proc = spawn('/usr/bin/script', ['-qefc', 'exec ' + command.join(' '), '/dev/null'], {
     stdio: 'pipe',
@@ -157,7 +158,7 @@ async function terminal() {
   try {
     origin = (await take(/Local address (http:\/\/127\.0\.0\.1:[0-9]+)\r?\n/))[1]!;
     const code = (await take(/Pairing code ([a-f0-9]{32}) /))[1]!;
-    boot.push(Math.ceil(performance.now() - begin));
+    if (!probe) boot.push(Math.ceil(performance.now() - begin));
     const kids = readFileSync('/proc/' + proc.pid + '/task/' + proc.pid + '/children', 'utf8')
       .trim()
       .split(/\s+/);
@@ -171,11 +172,39 @@ async function terminal() {
       assert.deepEqual(actual, command);
     }
     identity();
+    // Diagnostic hosts are owned foreground children, never arbitrary PIDs.
+    function resident() {
+      const owned = () => {
+        identity();
+        assert.equal(
+          readFileSync('/proc/' + proc.pid + '/task/' + proc.pid + '/children', 'utf8').trim(),
+          String(pid),
+        );
+      };
+      owned();
+      const status = readFileSync('/proc/' + pid + '/status', 'utf8');
+      owned();
+      const bytes = (name: 'RssAnon' | 'RssFile') => {
+        const rows = status.split('\n').filter((line) => line.startsWith(name + ':'));
+        assert.equal(rows.length, 1);
+        const value = /^Rss(?:Anon|File):\s+(\d{1,9}) kB$/.exec(rows[0]!);
+        assert(value);
+        return Number(value[1]) * 1024;
+      };
+      return [bytes('RssAnon'), bytes('RssFile')];
+    }
+    const samples: number[][] = [];
     async function sample() {
       write('memory');
       const fields = await take(/Memory (\d+) (\d+) (\d+) (\d+)\r?\n/);
       const children = readFileSync('/proc/' + pid + '/task/' + pid + '/children', 'utf8').trim();
-      stats.push([...fields.slice(1).map(Number), children ? children.split(/\s+/).length : 0]);
+      const values = [...fields.slice(1).map(Number), children ? children.split(/\s+/).length : 0];
+      if (!probe) stats.push(values);
+      else {
+        const row = [...values, ...resident()];
+        assert(row.every((n) => Number.isSafeInteger(n) && n >= 0 && n < 1e12));
+        samples.push(row);
+      }
     }
     return {
       origin,
@@ -183,6 +212,7 @@ async function terminal() {
       write,
       take,
       sample,
+      samples,
       async finish(kill = false) {
         if (!closed) {
           if (kill) {
@@ -438,7 +468,11 @@ async function principals() {
   }
 }
 async function cross() {
-  if (!other) return;
+  if (!other) {
+    assert.equal(profile, 'checkout');
+    return;
+  }
+  assert.equal(profile, 'reservation');
   const otherSelection = { project: 'checkout', capture: Id.parse(other) } as const;
   const otherApi = await openDispatch(options, otherSelection, {
     success: (request, data) => success('pin', request, data, 'complete'),
@@ -463,6 +497,13 @@ async function cross() {
     foreign = await otherApi.list();
   assert.equal(page.length, localPrior.length + 50);
   assert.equal(foreign.length, foreignPrior.length + 2);
+  console.log(
+    'M182 memory activity',
+    localPrior.length,
+    foreignPrior.length,
+    page.length,
+    foreign.length,
+  );
   const ids = new Set(page.map((v) => v.operation));
   assert(!foreign.some((v) => ids.has(v.operation)));
   for (const op of [crypto.randomUUID(), foreign[0]!.operation, foreign.at(-1)!.operation]) {
@@ -481,45 +522,79 @@ const started = performance.now();
 try {
   console.log('M182 phase live-scope');
   await principals();
-  await cross();
-  const open = async () => {
-    pty = await terminal();
+  const open = async (probe?: Probe) => {
+    pty = await terminal(probe);
     const t = pty;
     const context = await instance.newContext({ bypassCSP: false, serviceWorkers: 'block' });
-    const foreign: string[] = [];
-    await context.route('**/*', async (route) => {
-      const u = new URL(route.request().url());
-      if (u.origin !== t.origin || u.search || u.hash) {
-        foreign.push('origin');
-        await route.abort();
-        return;
-      }
-      await route.continue();
-    });
-    const page = await context.newPage();
-    page.setDefaultTimeout(12000);
-    page.on('pageerror', () => foreign.push('script'));
-    page.on('websocket', () => foreign.push('socket'));
-    await page.goto(t.origin);
-    await page.getByText('Frost', { exact: true }).click();
-    await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
-    const begin = performance.now();
-    await page.getByLabel('Pairing code', { exact: true }).fill(t.code);
-    await button(page, 'Pair tab').click();
-    await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
-    pairTime.push(Math.ceil(performance.now() - begin));
-    assert(!foreign.length);
-    return {
-      t,
-      page,
-      close: async (kill = false) => {
-        await t.finish(kill);
-        pty = undefined;
-        await context.close();
-        assert(!foreign.length);
-      },
-    };
+    let opened = false;
+    try {
+      const foreign: string[] = [];
+      await context.route('**/*', async (route) => {
+        const u = new URL(route.request().url());
+        if (u.origin !== t.origin || u.search || u.hash) {
+          foreign.push('origin');
+          await route.abort();
+          return;
+        }
+        await route.continue();
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(12000);
+      page.on('pageerror', () => foreign.push('script'));
+      page.on('websocket', () => foreign.push('socket'));
+      await page.goto(t.origin);
+      await page.getByText('Frost', { exact: true }).click();
+      await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
+      const begin = performance.now();
+      await page.getByLabel('Pairing code', { exact: true }).fill(t.code);
+      await button(page, 'Pair tab').click();
+      await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
+      if (!probe) pairTime.push(Math.ceil(performance.now() - begin));
+      assert(!foreign.length);
+      opened = true;
+      return {
+        t,
+        page,
+        close: async (kill = false) => {
+          try {
+            await t.finish(kill);
+            pty = undefined;
+          } finally {
+            await context.close();
+          }
+          assert(!foreign.length);
+        },
+      };
+    } finally {
+      // Unsuccessful setup leaves the terminal to the outer teardown.
+      if (!opened) await context.close();
+    }
   };
+  if (profile === 'reservation') {
+    const operations = async () => (await lib.operations()).length;
+    const original = await operations();
+    const measure = async (side: Probe) => {
+      const host = await open(side);
+      try {
+        for (let i = 0; i < 3; i++) {
+          await delay(1000);
+          await host.t.sample();
+        }
+      } finally {
+        await host.close();
+      }
+      assert.equal(host.t.samples.length, 3);
+      assert.equal(await operations(), original);
+      assert.deepEqual(await lib.list(), baseline);
+      assert(!stats.length && !boot.length && !pairTime.length);
+      // RSS, external, resources, used heap, children, anonymous and file RSS.
+      for (const [i, row] of host.t.samples.entries()) console.log('M182 memory', side, i, ...row);
+    };
+    await measure('before');
+    await cross();
+    await measure('after');
+    console.log('M182 memory operations', original, await operations());
+  } else await cross();
   console.log('M182 phase live-tty');
   const a = await open();
   for (let i = 0; i < 3; i++) {
@@ -659,6 +734,7 @@ try {
   assert.deepEqual(await lib.list(), baseline);
   const max = (list: number[]) => Math.max(...list);
   const column = (i: number) => stats.map((a) => a[i]!);
+  assert.equal(stats.length, 6);
   const idle = column(0)
     .slice(-3)
     .sort((a, b) => a - b)[1]!;
