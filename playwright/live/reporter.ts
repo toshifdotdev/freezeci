@@ -27,6 +27,14 @@ export default class ReporterBridge implements Reporter {
         status: result.status,
         expected: test.expectedStatus,
         attachment: state,
+        check:
+          result.status === 'failed' &&
+          result.errors.length === 1 &&
+          result.steps.some(
+            (step) => step.category === 'expect' && step.error && step.title.includes('toBe'),
+          )
+            ? 'main-text'
+            : 'unknown',
       }).catch(() => undefined),
     );
   }

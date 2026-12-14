@@ -35,6 +35,7 @@ export const event = z.discriminatedUnion('kind', [
     key: identity,
     status,
     expected,
+    check: z.enum(['unknown', 'main-text']).optional(),
     attachment: z.enum(['excluded', 'unsupported', 'missing', 'invalid']),
   }),
 ]);
@@ -70,7 +71,12 @@ export function join(before: Before | undefined, report: Report | undefined) {
     schema: 'freezeci.outcome/1',
     status: report.status,
     expected: report.expected,
-    assertion: 'unknown',
+    assertion:
+      report.status === 'failed' && report.check === 'main-text'
+        ? 'mismatch'
+        : report.status === 'passed'
+          ? 'matched'
+          : 'unknown',
   });
 }
 export function register(reports: Map<string, Report>, next: Report) {

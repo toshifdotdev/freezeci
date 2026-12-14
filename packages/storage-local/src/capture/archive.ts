@@ -38,7 +38,7 @@ function equal(x: unknown, y: unknown) {
 function check(ok: unknown): asserts ok {
   requireCheck(ok, 'archive');
 }
-export async function prepare(e: Enrollment, dir: string) {
+export async function prepare(e: Enrollment, dir: string, approvedOriginal?: string) {
   const versionLine = await docker([
     'version',
     '--format',
@@ -60,7 +60,7 @@ export async function prepare(e: Enrollment, dir: string) {
       equal(base.RootFS.Layers, baseDiffIds),
     'identity',
   );
-  const bundle = await run(
+  let bundle = await run(
     resolve('node_modules/.bin/esbuild'),
     [
       e.root + '/src/live.ts',
@@ -79,6 +79,10 @@ export async function prepare(e: Enrollment, dir: string) {
     bundle.length > 0 && readFileSync(e.root + '/src/live.ts').equals(e.source),
     'identity',
   );
+  if (approvedOriginal !== undefined) {
+    requireCheck(sha(bundle) === approvedOriginal, 'identity');
+    bundle = Buffer.concat([Buffer.from("process.env.VARIANT='retry';\n"), bundle]);
+  }
   const ctx = join(dir, 'build');
   mkdirSync(ctx, { mode: 0o700 });
   writeFileSync(join(ctx, 'Dockerfile'), recipe, { mode: 0o600 });

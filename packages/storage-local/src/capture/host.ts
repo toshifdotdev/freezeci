@@ -59,11 +59,12 @@ export function childResult(code: number | null, signal: NodeJS.Signals | null):
   if (signal) return { kind: 'signal', signal };
   return code === null ? { kind: 'unknown' } : { kind: 'exit', code };
 }
-async function child(
+export async function child(
   e: Enrollment,
   dir: string,
   socket: string,
   signal: AbortSignal,
+  view?: 'preview' | 'interact',
 ): Promise<RunResult> {
   const c = spawn(
     process.execPath,
@@ -75,6 +76,7 @@ async function child(
         ...environment(),
         FZ_OUTPUT: path(dir, 'browser'),
         FZ_SOCKET: socket,
+        ...(view ? { FZ_VIEW: view } : {}),
         FZ_RETRIES: String(e.target.retries),
         FZ_EXPECTED: e.profile.expected,
         FZ_SELECTOR: e.policy.capture.selector,
