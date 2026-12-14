@@ -1,0 +1,234 @@
+import { it, expect, vi, afterEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { session, type View } from '../../apps/local-ui/src/session.ts';
+import * as wire from '../../apps/local-ui/src/client.ts';
+import { row } from './fixture.ts';
+
+// Virtual time checks the complete retry schedule without asking the host to
+// extend a real lease. Real sockets, signatures and revocation run separately.
+function create() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const caps: Wire['Capabilities'] = {
+    now: 0,
+    idleUntil: 900000,
+    expires: 14400000,
+    leaseMs: 5000,
+    nonces: ['a'.repeat(64)],
+    target: 'b'.repeat(64),
+    epoch: 'c'.repeat(64),
+    canPin: true,
+    project: 'reservation',
+    reason: 'ready',
+    views: [],
+  };
+  const item: Wire['Status'] = {
+    ...row(),
+    receipt: null,
+    state: 'queued',
+    sequence: 0,
+    cancellable: true,
+  };
+  const plan: Wire['Plan'] = {
+    operation: item.operation,
+    plan: randomUUID(),
+    submission: randomUUID(),
+    decision: 'waiting',
+    reference: '000000000000',
+    expires: 300000,
+    action: 'pin',
+    subject: null,
+  };
+  const approved: Wire['Plan'] = { ...plan, decision: 'approved' };
+  const port = {
+    ensure: vi.fn<wire.Client['ensure']>(),
+    epoch: vi.fn(() => caps.epoch),
+    deadline: vi.fn(() => performance.now() + 5000),
+    pair: vi.fn<wire.Client['pair']>().mockResolvedValue(undefined),
+    renew: vi.fn<wire.Client['renew']>().mockResolvedValue(caps),
+    close: vi.fn<wire.Client['close']>().mockResolvedValue(undefined),
+    preview: vi.fn<wire.Client['preview']>().mockResolvedValue(plan),
+    decision: vi.fn<wire.Client['decision']>().mockResolvedValue(approved),
+    cancel: vi
+      .fn<wire.Client['cancel']>()
+      .mockResolvedValue({ ...plan, action: 'cancel', subject: item.operation }),
+    submit: vi.fn<wire.Client['submit']>().mockResolvedValue(item),
+    status: vi.fn<wire.Client['status']>().mockResolvedValue(item),
+    list: vi.fn<wire.Client['list']>().mockResolvedValue({ items: [], next: null }),
+    watch: vi.fn<wire.Client['watch']>().mockRejectedValue(new wire.Refused(503)),
+  } satisfies wire.Client;
+  vi.spyOn(wire, 'channel').mockReturnValue(port);
+  const reset = vi.fn(),
+    mask = vi.fn();
+  const received: View[] = [];
+  const ui = session(
+    (v) => {
+      received.push(v);
+    },
+    reset,
+    mask,
+  );
+  const last = () => received.at(-1)!;
+  return { caps, port, item, plan, approved, received, ui, last, reset, mask };
+}
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+it('Q7 stops after three bounded reconnects and two minutes of read-only fallback', async () => {
+  const { port, item, ui, last } = create();
+  const reads: number[] = [];
+  port.status.mockImplementation(async () => {
+    reads.push(performance.now());
+    return item;
+  });
+  await ui.pair('synthetic');
+  await ui.select(item.operation);
+  await vi.advanceTimersByTimeAsync(120001);
+  expect(reads).toEqual([
+    0, 0, 500, 1500, 3500, 5500, 9500, 17500, 27500, 37500, 47500, 57500, 67500, 77500, 87500,
+    97500, 107500, 117500,
+  ]);
+  expect(port.watch).toHaveBeenCalledTimes(4);
+  expect(last()).toMatchObject({
+    selected: null,
+    unresolved: item.operation,
+    page: { items: [], next: null },
+  });
+  expect(last().message).toContain('Live updates stopped');
+  await vi.advanceTimersByTimeAsync(15000);
+  expect(port.status).toHaveBeenCalledTimes(18);
+  await ui.plan(null);
+  expect(port.preview).not.toHaveBeenCalled();
+  expect(port.submit).not.toHaveBeenCalled();
+  ui.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q6 holds preknown identity through a lost reply, missing receipt and an explicit check', async () => {
+  const { ui, port, plan, item, last, approved } = create();
+  await ui.pair('synthetic');
+  await ui.plan(null);
+  await ui.submit();
+  expect(port.submit).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(500);
+  port.submit.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  port.status
+    .mockRejectedValueOnce(new wire.Refused(404))
+    .mockRejectedValueOnce(new wire.Refused(404));
+  await Promise.all([ui.submit(), ui.submit()]);
+  expect(port.submit).toHaveBeenCalledExactlyOnceWith(approved);
+  expect(last()).toMatchObject({ unresolved: plan.operation, plan: null, selected: null });
+  await ui.checkOutcome();
+  expect(last().message).toContain('still unknown');
+  await ui.plan(item);
+  expect(port.cancel).not.toHaveBeenCalled();
+  const confirmed: Wire['Status'] = {
+    ...row(),
+    operation: item.operation,
+    receipt: { id: item.operation, result: 'complete', exit: 0, reason: 'none' },
+  };
+  port.status.mockResolvedValueOnce(confirmed);
+  port.list.mockRejectedValueOnce(new wire.Refused(429));
+  await ui.checkOutcome();
+  expect(last()).toMatchObject({ selected: confirmed, unresolved: null });
+  expect(last().message).toContain('Refresh activity');
+  expect(port.submit).toHaveBeenCalledTimes(1);
+  expect(port.status.mock.calls.map((a) => a[0])).toEqual([
+    item.operation,
+    item.operation,
+    item.operation,
+  ]);
+  ui.stop();
+});
+it('Q4 masks rotated views, ignores late reads and fails closed on lease renewal denial', async () => {
+  const { port, caps, ui, mask, last, reset, received } = create();
+  await ui.pair('synthetic');
+  const next = { ...caps, epoch: '9'.repeat(64), reason: 'hold' as const, canPin: false };
+  port.renew.mockResolvedValueOnce(next);
+  port.epoch.mockReturnValue(next.epoch);
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(mask).toHaveBeenCalledOnce();
+  expect(last()).toMatchObject({ epoch: next.epoch, reason: 'hold', selected: null, plan: null });
+  expect(ui.alive(caps.epoch)).toBe(false);
+  let release!: (value: Wire['Page']) => void;
+  port.list.mockImplementationOnce(
+    () =>
+      new Promise<Wire['Page']>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const reading = ui.refresh();
+  port.renew.mockRejectedValueOnce(new wire.Refused(401));
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(reset).toHaveBeenCalledOnce();
+  expect(ui.alive(next.epoch)).toBe(false);
+  const before = received.length;
+  release({ items: [row()], next: null });
+  await reading;
+  expect(received).toHaveLength(before);
+  expect(port.submit).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q5 expires delayed decisions, separates cancellation and reconciliation, and refuses an unconfirmed close', async () => {
+  const { ui, port, plan, item, last, reset, mask } = create();
+  await ui.pair('synthetic');
+  for (const decision of ['denied', 'expired'] as const) {
+    port.decision.mockImplementationOnce(async (p) => ({ ...p, decision }));
+    await ui.plan(
+      decision === 'denied'
+        ? item
+        : { ...item, state: 'uncertain', recoverable: true, cancellable: false },
+    );
+    await vi.advanceTimersByTimeAsync(500);
+    expect(last().plan?.decision).toBe(decision);
+    await ui.submit();
+  }
+  expect(port.cancel).toHaveBeenCalledExactlyOnceWith(
+    item.operation,
+    expect.objectContaining({ sequence: item.sequence }),
+  );
+  expect(port.preview).toHaveBeenCalledWith(
+    expect.objectContaining({ action: 'reconcile', operation: plan.operation }),
+  );
+  expect(port.submit).not.toHaveBeenCalled();
+  port.close.mockRejectedValueOnce(new wire.Refused(409));
+  await ui.close();
+  await ui.close();
+  expect(port.close).toHaveBeenCalledOnce();
+  expect(mask).toHaveBeenCalledOnce();
+  expect(reset).toHaveBeenCalledExactlyOnceWith(
+    'Tab cleared. Confirm revocation in your terminal.',
+  );
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q2 and Q4 close on malformed protected metadata during a write or stream without another read or replay', async () => {
+  for (const phase of ['submit', 'watch'] as const) {
+    const { port, ui, item, reset, received } = create();
+    await ui.pair('synthetic');
+    if (phase === 'submit') {
+      await ui.plan(null);
+      await vi.advanceTimersByTimeAsync(500);
+      port.submit.mockRejectedValueOnce(new wire.Refused(0));
+      await ui.submit();
+    } else {
+      port.watch.mockRejectedValueOnce(new wire.Refused(0));
+      await ui.select(item.operation);
+    }
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reset).toHaveBeenCalledExactlyOnceWith(
+      'Session closed. Pair again to check the latest records.',
+    );
+    expect(port.submit).toHaveBeenCalledTimes(Number(phase === 'submit'));
+    expect(port.status).toHaveBeenCalledTimes(Number(phase === 'watch'));
+    const before = received.length;
+    await ui.refresh();
+    await ui.checkOutcome();
+    await ui.submit();
+    expect(received).toHaveLength(before);
+    expect(port.list).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});

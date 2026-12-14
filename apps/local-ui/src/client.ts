@@ -50,9 +50,15 @@ async function read<K extends keyof Wire>(res: Response, key: K) {
     reader.releaseLock();
   }
   check(n === size);
-  const parsed = decode(data, limit);
-  check(accepts(descriptor.schemas[key], parsed));
-  return parsed as Wire[K];
+  // A complete invalid document is a protocol failure. Do not confuse it
+  // with a disrupted acknowledgement during the stream read above.
+  try {
+    const parsed = decode(data, limit);
+    check(accepts(descriptor.schemas[key], parsed));
+    return parsed as Wire[K];
+  } catch {
+    throw new Refused(0);
+  }
 }
 function validStatus(status: Wire['Status']) {
   const r = status.receipt;
@@ -172,11 +178,16 @@ export function channel(signal: AbortSignal) {
       check(
         !response.redirected &&
           response.url === req.url &&
-          response.headers.get('cache-control') === 'no-store',
+          response.headers.get('cache-control') === 'no-store' &&
+          request === response.headers.get('x-request-id'),
       );
       if (!response.ok) {
         check(Object.hasOwn(reasons, response.status));
-        const issue = await read(response, 'ResponseProblem');
+        // An error status is already known. A broken problem body must never
+        // convert a refusal into an unacknowledged successful submission.
+        const issue = await read(response, 'ResponseProblem').catch(() => {
+          throw new Refused(0);
+        });
         const rule = instruction(response.status as keyof typeof reasons, method === 'GET');
         check(
           issue.reason === rule.reason &&
@@ -186,7 +197,6 @@ export function channel(signal: AbortSignal) {
         );
         throw new Refused(response.status);
       }
-      check(request === response.headers.get('x-request-id'));
       return response;
     },
   });

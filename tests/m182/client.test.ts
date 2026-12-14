@@ -1,0 +1,317 @@
+import { it, expect, vi, afterEach } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { channel, trusted, Refused } from '../../apps/local-ui/src/client.ts';
+import { instruction, reasons } from '@freezeci/contracts/local-web/v1/codec';
+import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { descriptor } from '../../apps/local-ui/dist/descriptor.js';
+import { row } from './fixture.ts';
+
+// Synthetic fetch peer. Exercise the actual generated client's correlation,
+// response validation and epoch logic without a network or terminal.
+const code = '1'.repeat(32);
+const key = (n: number) => n.toString(16).padStart(64, '0');
+const cap: Wire['Capabilities'] = {
+  now: 10,
+  idleUntil: 100,
+  expires: 200,
+  leaseMs: 90,
+  nonces: [1, 2, 3, 4].map(key),
+  target: key(5),
+  epoch: key(6),
+  canPin: true,
+  project: 'checkout',
+  reason: 'ready',
+  views: [],
+};
+function setup() {
+  const origin = new URL('http://127.0.0.1:39020/');
+  const tab = { isSecureContext: true };
+  vi.stubGlobal('window', Object.assign(tab, { top: tab }));
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  vi.stubGlobal('location', origin);
+  vi.stubGlobal('navigator', {});
+  let clock = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => clock);
+  const life = new AbortController();
+  const { now, expires, idleUntil, leaseMs, nonces, epoch } = cap;
+  const session: Wire['Session'] = {
+    session: randomUUID(),
+    bearer: key(7),
+    now,
+    expires,
+    idleUntil,
+    leaseMs,
+    nonces,
+    epoch,
+  };
+  const requests: string[] = [];
+  const writes: string[] = [];
+  function reply(req: Request, value: unknown, status = 200) {
+    const body = status === 204 ? null : JSON.stringify(value);
+    const headers = new Headers({
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(body ?? '')),
+      'Cache-Control': 'no-store',
+      'X-Request-ID': req.headers.get('x-freezeci-request')!,
+    });
+    return Object.defineProperty(new Response(body, { status, headers }), 'url', {
+      value: req.url,
+      configurable: true,
+    });
+  }
+  let answer: (req: Request) => Response | Promise<Response> = () => {
+    throw Error('Unexpected request');
+  };
+  vi.stubGlobal('fetch', async (req: Request) => {
+    const path = new URL(req.url).pathname;
+    expect(new URL(req.url).origin).toBe(origin.origin);
+    requests.push(req.method + ' ' + path);
+    if (path === '/local/v1/version')
+      return reply(req, {
+        schema: 'freezeci.local-web.version/1',
+        build: descriptor.build,
+        challenge: key(8),
+      });
+    expect(req.headers.get('x-freezeci-proof')).toMatch(/^[0-9a-f]{128}$/);
+    if (path === '/local/v1/session/exchange') return reply(req, session);
+    expect(req.headers.get('authorization')).toBe('Bearer ' + session.bearer);
+    if (req.method !== 'GET') writes.push(req.headers.get('x-freezeci-nonce')!);
+    return answer(req);
+  });
+  const api = channel(life.signal);
+  return {
+    api,
+    life,
+    origin,
+    writes,
+    requests,
+    reply,
+    respond(fn: typeof answer) {
+      answer = fn;
+    },
+    send(value: unknown, status = 200) {
+      answer = (req) => reply(req, value, status);
+    },
+    tick(n: number) {
+      clock += n;
+    },
+  };
+}
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+async function refused(fn: Promise<unknown>, status = 0) {
+  let reason: unknown;
+  try {
+    await fn;
+  } catch (e) {
+    reason = e;
+  }
+  expect(reason).toBeInstanceOf(Refused);
+  expect(reason).toMatchObject({ status });
+}
+
+it('Q3 checks trusted tab context, time, disposal and no retry before transport', async () => {
+  const t = setup();
+  expect(trusted()).toBe(true);
+  for (const target of [
+    'https://127.0.0.1:39020/',
+    'http://localhost:39020/',
+    'http://127.0.0.1/',
+    'http://127.0.0.1:39020/?x=1',
+  ]) {
+    vi.stubGlobal('location', new URL(target));
+    expect(trusted()).toBe(false);
+  }
+  vi.stubGlobal('location', t.origin);
+  vi.stubGlobal('navigator', { serviceWorker: { controller: {} } });
+  expect(trusted()).toBe(false);
+  vi.stubGlobal('navigator', {});
+  vi.stubGlobal('document', { visibilityState: 'hidden' });
+  await refused(t.api.pair(code));
+  expect(t.requests).toEqual([]);
+  vi.stubGlobal('document', { visibilityState: 'visible' });
+  await t.api.pair(code);
+  await refused(t.api.pair(code));
+  t.tick(89);
+  t.api.ensure();
+  t.tick(1);
+  await refused(t.api.list(), 401);
+  expect(t.requests).toHaveLength(2);
+  t.life.abort();
+  expect(t.api.epoch()).toBe('');
+  expect(t.writes).toEqual([]);
+});
+it('Q2 rejects mismatched response media, cache, identity, bounds, problem and redirect metadata', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const page = { items: [], next: null };
+  for (const [name, value] of [
+    ['content-type', 'text/plain'],
+    ['cache-control', 'public'],
+    ['x-request-id', randomUUID()],
+    ['content-length', '0'],
+    ['content-length', '1'],
+    ['content-length', '261999'],
+    ['content-length', '262145'],
+  ] as const) {
+    t.respond((req) => {
+      const res = t.reply(req, page);
+      res.headers.set(name, value);
+      return res;
+    });
+    await refused(t.api.list());
+  }
+  t.respond((req) =>
+    Object.defineProperty(t.reply(req, page), 'url', { value: t.origin.origin + '/other' }),
+  );
+  await refused(t.api.list());
+  t.respond((req) => Object.defineProperty(t.reply(req, page), 'redirected', { value: true }));
+  await refused(t.api.list());
+  for (const status of Object.keys(reasons).map(Number) as (keyof typeof reasons)[]) {
+    const problem = { schema: 'freezeci.local-web.problem/1', ...instruction(status, true) };
+    t.respond((req) =>
+      t.reply(req, { ...problem, requestId: req.headers.get('x-freezeci-request') }, status),
+    );
+    await refused(t.api.list(), status);
+    t.send({ ...problem, requestId: randomUUID() }, status);
+    await refused(t.api.list());
+    const staleID = randomUUID();
+    t.respond((req) => {
+      const res = t.reply(req, { ...problem, requestId: staleID }, status);
+      res.headers.set('x-request-id', staleID);
+      return res;
+    });
+    await refused(t.api.list());
+  }
+  t.send(page, 201);
+  await refused(t.api.list());
+  t.send({ ...page, extra: 1 });
+  await refused(t.api.list());
+  t.send(page);
+  expect(await t.api.list()).toEqual(page);
+  expect(t.writes).toEqual([]);
+  t.life.abort();
+});
+it('Q4 rejects stale replies across capability rotation and does not reuse a consumed nonce', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  let release!: (v: Response) => void;
+  const pending = new Promise<Response>((r) => {
+    release = r;
+  });
+  let old!: Response;
+  let begin!: () => void;
+  const started = new Promise<void>((r) => {
+    begin = r;
+  });
+  t.respond((req) => {
+    old = t.reply(req, { items: [row()], next: null });
+    begin();
+    return pending;
+  });
+  const load = t.api.list();
+  await started;
+  const fresh = { ...cap, epoch: key(9) };
+  t.send(fresh);
+  expect(await t.api.renew([])).toEqual(fresh);
+  release(old);
+  await refused(load, 409);
+  expect(t.api.epoch()).toBe(fresh.epoch);
+  const body = { action: 'pin' as const, target: cap.target, epoch: fresh.epoch };
+  t.send({ bad: true });
+  await refused(t.api.preview(body));
+  t.send(fresh);
+  await t.api.renew([]);
+  t.send(null, 204);
+  await t.api.close();
+  expect(t.writes).toEqual([key(1), key(2)]);
+  expect(t.api.epoch()).toBe('');
+  t.life.abort();
+});
+it('Q6 validates per-state receipt identity and rejects phantom success or contradictory availability', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const base = row();
+  const id = base.operation;
+  const bad = [
+    { ...base, receipt: null },
+    { ...base, sequence: 0 },
+    { ...base, receipt: { ...base.receipt!, id: randomUUID() } },
+    { ...base, receipt: { ...base.receipt!, exit: 1 } },
+    { ...base, subject: id },
+    { ...base, cancellable: true },
+    { ...base, recoverable: true },
+    { ...base, state: 'started' },
+    { ...base, state: 'queued', cancellable: true },
+    { ...base, state: 'expired' },
+    { ...base, state: 'failed' },
+    { ...base, state: 'cancelled' },
+    { ...base, state: 'uncertain' },
+    row(),
+  ];
+  for (const item of bad) {
+    t.send(item);
+    await refused(t.api.status(id));
+  }
+  t.send({ items: [base, base], next: null });
+  await refused(t.api.list());
+  for (const [state, result, reason, exit] of [
+    ['complete', 'complete', 'none', 0],
+    ['cancelled', 'cancelled', 'cancelled', 130],
+    ['abandoned', 'cancelled', 'cancelled', 130],
+    ['failed', 'failed', 'conflict', 6],
+    ['denied', 'failed', 'denied', 3],
+    ['expired', 'failed', 'expired', 6],
+  ] as const) {
+    const item: Wire['Status'] = { ...base, state, receipt: { id, result, reason, exit } };
+    t.send(item);
+    expect(await t.api.status(id)).toEqual(item);
+  }
+  expect(t.writes).toEqual([]);
+  t.life.abort();
+});
+it('Q2 distinguishes an invalid or interrupted refusal from a genuinely interrupted accepted reply', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const plan: Wire['Plan'] = {
+    operation: randomUUID(),
+    plan: randomUUID(),
+    submission: randomUUID(),
+    reference: '0123456789ab',
+    expires: 300000,
+    decision: 'approved',
+    action: 'pin',
+    subject: null,
+  };
+  const interrupted = new TypeError('Failed to fetch');
+  for (const [status, drop] of [
+    [202, false],
+    [401, false],
+    [403, true],
+    [202, true],
+  ] as const) {
+    t.respond((req) => {
+      const raw = '{"items":[],"items":[],"next":null}';
+      const headers = t.reply(req, null).headers;
+      headers.set('Content-Length', String(Buffer.byteLength(raw)));
+      const body = drop
+        ? new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(interrupted);
+            },
+          })
+        : raw;
+      return Object.defineProperty(new Response(body, { status, headers }), 'url', {
+        value: req.url,
+      });
+    });
+    const delivery = t.api.submit(plan);
+    if (drop && status === 202) await expect(delivery).rejects.toBe(interrupted);
+    else await refused(delivery);
+  }
+  expect(t.writes).toEqual(cap.nonces);
+  expect(t.requests.slice(2)).toEqual(Array(4).fill('POST /local/v1/operations'));
+  t.life.abort();
+});

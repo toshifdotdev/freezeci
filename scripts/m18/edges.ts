@@ -20,7 +20,7 @@ const edges = new Map<string, string[]>([
       './session',
     ],
   ],
-  ['src/session.ts', ['@freezeci/contracts/local-web/v1/protected', './client', './events']],
+  ['src/session.ts', ['@freezeci/contracts/local-web/v1/protected', './client.ts', './events.ts']],
   [
     'src/events.ts',
     [
@@ -136,12 +136,14 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
         local.map((s) =>
           resolve(
             dirname(path),
-            s.replace(/\.js$/, '') +
-              (s.startsWith('../dist/')
-                ? '.d.ts'
-                : ['./events', './client', './session'].includes(s)
-                  ? '.ts'
-                  : '.tsx'),
+            s.endsWith('.ts')
+              ? s
+              : s.replace(/\.js$/, '') +
+                  (s.startsWith('../dist/')
+                    ? '.d.ts'
+                    : ['./events', './client', './session'].includes(s)
+                      ? '.ts'
+                      : '.tsx'),
           ),
         ),
       );

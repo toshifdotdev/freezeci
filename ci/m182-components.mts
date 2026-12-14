@@ -124,6 +124,38 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(page.getByLabel('Selected operation')).toContainText('Queued');
           await button('Review cancellation').click();
           await expect(page.getByLabel('Terminal decision')).toContainText('Cancel queued pin');
+          const review = page.getByLabel('Terminal decision');
+          const outcome = page.getByLabel('Selected operation');
+          fixture.decline('denied');
+          await expect(review).toContainText('Declined in the terminal');
+          await expect(button('Submit approved cancellation')).toHaveCount(0);
+          const pending = fixture.requests[0]!;
+          assert.equal(fixture.records.get(pending)?.state, 'queued');
+          // Present an unrelated uncertain record. A new reconciliation
+          // decision must be scoped to it, separate from the queued pin.
+          const earlier = [...fixture.records.values()][0]!;
+          const ref = earlier.operation;
+          fixture.records.set(ref, {
+            ...earlier,
+            receipt: null,
+            state: 'uncertain',
+            recoverable: true,
+          });
+          await button('Refresh activity').click();
+          await page.locator('li button').filter({ hasText: ref }).click();
+          await expect(outcome).toContainText('Outcome unconfirmed');
+          await button('Review reconciliation').click();
+          await expect(review).toContainText('Reconcile record');
+          await expect(review).toContainText(ref);
+          fixture.decline('expired');
+          await expect(review).toContainText('no longer active');
+          await expect(button('Submit approved reconciliation')).toHaveCount(0);
+          await button('Review reconciliation').click();
+          await expect(review).toContainText('Check the target');
+          fixture.approve();
+          await expect(button('Submit approved reconciliation')).toBeEnabled();
+          await expect(button('Review pin')).toBeDisabled();
+          assert.deepEqual(fixture.requests, [pending]);
           await button('End session').click();
           await input.waitFor();
           assert.equal(fixture.tally().changes, 1);
@@ -136,7 +168,15 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(button('Close details')).toHaveCount(1);
           await button('Close details').click();
           await expect(page.getByRole('dialog')).toHaveCount(0);
+          const divider = page.getByRole('separator');
+          await divider.focus();
           await page.setViewportSize({ width: 320, height: 760 });
+          await expect(page.getByText(/up and down/)).toHaveCount(1);
+          await expect(divider).toBeFocused();
+          await button('Open details').focus();
+          await page.setViewportSize({ width: 1024, height: 760 });
+          await expect(page.getByText(/left and right/)).toHaveCount(1);
+          await expect(button('Open details')).toBeFocused();
         }
         const ids: number[] = await page.evaluate(() =>
           Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),

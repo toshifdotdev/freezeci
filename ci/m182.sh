@@ -40,7 +40,13 @@ check() {
   return "$rc"
 }
 keyring() {
-  dbus-run-session -- bash -euo pipefail -c '
+  # Independent sessions use unrelated unlock secrets. Never point a new
+  # daemon at another stage's login keyring or control socket.
+  local root
+  root=$(mktemp -d "$work/keys-XXXXXX") || return 1
+  mkdir -m 700 "$root/home" "$root/data" "$root/run" || return 1
+  HOME="$root/home" XDG_DATA_HOME="$root/data" XDG_RUNTIME_DIR="$root/run" \
+    dbus-run-session -- bash -euo pipefail -c '
     openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
     exec "$@"
   ' bash "$@"

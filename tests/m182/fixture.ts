@@ -194,6 +194,10 @@ export function sample(items: Wire['Status'][] = [row()]) {
     approve: () => {
       if (plan) plan.decision = 'approved';
     },
+    decline: (decision: 'denied' | 'expired') => {
+      if (!plan || plan.decision !== 'waiting') throw Error('No waiting fixture decision');
+      plan.decision = decision;
+    },
     deny: () => {
       access = false;
     },

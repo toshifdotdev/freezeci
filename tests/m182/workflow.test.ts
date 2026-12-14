@@ -60,6 +60,10 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(combined).not.toMatch(
     /upload-artifact|download-artifact|actions\/cache|secrets\.|id-token|git push|aws-actions|pnpm publish|m19b|m0b|git clean/,
   );
+  expect(jobs).toContain('root=$(mktemp -d "$work/keys-XXXXXX") || return 1');
+  expect(jobs).toContain(
+    'HOME="$root/home" XDG_DATA_HOME="$root/data" XDG_RUNTIME_DIR="$root/run"',
+  );
   expect(jobs.match(/m182:integration/g)).toHaveLength(1);
   expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
   expect(runner).toContain('PrivateNetwork=yes');

@@ -282,8 +282,23 @@ try {
       if (
         group.status === 'failed' &&
         manifest.files.includes(group.name.slice(process.cwd().length + 1))
-      )
+      ) {
         console.log(group.name + ':1:1');
+        // Only emit numeric coordinates in the failed tracked test.
+        for (const test of group.assertionResults) {
+          if (test.status === 'passed') continue;
+          for (const reason of test.failureMessages ?? []) {
+            if (typeof reason !== 'string') continue;
+            const frame = reason
+              .slice(0, 8192)
+              .split(group.name + ':')
+              .slice(1)
+              .map((v) => /^(\d{1,6}):(\d{1,6})/.exec(v))
+              .find(Boolean);
+            if (frame) console.log(group.name + ':' + frame[1] + ':' + frame[2]);
+          }
+        }
+      }
     }
     complete =
       run.status === 0 &&

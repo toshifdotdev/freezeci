@@ -1,6 +1,6 @@
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
-import { channel, Refused } from './client';
-import { consume, Gap, jitter, reconnect } from './events';
+import { channel, Refused } from './client.ts';
+import { consume, Gap, jitter, reconnect } from './events.ts';
 
 type Plan = Wire['Plan'];
 type Status = Wire['Status'];
@@ -29,7 +29,10 @@ function pause(ms: number, signal: AbortSignal) {
     signal.addEventListener('abort', abort, { once: true });
   });
 }
-const denied = (err: unknown) => err instanceof Refused && [401, 403].includes(err.status);
+// A malformed or uncorrelated response (status 0) cannot authorize
+// continued display or a status fallback in the same tab.
+const invalidSession = (err: unknown) =>
+  err instanceof Refused && [0, 401, 403].includes(err.status);
 
 export function session(
   update: (v: View) => void,
@@ -79,8 +82,7 @@ export function session(
   }
   function fail(error: unknown) {
     if (closing) return;
-    if (denied(error) || !(error instanceof Refused) || !error.status || error.status === 503)
-      return end();
+    if (invalidSession(error) || !(error instanceof Refused) || error.status === 503) return end();
     display({
       working: false,
       plan: null,
@@ -157,7 +159,7 @@ export function session(
           }
         } catch (error) {
           if (signal.aborted) return;
-          if (denied(error)) return end();
+          if (invalidSession(error)) return end();
           if (error instanceof Gap || error instanceof Refused) {
             cursor = '';
             offset = 0;
@@ -182,7 +184,7 @@ export function session(
             }
           } catch (fault) {
             if (signal.aborted) return;
-            if (denied(fault)) return end();
+            if (invalidSession(fault)) return end();
           }
         }
         const next = reconnect[attempt++];
@@ -279,7 +281,7 @@ export function session(
       display({ page });
     } catch (e) {
       if (closing) return;
-      if (denied(e)) return end();
+      if (invalidSession(e)) return end();
       display({
         page: { items: [], next: null },
         message: 'Record checked. Refresh activity to reload the list.',
@@ -368,7 +370,7 @@ export function session(
           observe(row);
           await refreshList();
         } catch (e) {
-          if (denied(e)) return end();
+          if (invalidSession(e)) return end();
           display({
             message: 'Outcome still unknown. Check this record again or inspect the local library.',
           });
@@ -426,7 +428,7 @@ export function session(
           await api.submit(plan);
         } catch (error) {
           if (closing) return;
-          if (denied(error)) return end();
+          if (invalidSession(error)) return end();
           lost = true;
         }
         if (closing) return;
@@ -445,7 +447,7 @@ export function session(
           await refreshList();
         } catch (error) {
           if (closing) return;
-          if (denied(error)) return end();
+          if (invalidSession(error)) return end();
           display({
             page: { items: [], next: null },
             message: 'Outcome unknown. Check this operation before making another request.',
