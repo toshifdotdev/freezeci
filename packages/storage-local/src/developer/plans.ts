@@ -12,7 +12,13 @@ import {
   type Stage,
   Notice,
 } from '@freezeci/contracts/v1';
-import { Study, isStudy } from '@freezeci/contracts/v1';
+import { exchange, inspectChange, publicIdentity } from '../exchange/operations.js';
+import { retention } from '../retention.js';
+import { live, pending } from '../model.js';
+import { usage } from '../accounting.js';
+import { drift } from '../catalog.js';
+import { find } from '../evidence.js';
+import { Study, isStudy, isExchange } from '@freezeci/contracts/v1';
 import { reviewStudy, investigate } from '../lab/operations.js';
 import { code, demand } from '../restore/types.js';
 import { restoring } from '../restore/api.js';
@@ -38,9 +44,89 @@ export function access<T>(o: Store, write: boolean, fn: (s: Session) => Promise<
 const machine = () => sha(readFileSync('/etc/machine-id'));
 const proof = (digest: string) => Buffer.from('freezeci.local-plan/1/' + digest);
 const admin = (a: Change): Command['action'] =>
-  a.command === 'cleanup' ? 'remove' : (a.command.split(' ').at(-1) as Command['action']);
-async function prepare(o: Store, s: Session, a: Change, b: Seed) {
+  a.command === 'cleanup' || a.command === 'storage sweep'
+    ? 'remove'
+    : (a.command.split(' ').at(-1) as Command['action']);
+export const exchangeIdentity = (o: Store) => access(o, false, async (s) => publicIdentity(s));
+export const dependencies = (o: Store, id: string) =>
+  access(o, false, async (s) => retention(s, find(s, id)));
+export const policyView = (o: Store) =>
+  access(o, false, async (s) => ({
+    ...s.state.limits,
+    warning: s.state.limits.warning ?? 80,
+    critical: s.state.limits.critical ?? 95,
+    unattended: false,
+    policy:
+      'Days apply to new originals. Review dates never authorize removal. Stopped and modified copies remain protected.',
+    investigations: live(s.state).map((c) => retention(s, c)),
+  }));
+export const storageHealth = (o: Store) =>
+  access(o, false, async (s) => {
+    const u = usage(s.root, s.state);
+    const operations = pending(s.state).map((x) => ({
+      id: x.nonce,
+      state: x.status,
+      reclaim: x.reclaim,
+      expires: x.expires,
+    }));
+    const transfers = [...s.state.transfers.values()].map((t) => ({
+      id: t.id,
+      capture: t.capture,
+      kind: t.direction,
+      temporary: Object.keys(t.files),
+      recovery: 'storage recover ' + t.id,
+    }));
+    const catalog = drift(s.root, s.state);
+    return {
+      usage: u,
+      catalog,
+      operations,
+      transfers,
+      healthy:
+        catalog === 'ok' &&
+        !operations.length &&
+        !transfers.length &&
+        !u.missingOrWrongLength &&
+        !u.residualFiles,
+      advice: transfers.length
+        ? 'Review exact transfer recovery.'
+        : operations.length
+          ? 'Review storage reconcile.'
+          : u.residualFiles || u.missingOrWrongLength
+            ? 'Preserve residuals and inspect library integrity.'
+            : u.warning === 'normal'
+              ? 'Check retention before manual cleanup.'
+              : 'Review protected objects and capacity. No automatic deletion.',
+    };
+  });
+async function prepare(o: Store, s: Session, a: Change, b: Seed, abort?: AbortSignal) {
   const { id, scope, owner, created } = b;
+  if (isExchange(a) && a.command !== 'storage sweep') {
+    const check = () => {
+      if (abort?.aborted) fail('cancelled');
+      if (Date.now() >= created + 300000) fail('expired');
+    };
+    const plan = await inspectChange(s, a, id, check);
+    return {
+      ...plan,
+      run: (signal: AbortSignal) =>
+        locked(o.home, true, () =>
+          access(o, true, async (current) => {
+            const envelope = Envelope.parse(b);
+            validate(current, envelope);
+            const guard = () => {
+              check();
+              if (signal.aborted) fail('cancelled');
+            };
+            const item = get(current, id);
+            if (item?.kind !== 'operation' || item.digest !== envelope.digest || item.cancel)
+              fail('cancelled');
+            return exchange(current, a, id, plan.details, guard);
+          }),
+        ),
+    };
+  }
+  if (a.command === 'storage sweep' && !retention(s, find(s, a.target)).eligible) fail('protected');
   if (isStudy(a.command)) {
     const action = Study.parse(a);
     try {
@@ -212,13 +298,13 @@ function seed(s: Session, a: Change, id: string): Seed {
     owner: existing?.owner ?? randomUUID(),
   };
 }
-export async function proposeChange(o: Store, value: Change, id: string) {
+export async function proposeChange(o: Store, value: Change, id: string, signal?: AbortSignal) {
   const a = Change.parse(value);
   Id.parse(id);
   return access(o, false, async (s) => {
     if (get(s, id)) fail('conflict');
     const b = seed(s, a, id);
-    const prep = await prepare(o, s, a, b);
+    const prep = await prepare(o, s, a, b, signal);
     prep.close?.();
     const body = {
       schema: 'freezeci.local-plan/1',
@@ -326,7 +412,7 @@ export async function perform(
   return access(o, true, async (s) => {
     validate(s, p);
     if (run.signal.aborted) fail('cancelled');
-    const prepared = await prepare(o, s, p.action, p);
+    const prepared = await prepare(o, s, p.action, p, run.signal);
     try {
       if (prepared.project !== p.project || canonical(prepared.details) !== canonical(p.details))
         fail('conflict');

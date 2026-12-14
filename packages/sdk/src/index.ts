@@ -6,10 +6,12 @@ import {
   type LocalOptions,
   type ProjectOptions,
 } from '@freezeci/local';
-import type { Study, Change, Response, Issue, Envelope } from '@freezeci/contracts/v1';
+import type { Exchange, Study, Change, Response, Issue, Envelope } from '@freezeci/contracts/v1';
 export type { Call, Execution, Owner, LocalOptions, ProjectOptions } from '@freezeci/local';
 export {
   Study,
+  Exchange,
+  archiveLimits,
   Edit,
   Browse,
   type ExperimentResult,
@@ -60,6 +62,11 @@ type Proposal = ReturnType<Service['plan']>;
 type Setup = ReturnType<Service['projects']>;
 type Settings = (settings?: Project, call?: Call) => Setup;
 export interface LocalClient {
+  exchange: {
+    identity: Service['identity'];
+    plan: (action: Exchange, call?: Call) => Proposal;
+    execute: Execute;
+  };
   study: {
     plan: (action: Study, call?: Call) => Proposal;
     execute: Execute;
@@ -92,7 +99,10 @@ export interface LocalClient {
     plan: (request: Environment, call?: Call) => Proposal;
     execute: Execute;
   };
-  storage: Pick<Service, 'initialize' | 'usage' | 'reservations'> & { check: Service['health'] };
+  storage: Pick<
+    Service,
+    'initialize' | 'usage' | 'reservations' | 'diagnostics' | 'retention' | 'dependencies'
+  > & { check: Service['health'] };
   trust: {
     list: Service['trust'];
     inspect: Service['signer'];
@@ -108,7 +118,8 @@ export interface LocalClient {
 export function openLocal(options: LocalOptions = {}): LocalClient {
   const service = openService(options);
   const execute =
-    (group?: 'capture' | 'env' | 'restore' | 'study') => (plan: Envelope, options?: Execution) =>
+    (group?: 'capture' | 'env' | 'restore' | 'study' | 'exchange') =>
+    (plan: Envelope, options?: Execution) =>
       service.apply(plan, options, group);
   function project(command: string, settings: Project = {}, call: Owner = {}) {
     return service.projects(
@@ -126,6 +137,11 @@ export function openLocal(options: LocalOptions = {}): LocalClient {
     );
   }
   return {
+    exchange: {
+      identity: service.identity,
+      plan: (action, call) => service.plan(action, call, 'exchange'),
+      execute: execute('exchange'),
+    },
     study: {
       plan: (action, call) => service.plan(action, call, true),
       execute: execute('study'),
@@ -178,6 +194,9 @@ export function openLocal(options: LocalOptions = {}): LocalClient {
       usage: service.usage,
       check: service.health,
       reservations: service.reservations,
+      diagnostics: service.diagnostics,
+      retention: service.retention,
+      dependencies: service.dependencies,
     },
     trust: {
       list: service.trust,

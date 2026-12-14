@@ -15,6 +15,8 @@ Database     db schema | rows | query | history | edit | reconcile
 Application  app inspect | files | logs | preview | interact | prepare | replace
 Experiment   rerun | rerun compare   finding record | list   trace status
 Monitor      operation list | show | watch | recover | cancel | apply
+Exchange     exchange init | identity | trust | revoke | export | report | adopt
+Lifecycle    storage health | retention | dependencies | sweep | recover
 Maintain     storage usage | check | operations | limits | reconcile | rebuild | migrate
 Protect      trust rotate-signing | rotate-encryption | rewrap | revoke
 Retain       pin ID   unpin ID   cleanup --capture ID
@@ -31,6 +33,17 @@ export function help(topic: string) {
   if (!topic) return guide;
   const verbs = inventoryCommands.filter((k) => k === topic || k.startsWith(topic + ' '));
   const extra: Record<string, string> = {
+    'exchange trust': 'PROJECT --role producer|exporter --fingerprint SHA256',
+    'exchange revoke': 'PROJECT --role producer|exporter --fingerprint SHA256',
+    'exchange export':
+      'CAPTURE --mode full|database-only --recipient AGE_PUBLIC_KEY --file name.freezeci',
+    'exchange report':
+      'CAPTURE --kind diagnostic|table|log --recipient AGE_PUBLIC_KEY --file name.freezeci',
+    'exchange adopt':
+      'name.freezeci    Preview authenticated input. Add --apply to adopt without execution.',
+    'storage sweep': 'CAPTURE    Review one expired and unprotected capture.',
+    'storage recover': 'OPERATION    Review ownership before discarding interrupted staging.',
+    'storage dependencies': 'CAPTURE    Review pins, copies, checkpoints and shared files.',
     'env reset':
       'ID [--source original|CHECKPOINT] [--loss safety|discard]\nDefault safety saves your current data first. Cancel to keep the current volume.',
     'env reconcile':
@@ -144,7 +157,7 @@ export function review(p: Envelope) {
       'Run the approved synthetic test and remove disposable services.',
       'Local daemon and pinned images required. No external publication.',
     );
-  if (p.action.command === 'cleanup')
+  if (p.action.command === 'cleanup' || p.action.command === 'storage sweep')
     labels.push('Permanent deletion of original evidence. Confirm the exact capture.');
   return [
     ...labels,

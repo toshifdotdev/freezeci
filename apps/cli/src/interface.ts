@@ -7,6 +7,10 @@ export function invalid(reason = 'usage'): never {
   throw new Rejection(reason);
 }
 const studyFlags: Record<string, string[]> = {
+  'exchange trust': ['role', 'fingerprint'],
+  'exchange revoke': ['role', 'fingerprint'],
+  'exchange export': ['recipient', 'file', 'mode'],
+  'exchange report': ['recipient', 'file', 'kind'],
   'env reset': ['source', 'loss'],
   'env compare': ['other'],
   'checkpoint compare': ['other'],
@@ -126,6 +130,10 @@ export function parse(argv: readonly string[]) {
       ? parts.filter((_, i) => i || parts[0] !== 'help')
       : parts.slice(cmd.split(' ').length);
   const read = [
+    'exchange identity',
+    'storage retention',
+    'storage dependencies',
+    'storage health',
     'env resources',
     'checkpoint list',
     'help',
@@ -171,6 +179,10 @@ export function parse(argv: readonly string[]) {
       : cmd === 'compare' || cmd === 'help'
         ? 2
         : [
+              'exchange init',
+              'exchange identity',
+              'storage health',
+              'storage retention',
               'version',
               'list',
               'env list',

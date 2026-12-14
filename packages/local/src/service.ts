@@ -5,6 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import {
   fingerprint,
   isStudy,
+  isExchange,
   capabilities,
   Id,
   Hash,
@@ -23,6 +24,10 @@ import {
   withProvider,
   perform,
   proposeChange,
+  exchangeIdentity,
+  storageHealth,
+  dependencies,
+  policyView,
   control,
   enroll,
   notify,
@@ -133,17 +138,18 @@ export function openService(options: LocalOptions = {}) {
       }
     });
   }
-  function plan(action: Change, opt: Call = {}, studyOnly = false) {
+  function plan(action: Change, opt: Call = {}, studyOnly: boolean | 'exchange' = false) {
     const parsed = Change.safeParse(action);
     return read(
       parsed.success
         ? parsed.data.command
         : (capabilities().find((item) => item.command === action?.command)?.command ?? 'plan'),
       opt,
-      (id) => {
+      (id, signal) => {
         const request = parsed.success ? parsed.data : Change.parse(action);
-        if (studyOnly && !isStudy(request.command)) throw new Rejection('denied');
-        return proposeChange(store, request, id);
+        if (studyOnly === 'exchange' && !isExchange(request)) throw new Rejection('denied');
+        if (studyOnly === true && !isStudy(request.command)) throw new Rejection('denied');
+        return proposeChange(store, request, id, signal);
       },
       'preview',
     );
@@ -151,7 +157,7 @@ export function openService(options: LocalOptions = {}) {
   async function apply(
     value: Envelope,
     opt: Execution = {},
-    scope?: 'capture' | 'restore' | 'env' | 'study',
+    scope?: 'capture' | 'restore' | 'env' | 'study' | 'exchange',
   ): Promise<Response> {
     const args = { ...opt };
     let id = identity(),
@@ -177,9 +183,11 @@ export function openService(options: LocalOptions = {}) {
           ? command === 'capture run' || command === 'ci run'
           : scope === 'env'
             ? command.startsWith('env ') && !isStudy(command)
-            : scope === 'study'
-              ? isStudy(command)
-              : command === 'restore')
+            : scope === 'exchange'
+              ? isExchange(p.action)
+              : scope === 'study'
+                ? isStudy(command)
+                : command === 'restore')
       )
         throw new Rejection('denied');
       if (args.requestId !== undefined && args.requestId !== id) throw new Rejection('conflict');
@@ -317,6 +325,11 @@ export function openService(options: LocalOptions = {}) {
       lib('compare', opt, (api) => api.compare(left, right)),
     copies: (filters: Filters = {}, opt: Call = {}) =>
       read('env list', opt, () => copies(store, filters)),
+    identity: (opt: Call = {}) => read('exchange identity', opt, () => exchangeIdentity(store)),
+    retention: (opt: Call = {}) => read('storage retention', opt, () => policyView(store)),
+    dependencies: (id: string, opt: Call = {}) =>
+      read('storage dependencies', opt, () => dependencies(store, id)),
+    diagnostics: (opt: Call = {}) => read('storage health', opt, () => storageHealth(store)),
     usage: (opt: Call = {}) => lib('storage usage', opt, (api) => api.usage()),
     health: (opt: Call = {}) => lib('storage check', opt, (api) => api.check()),
     reservations: (opt: Call = {}) => lib('storage operations', opt, (api) => api.operations()),

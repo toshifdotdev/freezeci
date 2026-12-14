@@ -159,6 +159,34 @@ async function invoke(
   async function route(): Promise<Response> {
     if (cmd === 'checkpoint list') return api.checkpoints(filters, call);
     if (cmd === 'env resources') return api.resources(filters, call);
+    if (cmd === 'exchange identity') return api.identity(call);
+    if (cmd === 'storage dependencies') return api.dependencies(exact(args[0]), call);
+    if (cmd === 'storage retention') return api.retention(call);
+    if (cmd === 'storage health') return api.diagnostics(call);
+    if (cmd.startsWith('exchange ') || cmd === 'storage sweep' || cmd === 'storage recover') {
+      const request =
+        cmd === 'exchange init'
+          ? { command: cmd }
+          : cmd === 'exchange trust' || cmd === 'exchange revoke'
+            ? {
+                command: cmd,
+                project: exact(args[0]),
+                role: v('role'),
+                fingerprint: v('fingerprint'),
+              }
+            : cmd === 'exchange adopt'
+              ? { command: cmd, file: args[0] }
+              : cmd === 'exchange export' || cmd === 'exchange report'
+                ? {
+                    command: cmd,
+                    target: exact(args[0]),
+                    file: v('file'),
+                    recipient: v('recipient'),
+                    ...(cmd === 'exchange report' ? { kind: v('kind') } : { selection: v('mode') }),
+                  }
+                : { command: cmd, target: exact(args[0]) };
+      return apply(await api.plan(Change.parse(request), planning));
+    }
     if (isStudy(cmd)) {
       let key: string;
       if (cmd === 'env reconcile') key = exact(args[0]);

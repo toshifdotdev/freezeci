@@ -220,6 +220,10 @@ export {
 export {
   perform,
   proposeChange,
+  exchangeIdentity,
+  storageHealth,
+  dependencies,
+  policyView,
   control,
   enroll,
   Rejection,
