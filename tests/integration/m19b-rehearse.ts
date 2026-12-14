@@ -30,7 +30,7 @@ try {
       input: secret,
       env: { ...env, XDG_DATA_HOME: keys, RECIPIENT_PIN: bad },
     });
-    assert.equal(check.status, 1);
+    assert.equal(check.status, 42);
     assert(!existsSync(join(keys, 'vault')));
   }
   run(['produce']);

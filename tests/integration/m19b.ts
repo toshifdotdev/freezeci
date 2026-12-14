@@ -49,7 +49,8 @@ async function execute(p: Envelope) {
   const v = await client.operations.execute(p, {
     decide: async (review) => review.digest === p.digest,
   });
-  return ok(v).data as Record<string, unknown>;
+  const data = ok(v).data as Record<string, unknown>;
+  return ('payload' in data ? data.payload : data) as Record<string, unknown>;
 }
 const apply = async (a: Change) => execute(await plan(a));
 const usage = async () => unwrap(await client.storage.usage());
@@ -388,77 +389,82 @@ async function receive() {
   measure('restoreWithPlan', prep);
   const id = request.scope;
   const work = () => current(options, id);
-  const baseline = await work();
-  ordered(baseline.checks, 'full');
-  assert(
-    baseline.cache === 'cold' &&
-      baseline.image === 'sha256:' + p.image &&
-      !baseline.build &&
-      baseline.phase === 'running' &&
-      baseline.verified &&
-      baseline.result === 'complete' &&
-      baseline.capture === target &&
-      baseline.manifest === p.manifest,
-  );
-  assert(baseline.db && baseline.app && baseline.owner && baseline.volume && baseline.sentinel);
-  const readyAt = Date.now(),
-    download = Number(e.DOWNLOAD_MS);
-  assert(download > 0 && download < readyAt);
-  console.log(
-    'M19B ready',
-    JSON.stringify({
-      machine: machine(),
-      checks: baseline.checks.length,
-      downloadToReady: readyAt - download,
-      decryptObjects: baseline.decryptMs,
-      import: baseline.checks.find((c) => c.name === 'import')!.ms,
-    }),
-  );
-  const edit = performance.now();
-  assert.equal((await apply({ command: 'app inspect', target: id })).isolated, true);
-  assert.equal(
-    (
-      await apply({
-        command: 'db rows',
-        target: id,
-        query: { table: 'orders', direction: 'asc', limit: 1 },
-      })
-    ).total,
-    1,
-  );
-  await apply({
-    command: 'db edit',
-    target: id,
-    edit: { kind: 'update', before: 2400, after: 2402 },
-  });
-  const updated = await work();
-  assert(updated.revision === 1 && !updated.verified && updated.facts !== baseline.facts);
   const life = async (command: 'env stop' | 'env resume' | 'env remove') =>
     apply({ command, target: id, generation: 1 });
-  await life('env stop');
-  assert.equal((await work()).phase, 'stopped');
-  await life('env resume');
-  assert.equal((await work()).facts, updated.facts);
-  assert(
-    JSON.stringify(
-      (await apply({ command: 'env compare', target: id, other: 'original' })).tables,
-    ).includes('2402'),
-  );
-  assert.deepEqual(await original(target), expected);
-  assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
-  checked(box, p);
-  checked(folder(), p);
-  measure('workingCopy', edit);
-  const close = performance.now();
-  await life('env remove');
-  quiet();
-  await apply({ command: 'cleanup', target });
-  await empty();
-  releaseImage(p.image);
-  assert.equal(checked(box, p), local);
-  unlinkSync(local);
-  unlinkSync(checked(folder(), p));
-  measure('receiverCleanup', close);
+  try {
+    const baseline = await work();
+    ordered(baseline.checks, 'full');
+    assert(
+      baseline.cache === 'cold' &&
+        baseline.image === 'sha256:' + p.image &&
+        !baseline.build &&
+        baseline.phase === 'running' &&
+        baseline.verified &&
+        baseline.result === 'complete' &&
+        baseline.capture === target &&
+        baseline.manifest === p.manifest,
+    );
+    assert(baseline.db && baseline.app && baseline.owner && baseline.volume && baseline.sentinel);
+    const readyAt = Date.now(),
+      download = Number(e.DOWNLOAD_MS);
+    assert(download > 0 && download < readyAt);
+    console.log(
+      'M19B ready',
+      JSON.stringify({
+        machine: machine(),
+        checks: baseline.checks.length,
+        downloadToReady: readyAt - download,
+        decryptObjects: baseline.decryptMs,
+        import: baseline.checks.find((c) => c.name === 'import')!.ms,
+      }),
+    );
+    const edit = performance.now();
+    assert.equal((await apply({ command: 'app inspect', target: id })).isolated, true);
+    assert.equal(
+      (
+        await apply({
+          command: 'db rows',
+          target: id,
+          query: { table: 'orders', direction: 'asc', limit: 1 },
+        })
+      ).total,
+      1,
+    );
+    await apply({
+      command: 'db edit',
+      target: id,
+      edit: { kind: 'update', before: 2400, after: 2402 },
+    });
+    const updated = await work();
+    assert(updated.revision === 1 && !updated.verified && updated.facts !== baseline.facts);
+    await life('env stop');
+    assert.equal((await work()).phase, 'stopped');
+    await life('env resume');
+    assert.equal((await work()).facts, updated.facts);
+    assert(
+      JSON.stringify(
+        (await apply({ command: 'env compare', target: id, other: 'original' })).tables,
+      ).includes('2402'),
+    );
+    assert.deepEqual(await original(target), expected);
+    assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
+    checked(box, p);
+    checked(folder(), p);
+    measure('workingCopy', edit);
+  } finally {
+    const beforeRemoval = stage;
+    const close = performance.now();
+    await life('env remove');
+    quiet();
+    await apply({ command: 'cleanup', target });
+    await empty();
+    releaseImage(p.image);
+    assert.equal(checked(box, p), local);
+    unlinkSync(local);
+    unlinkSync(checked(folder(), p));
+    measure('receiverCleanup', close);
+    stage = beforeRemoval;
+  }
   console.log(
     'M19B verified preview adoption duplicate cold restore edit stop resume isolation removal',
   );

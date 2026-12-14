@@ -52,10 +52,13 @@ async function enroll() {
     if (
       result.status !== 0 ||
       !/^age1[a-z0-9]{58}$/.test(recipient) ||
-      recipient !== e.PUBLIC_RECIPIENT ||
-      sha(recipient) !== e.RECIPIENT_PIN
+      recipient !== e.PUBLIC_RECIPIENT
     )
       throw Error();
+    if (sha(recipient) !== e.RECIPIENT_PIN) {
+      process.exitCode = 42;
+      return;
+    }
     const client = openLocal(options);
     try {
       const init = await client.storage.initialize({
