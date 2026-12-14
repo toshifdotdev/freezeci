@@ -27,7 +27,7 @@ import { access } from '../../packages/storage-local/dist/developer/plans.js';
 import { find, verifyCapture } from '../../packages/storage-local/dist/evidence.js';
 import { sha } from '../../packages/storage-local/dist/keys.js';
 import { current, sentinel } from './m15-controls.ts';
-import { mutations, cases } from './m19-faults.ts';
+import { verifyReports, mutations, cases } from './m19-faults.ts';
 const phase = process.argv[2]!,
   dir = process.argv[3]!,
   side = process.argv[4] ?? phase;
@@ -205,7 +205,7 @@ async function recover(id: string) {
   assert.equal(u.staged + u.reserved + u.residualFiles, 0);
 }
 const filter =
-  /^(Review |Request |Project |Scope |Plan |capture |investigation |producer |exporter |recipient |selection |mode |file |format |manifest |destination |plain |wireBytes |warning |restoration |Preview only|authenticated |executable |receipt |action |restore |Peak |Eligible |Estimated |Logical |Retained |Included |Excluded |Permanent |Private |Offline )/;
+  /^(Review |Request |Project |Scope |Plan |capture |investigation |producer |exporter |recipient |Recipient |selection |mode |file |format |manifest |destination |plain |wireBytes |warning |restoration |Preview only|authenticated |executable |receipt |action |restore |Peak |Eligible |Estimated |Logical |Retained |Included |Excluded |Permanent |Private |Offline )/;
 const prepare = async () => {
   const x = await init();
   writeFileSync(join(dir, 'recipient'), x.recipient, { mode: 0o600, flag: 'wx' });
@@ -242,6 +242,7 @@ async function produce() {
         );
         screen(selection === 'full' ? 'Full export' : 'Database-only export', out, filter);
       }
+      const executing = performance.now();
       const result = ok(
         await client.exchange.execute(p, { decide: async (r) => r.digest === p.digest }),
       ).data as Record<string, unknown>;
@@ -250,7 +251,17 @@ async function produce() {
       assert.equal(bytes.size, p.details.wireBytes);
       assert.equal(result.wireBytes, bytes.size);
       assert.equal(result.recipientDecryption, 'unverified');
-      tick('export ' + selection, start, bytes.size);
+      tick(id === target ? 'export ' + selection : 'export peer', executing, bytes.size);
+      console.log(
+        'M19 measure ' +
+          JSON.stringify({
+            project,
+            label: 'archive ' + (id === target ? selection : 'peer'),
+            plain: p.details.plain,
+            bytes: bytes.size,
+            journey: Math.round(performance.now() - start),
+          }),
+      );
       reject(await client.exchange.plan(a), 'destination');
     };
     if (name === 'checkout') {
@@ -326,9 +337,9 @@ type Sample = Awaited<ReturnType<typeof produce>>[number];
 async function negatives() {
   const invalid = {
     ...cases,
-    diagnostic: 'archive-limit',
-    table: 'archive-limit',
-    log: 'archive-limit',
+    diagnostic: 'archive-format',
+    table: 'archive-format',
+    log: 'archive-format',
   };
   const baseline = await usage();
   for (const [name, why] of Object.entries(invalid)) {
@@ -411,6 +422,7 @@ async function receiveOne(sample: Sample) {
   reject(await client.exchange.plan(db), 'producer');
   await changed(trust('producer'));
   if (name === 'checkout') {
+    await access(options, false, (s) => verifyReports(s, sample.exporter));
     await negatives();
     await interrupted();
   }
@@ -425,19 +437,9 @@ async function receiveOne(sample: Sample) {
       filter,
     );
   }
-  await kill(review, 'finished');
-  const previous = unwrap(await client.operations.show(review.id));
-  assert(previous.result?.ok);
-  const receipt = previous.result.data as Record<string, unknown>;
-  reject(await execute(review), 'replayed');
-  tick('database adoption', first, Number(review.details.bytes));
-  const subset = await validate(target);
-  assert.deepEqual(subset, { ...original, parts: original.parts.filter((x) => x[0] !== 'image') });
-  const duplicate = await changed(db);
-  assert.equal(duplicate.action, 'existing');
-  assert.equal(receipt.receipt, duplicate.receipt);
+  const requestId = name === 'checkout' ? randomUUID() : review.id;
   if (name === 'checkout') {
-    const req = randomUUID();
+    const req = requestId;
     screen(
       'Adoption receipt',
       await terminal(
@@ -446,6 +448,23 @@ async function receiveOne(sample: Sample) {
       ),
       filter,
     );
+  } else await kill(review, 'finished');
+  const previous = unwrap(await client.operations.show(requestId));
+  assert(previous.result?.ok);
+  const receipt = previous.result.data as Record<string, unknown>;
+  assert.equal(receipt.action, 'adopt');
+  if (name === 'reservation') reject(await execute(review), 'replayed');
+  tick('database adoption', first, Number(review.details.bytes));
+  const subset = await validate(target);
+  const view = unwrap(await client.investigations.overview(target));
+  assert.equal(view.availability, 'database-only');
+  assert.equal(view.components.find((x) => x.role === 'image')?.state, 'unavailable');
+  assert((await terminal(['inspect', target], [])).includes('excluded-by-selection'));
+  assert.deepEqual(subset, { ...original, parts: original.parts.filter((x) => x[0] !== 'image') });
+  const duplicate = await changed(db);
+  assert.equal(duplicate.action, 'existing');
+  assert.equal(receipt.receipt, duplicate.receipt);
+  if (name === 'checkout') {
     reject(await client.exchange.plan(adopted('collision')), 'conflict');
     reject(await client.exchange.plan(adopted('conflict')), 'conflict');
     screen(
@@ -479,6 +498,11 @@ async function receiveOne(sample: Sample) {
   const started = performance.now();
   const supplement = await changed(full);
   assert.equal(supplement.action, 'supplement');
+  assert.equal(
+    unwrap(await client.investigations.overview(target)).components.find((x) => x.role === 'image')
+      ?.state,
+    'saved',
+  );
   tick('full supplement', started, Number(supplement.bytes));
   assert.deepEqual(await validate(target), original);
   const after = await usage();
@@ -487,15 +511,17 @@ async function receiveOne(sample: Sample) {
   assert.equal((await changed(db)).receipt, receipt.receipt);
   assert.equal((await usage()).physical, after.physical);
   const clear = await plan({ command: 'cleanup', target });
+  const peerTime = performance.now();
   const incoming = await plan(adopted(name + '-peer'));
   let competing: Promise<Response> | undefined;
   const adoptedPeer = await client.operations.execute(incoming, {
     decide: async (v) => v.digest === incoming.digest,
     onEvent: (v) => {
-      if (v.stage === 'import') competing = execute(clear);
+      if (v.stage === 'stage-evidence') competing = execute(clear);
     },
   });
   ok(adoptedPeer);
+  tick('full peer adoption', peerTime, Number(incoming.details.bytes));
   assert(competing);
   const raced = [adoptedPeer, await competing];
   const winners = raced.filter((x) => x.ok);
@@ -509,7 +535,17 @@ async function receiveOne(sample: Sample) {
   assert.equal(shared.uniquePayload + shared.deduplicationSavings, shared.logical);
   const info = unwrap(await client.storage.dependencies(target));
   assert(info.objects.some((x) => x.role === 'image' && x.other.includes(retry.capture)));
-  tick('shared savings', performance.now(), shared.deduplicationSavings);
+  console.log(
+    'M19 measure ' +
+      JSON.stringify({
+        project,
+        label: 'shared storage',
+        logical: shared.logical,
+        physical: shared.physical,
+        saved: shared.deduplicationSavings,
+        selected: info.reclaimable,
+      }),
+  );
   const a = await restore('full');
   const unmodified = await current(options, a);
   const beforeEdit = name === 'checkout' ? 2400 : 8;
@@ -558,7 +594,21 @@ async function receiveOne(sample: Sample) {
       await terminal(['cleanup', '--capture', target, '--apply'], [target]),
       /^(cleanup |action |status |reclaimed |verifiedAbsent |estimated |dockerLayersReclaimed |operation )/,
     );
-  } else ok(await execute(clean));
+  } else {
+    const clock = Date.now;
+    try {
+      const future = clock() + 8 * 86400000;
+      Date.now = () => future;
+      const review = unwrap(await client.storage.dependencies(target));
+      assert(review.eligible && review.expired);
+      assert.equal((await usage()).physical, shared.physical);
+      const result = await changed({ command: 'storage sweep', target });
+      assert.equal(result.reclaimed, info.reclaimable);
+    } finally {
+      Date.now = clock;
+    }
+    reject(await execute(clean), 'conflict');
+  }
   assert.equal(shared.physical - (await usage()).physical, info.reclaimable);
   assert.deepEqual(await validate(retry.capture), retry);
   const removal = await plan({ command: 'cleanup', target: retry.capture });
@@ -570,7 +620,16 @@ async function receiveOne(sample: Sample) {
   const empty = await usage();
   assert.equal(empty.physical + empty.reserved + empty.residualFiles + empty.logical, 0);
   assert(unwrap(await client.storage.check()).healthy);
-  tick('verified reclaimed', performance.now(), shared.physical);
+  console.log(
+    'M19 measure ' +
+      JSON.stringify({
+        project,
+        label: 'verified reclaimed',
+        bytes: shared.physical,
+        pending: pending.pendingDeletion,
+        remaining: empty.physical,
+      }),
+  );
   console.log(
     'M19 verified',
     name,

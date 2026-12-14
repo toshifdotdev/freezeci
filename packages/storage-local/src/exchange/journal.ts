@@ -120,7 +120,7 @@ export function recovery(s: Session, id: string, apply = false, guard: Guard = (
       const bytes = x.nlink === 1n || (!t.out && path === final) ? Number(x.size) : 0;
       temporary.push({ file, bytes, location: path === source ? 'staged' : 'unadopted' });
       if (apply) {
-        guard();
+        guard(true);
         if (!owned(path, proof)) fail('ownership');
         unlinkSync(path);
         sync(dirname(path));

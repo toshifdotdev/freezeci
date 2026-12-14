@@ -82,6 +82,8 @@ export const phases = [
   'planning',
   'authentication',
   'decryption',
+  'encrypt',
+  'stage-evidence',
   'approval',
   'authorized',
   'capture',

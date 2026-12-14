@@ -91,7 +91,7 @@ export async function incoming(
           capture: value.index.capture,
           files,
         });
-        progress.getStore()?.('import');
+        progress.getStore()?.('stage-evidence');
         return async (item, source) => {
           if (choice.retained.has(item.component)) return discard(item, source);
           const entry = await store(s.root, s.ring, item, source, id, false, (fd, name) =>
@@ -178,7 +178,7 @@ export async function incoming(
   }
   await verifyCapture(s, c);
   room(s.root, s.state, 0);
-  check();
+  check(true);
   append(s, { type: 'exchange', closed: id, adopt: c });
   update(s.root, s.state);
   return preview;

@@ -95,6 +95,7 @@ export async function read(
 ) {
   const reader = new Reader(stream, guard);
   const size = (await reader.take(4)).readUInt32BE();
+  if (size >>> 24 === 123) fail('archive-format'); // Plain JSON reports are never investigation frames.
   if (!size || size > limits.index) fail('archive-limit');
   const index = decodeIndex(await reader.take(size));
   const signature = (await reader.take(64)).toString('hex');

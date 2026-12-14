@@ -58,7 +58,23 @@ export const policyView = (o: Store) =>
     unattended: false,
     policy:
       'Days apply to new originals. Review dates never authorize removal. Stopped and modified copies remain protected.',
-    investigations: live(s.state).map((c) => retention(s, c)),
+    total: live(s.state).length,
+    limit: 50,
+    next: 'Use list and storage dependencies CAPTURE for any remaining results.',
+    investigations: live(s.state)
+      .slice(0, 50)
+      .map((c) => {
+        const {
+          capture,
+          review,
+          expired,
+          eligible,
+          protected: holds,
+          logical,
+          reclaimable,
+        } = retention(s, c);
+        return { capture, review, expired, eligible, protected: holds, logical, reclaimable };
+      }),
   }));
 export const storageHealth = (o: Store) =>
   access(o, false, async (s) => {
@@ -115,8 +131,13 @@ async function prepare(o: Store, s: Session, a: Change, b: Seed, abort?: AbortSi
           access(o, true, async (current) => {
             const envelope = Envelope.parse(b);
             validate(current, envelope);
-            const guard = () => {
+            const guard = (boundary = false) => {
               check();
+              if (boundary) {
+                const fresh = get(current, id);
+                if (fresh?.kind !== 'operation' || fresh.digest !== envelope.digest || fresh.cancel)
+                  fail('cancelled');
+              }
               if (signal.aborted) fail('cancelled');
             };
             const item = get(current, id);

@@ -185,8 +185,8 @@ export function review(p: Envelope) {
     ...labels,
     '',
     'Exact approval scope',
-    ...fields(p.action),
-    ...fields(d),
+    ...fields(p.action).map((x) => x.replace(/^recipient +/, 'Recipient key   ')),
+    ...fields(d).map((x) => x.replace(/^recipient +/, 'Recipient hash  ')),
     'Owner           ' + p.principal,
     'Library         ' + p.library,
     'Authority       ' + p.head + ' epoch ' + p.epoch,
@@ -265,6 +265,8 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       finished: 'Finished',
       authentication: 'Authenticate evidence',
       decryption: 'Decrypt verified components',
+      encrypt: 'Encrypt approved local file',
+      'stage-evidence': 'Stage encrypted evidence without execution',
       archive: 'Prepare application image when required',
       import: 'Import PostgreSQL snapshot',
       facts: 'Check committed facts',
@@ -453,7 +455,10 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       lines.push(
         'Captured        ' + d.created + '   ' + d.origin + '   ordering ' + d.timing,
         'Evidence        ' + d.capture + '   ' + size(d.bytes),
-        'Integrity       ' + d.integrity + '   signed manifest and components',
+        ...(d.adoption
+          ? ['Local selection ' + d.availability, 'Adopted         ' + d.adopted]
+          : []),
+        'Integrity       ' + d.integrity + '   signed manifest and available components',
         'Restore         ' +
           (d.eligible === 'preview-full-or-database'
             ? 'Full or database only'

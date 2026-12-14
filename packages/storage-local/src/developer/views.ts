@@ -71,6 +71,8 @@ async function describe(s: Session, c: Capture) {
     const d = await verifyCapture(s, c);
     return {
       ...base,
+      created: d.createdAt,
+      adopted: c.imported ? base.created : null,
       project: d.policy.project,
       test: d.attempt.test,
       attempt: d.attempt.retry,
@@ -137,7 +139,11 @@ export async function overview(o: Store, id: string) {
       components: d.components.map((x) => ({
         role: x.role,
         required: x.requiredFor,
-        ...(x.result.state === 'saved' ? { state: 'saved', bytes: x.result.bytes } : x.result),
+        ...(x.result.state === 'saved'
+          ? c.parts.some((part) => part.component === x.id)
+            ? { state: 'saved', bytes: x.result.bytes }
+            : { state: 'unavailable', reason: 'excluded-by-selection', originalState: 'saved' }
+          : x.result),
       })),
     };
   });

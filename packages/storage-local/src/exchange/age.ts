@@ -13,7 +13,7 @@ const env = { PATH: '/usr/bin:/bin', LANG: 'C' };
 const timeout = limits.seconds * 1000;
 const header = 168;
 export const wireSize = (n: number) => header + 16 + n + 16 * Math.ceil(n / block);
-export type Guard = () => void;
+export type Guard = (boundary?: boolean) => void;
 function keygen(input?: string) {
   const p = spawnSync('/usr/bin/age-keygen', input ? ['-y'] : [], {
     encoding: 'utf8',

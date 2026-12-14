@@ -300,7 +300,7 @@ export function openService(options: LocalOptions = {}) {
     section: (id: string, section: string, opt: Call = {}) =>
       read('inspect', opt, async () => {
         const x = await overview(store, id);
-        const base = { id: x.id, integrity: x.integrity, section };
+        const base = { id: x.id, integrity: x.integrity, availability: x.availability, section };
         switch (section) {
           case 'metadata':
             return {

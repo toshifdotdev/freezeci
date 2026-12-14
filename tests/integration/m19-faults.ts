@@ -8,10 +8,48 @@ import { randomUUID } from 'node:crypto';
 import { type ArchiveIndex, canonical } from '@freezeci/contracts/v1';
 import { outgoing } from '../../packages/storage-local/dist/exchange/outgoing.js';
 import { certificate, exportMessage } from '../../packages/storage-local/dist/exchange/proof.js';
-import { pair, signature, sha } from '../../packages/storage-local/dist/keys.js';
+import { decrypt } from '../../packages/storage-local/dist/exchange/age.js';
+import { keyId } from '../../packages/storage-local/dist/exchange/proof.js';
+import { authenticated, pair, signature, sha } from '../../packages/storage-local/dist/keys.js';
 import { signed, find, describe } from '../../packages/storage-local/dist/evidence.js';
 import { type Session } from '../../packages/storage-local/dist/ledger.js';
 
+export async function verifyReports(s: Session, exporter: string) {
+  for (const [kind, fields] of [
+    ['diagnostic', ['capture', 'componentCount', 'order', 'verified']],
+    ['log', ['events']],
+    ['table', ['columns', 'rows']],
+  ] as const) {
+    const { answer } = await decrypt(
+      join(s.root + '.exchange', kind + '.freezeci'),
+      s.ring,
+      () => {},
+      async (stream) => {
+        const chunks: Buffer[] = [];
+        for await (const b of stream) chunks.push(b);
+        return Buffer.concat(chunks);
+      },
+    );
+    assert(answer.length <= 8192);
+    const { signature: seal, ...report } = JSON.parse(answer.toString());
+    assert.equal(report.schema, 'freezeci.' + kind + '/1');
+    assert.equal(report.restorable, false);
+    assert.equal(report.recipient, sha(s.ring.exchange!.recipient));
+    assert.equal(keyId(report.exporter), exporter);
+    assert(
+      authenticated(report.exporter, Buffer.from('freezeci.report/1\0' + canonical(report)), seal),
+    );
+    assert.deepEqual(Object.keys(report.data).sort(), fields);
+    if (kind === 'table') assert.deepEqual(report.data.columns, ['role', 'bytes']);
+    if (kind === 'log')
+      assert.deepEqual(
+        report.data.events.map((x: { stage: string }) => x.stage),
+        ['capture', 'cleanup'],
+      );
+    assert(!answer.includes(s.root));
+    assert(!answer.includes('AGE-SECRET-KEY-'));
+  }
+}
 export const cases = {
   version: 'archive-format',
   duplicate: 'archive-duplicate',

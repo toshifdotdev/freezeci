@@ -35,7 +35,8 @@ export const actions = {
   busy: 'A reader or writer holds the library. Retry after it finishes.',
   denied: 'Obtain fresh owner consent for the exact action, project and target.',
   expired: 'Review a new plan. The previous approval has expired.',
-  pinned: 'Explicitly unpin this capture before considering removal.',
+  pinned:
+    'Run freezeci storage dependencies CAPTURE. Review pins, retained working copies and checkpoints before removal.',
   quota:
     'Review usage and reservations. Increase the approved local limit or remove eligible items explicitly.',
   reserve:

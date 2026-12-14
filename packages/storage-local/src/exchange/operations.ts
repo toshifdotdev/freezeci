@@ -96,10 +96,8 @@ export async function exchange(
   expected: Record<string, unknown>,
   guard: Guard,
 ) {
-  const check = () => {
-    guard();
-  };
-  check();
+  const check: Guard = (boundary) => guard(boundary);
+  check(true);
   if (a.command === 'exchange adopt') {
     if (s.state.seq > 19980) fail('quota');
     if (pending(s.state).length || s.state.transfers.size || drift(s.root, s.state) !== 'ok')
@@ -117,11 +115,11 @@ export async function exchange(
   }
   const current = await inspectChange(s, a, id, check);
   if (canonical(expected) !== canonical(current.details)) fail('conflict');
-  check();
+  check(true);
   if (a.command === 'storage recover') return recovery(s, a.target, true, check);
   if (a.command === 'exchange init') {
     const keys = initialize();
-    check();
+    check(true);
     mkdirSync(s.root + '.exchange', { mode: 0o700 });
     sync(dirname(s.root));
     s.ring.exchange = keys;

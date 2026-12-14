@@ -130,6 +130,9 @@ try {
  const controller = new AbortController();
  controller.abort();
  const requestId = '11111111-1111-4111-8111-111111111111';
+ if(!commands.includes('exchange adopt')||!commands.includes('storage dependencies'))throw new Error('Exchange missing');
+ const adoption=await client.exchange.plan({command:'exchange adopt',file:'offline.freezeci'},{signal:controller.signal});
+ if(adoption.ok||adoption.exit!==130)throw new Error('Expected exchange cancellation');
  const study = await client.study.plan({command:'db schema',target:requestId},{signal:controller.signal});
  if(study.ok || study.exit!==130 || study.problem?.reason!=='cancelled') throw new Error('Expected study to respect cancellation');
  const result = await client.restores.plan(requestId, 'database-only', 0, {

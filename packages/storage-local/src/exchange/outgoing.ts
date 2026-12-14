@@ -185,7 +185,7 @@ export async function send(
     out: a.file,
     files: { archive: 'pending' },
   });
-  progress.getStore()?.('archive');
+  progress.getStore()?.('encrypt');
   const v = await encrypt(partial(s, id), a.recipient, prepared.source(check), peak, check, (fd) =>
     track(s, id, fd, 'archive'),
   );
@@ -194,7 +194,7 @@ export async function send(
   progress.getStore()?.('commit');
   check();
   if (inspectWire(partial(s, id), check).wire !== v.wire) fail('ownership');
-  check();
+  check(true);
   install(s, id, 'archive');
   const after = inspectWire(join(outbox(s), a.file), check);
   if (after.wire !== v.wire) fail('ownership');
