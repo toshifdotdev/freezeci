@@ -4,6 +4,7 @@ import { createGate, locked } from './database.js';
 import { free, homePath } from './files.js';
 import { drift, rebuild } from './catalog.js';
 import { usage } from './accounting.js';
+import { auditSnapshots } from './lab/checkpoints.js';
 import { defaults, empty, live, pending } from './model.js';
 import { problem, fail, safe } from './errors.js';
 import { unlock, type Provider } from './keys.js';
@@ -162,6 +163,7 @@ export function library(options: Options) {
         for (const c of live(s.state)) checks.push(await inspect(s, c));
         const repair = pending(s.state).map(receipt);
         const accounting = usage(home, s.state);
+        const checkpointHealth = auditSnapshots(s);
         const quarantine = checks
           .filter((c) => c.status !== 'verified')
           .map((c) => ({ id: c.id, reason: c.status }));
@@ -172,10 +174,15 @@ export function library(options: Options) {
           accounting,
           repair,
           quarantine,
+          checkpointHealth,
           head: s.state.seq,
           ready: false,
           healthy:
-            catalog === 'ok' && !quarantine.length && !repair.length && !accounting.residualFiles,
+            checkpointHealth.healthy &&
+            catalog === 'ok' &&
+            !quarantine.length &&
+            !repair.length &&
+            !accounting.residualFiles,
           next:
             catalog === 'unsupported'
               ? 'upgrade'
@@ -185,7 +192,7 @@ export function library(options: Options) {
                   ? 'rebuild'
                   : repair.length
                     ? 'reconcile'
-                    : quarantine.length || accounting.residualFiles
+                    : !checkpointHealth.healthy || quarantine.length || accounting.residualFiles
                       ? 'review'
                       : 'none',
         };

@@ -96,6 +96,7 @@ function screen(name: string, out: string, pattern: RegExp) {
     .map((line) =>
       line
         .replaceAll(home, '<private-library>')
+        .replace(/^(Current|Proposed|before|after)( +)\d+$/, '$1$2<value>')
         .replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>')
         .replace(/[a-f0-9]{12,}/g, '<digest>')
         .trimEnd(),
@@ -147,7 +148,42 @@ async function run(action: Study) {
   const begin = performance.now();
   stage = action.command;
   const p = await plan(action);
-  const result = payload(await execute(p));
+  let step: Stage = 'authorized';
+  let failure = '';
+  const originalSpawn = commands.spawn;
+  commands.spawn = new Proxy(originalSpawn, {
+    apply(target, self, args) {
+      const child: ReturnType<typeof commands.spawn> = Reflect.apply(target, self, args);
+      const site = [
+        ...(new Error().stack?.matchAll(
+          /\/(resources|database|application|eligibility|generations|browser|operations|edits|explorer|archive|profile|execute|postgres|process)\.js:(\d+):/g,
+        ) ?? []),
+      ]
+        .map((m) => m[1] + '-' + m[2])
+        .slice(-3)
+        .join('/');
+      child.once('close', (code) => {
+        if (code !== 0 && site) failure = site;
+      });
+      return child;
+    },
+  });
+  syncBuiltinESMExports();
+  let reply: Response;
+  try {
+    reply = await client.study.execute(p, {
+      decide: async (v) => p.digest === v.digest,
+      onEvent: (n) => {
+        if (!n.terminal) step = n.stage;
+      },
+    });
+  } finally {
+    commands.spawn = originalSpawn;
+    syncBuiltinESMExports();
+  }
+  if (reply.problem)
+    stage += ' ' + step + ' ' + failure + ' ' + Math.round(performance.now() - begin) + 'ms';
+  const result = payload(reply);
   tick(action.command, begin, Number(result.bytes ?? result.diskBytes ?? 0));
   return result;
 }
@@ -326,6 +362,16 @@ async function journey(name: 'checkout' | 'reservation') {
   assert.equal((await work()).facts, changed);
   assert.equal((await work(e)).facts, snap);
   const old = await plan(update);
+  const earlierGeneration = await work();
+  const refused = await plan({
+    command: 'env reset',
+    target: a,
+    source: 'original',
+    loss: 'discard',
+  });
+  rejected(await client.study.execute(refused, { decide: async () => false }), 'denied');
+  assert.equal((await work()).owner, earlierGeneration.owner);
+  assert.equal((await work()).facts, changed);
   const reset = await run({ command: 'env reset', target: a, source: 'original', loss: 'safety' });
   assert.equal(reset.generation, 2);
   assert.equal((await work()).facts, baseline.facts);
@@ -448,6 +494,14 @@ async function journey(name: 'checkout' | 'reservation') {
       await show(['rerun', a, '--from', 'clean']),
       /^(Review |Request |Run the pinned|Plaintext |Stop keeps|Preview only)/,
     );
+    stage = 'terminal rerun';
+    const cliRerun = await terminal(['rerun', a, '--from', 'clean', '--apply'], [a + '@4']);
+    assert(/Result +passed/.test(cliRerun));
+    screen(
+      'Rerun result',
+      cliRerun,
+      /^(rerun |Target |Result |Starting state |Child exit |Evidence |Next )/,
+    );
     const recorded = await terminal(
       ['checkpoint', 'create', a, '--label', 'control', '--apply'],
       [a + '@4'],
@@ -491,6 +545,15 @@ async function journey(name: 'checkout' | 'reservation') {
     );
     const removeCp = await plan({ command: 'checkpoint remove', target: cp });
     rejected(await execute(removeCp), 'busy');
+    stage = 'cleanup after completed rerun';
+    const finished = await plan({ ...replay, from: 'clean' });
+    killed(finished, 'retire');
+    assert.equal(unwrap(await client.study.resources()).total, 2);
+    await recovered(finished.id, 'env reconcile');
+    const saved = await run({ command: 'rerun compare', target: a, run: finished.id });
+    assert.deepEqual((saved.observed as Payload).exit, { kind: 'exit', code: 0 });
+    assert.equal((saved.observed as Payload).classification, 'passed');
+    assert.equal(unwrap(await client.study.resources()).total, 1);
     stage = 'second client cancellation';
     const withdrawal = await plan({ command: 'checkpoint create', target: a, label: 'cancelled' });
     writeFileSync(planFile, JSON.stringify(withdrawal), { mode: 0o600 });
@@ -562,7 +625,22 @@ async function journey(name: 'checkout' | 'reservation') {
     const tamper = db.prepare('UPDATE checkpoints SET payload=? WHERE id=?');
     assert(bytes instanceof Uint8Array);
     try {
+      db.prepare('DELETE FROM checkpoints WHERE id=?').run(cp);
+      try {
+        const missing = unwrap(await client.storage.check());
+        assert.equal(missing.healthy, false);
+        assert.equal(missing.checkpointHealth.missing, 1);
+        rejected(
+          await execute(await plan({ command: 'checkpoint verify', target: cp })),
+          'receipt',
+        );
+      } finally {
+        db.prepare('INSERT INTO checkpoints VALUES(?,?)').run(cp, bytes);
+      }
       tamper.run(Buffer.alloc(bytes.length), cp);
+      const corrupt = unwrap(await client.storage.check());
+      assert.equal(corrupt.healthy, false);
+      assert.equal(corrupt.checkpointHealth.invalid, 1);
       rejected(await execute(await plan({ command: 'checkpoint verify', target: cp })), 'receipt');
     } finally {
       tamper.run(bytes, cp);

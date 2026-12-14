@@ -105,6 +105,36 @@ export function openSnapshot(s: Session, id: string) {
   demand(hashRows(rows) === content.facts, 'facts');
   return { snapshot, rows };
 }
+// The signed inventory is authoritative. Count unreferenced payloads without
+// disclosing untrusted identifiers or implicitly taking ownership of them.
+export function auditSnapshots(s: Session) {
+  const exists = s.db
+    .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='checkpoints'")
+    .get();
+  const stored = exists
+    ? Number(s.db.prepare('SELECT count(*) AS n FROM checkpoints').get()?.n)
+    : 0;
+  let present = 0,
+    invalid = 0;
+  for (const id of s.state.snapshots.keys()) {
+    if (!exists || !s.db.prepare('SELECT 1 FROM checkpoints WHERE id=?').get(id)) continue;
+    present++;
+    try {
+      openSnapshot(s, id);
+    } catch {
+      invalid++;
+    }
+  }
+  const missing = s.state.snapshots.size - present,
+    unowned = stored - present;
+  return {
+    stored,
+    invalid,
+    missing,
+    unowned,
+    healthy: invalid === 0 && missing === 0 && unowned === 0,
+  };
+}
 export function forget(s: Session, id: string) {
   demand(!dependents(s.state, id).length, 'busy');
   commit(s, { type: 'forget', id }, () => {

@@ -73,6 +73,12 @@ const row = (v: unknown): Row => (v && typeof v === 'object' ? (v as Row) : {});
 const list = (v: unknown) => (Array.isArray(v) ? v.map(row) : []);
 const value = (v: unknown) =>
   v === null || v === undefined ? 'none' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+function childExit(v: unknown) {
+  const result = row(v);
+  if (result.kind === 'exit') return String(result.code);
+  if (result.kind === 'signal') return 'signal ' + String(result.signal);
+  return 'unavailable';
+}
 export function size(v: unknown) {
   if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 'unknown';
   if (v < 1024) return v + ' B';
@@ -311,7 +317,7 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
         lines.push(
           'Result          ' + value(item.classification),
           'Starting state  ' + value(item.startedFrom ?? item.view),
-          'Child exit      ' + value(item.exit),
+          'Child exit      ' + childExit(item.exit),
           'Evidence        Original preserved',
           'Next    freezeci operation show ' + r.requestId,
         );
