@@ -6,9 +6,15 @@ import {
   type LocalOptions,
   type ProjectOptions,
 } from '@freezeci/local';
-import type { Change, Response, Issue, Envelope } from '@freezeci/contracts/v1';
+import type { Study, Change, Response, Issue, Envelope } from '@freezeci/contracts/v1';
 export type { Call, Execution, Owner, LocalOptions, ProjectOptions } from '@freezeci/local';
 export {
+  Study,
+  Edit,
+  Browse,
+  type ExperimentResult,
+  type BuildRef,
+  type Lineage,
   Envelope,
   Notice,
   Response,
@@ -54,6 +60,12 @@ type Proposal = ReturnType<Service['plan']>;
 type Setup = ReturnType<Service['projects']>;
 type Settings = (settings?: Project, call?: Call) => Setup;
 export interface LocalClient {
+  study: {
+    plan: (action: Study, call?: Call) => Proposal;
+    execute: Execute;
+    checkpoints: Service['checkpoints'];
+    resources: Service['resources'];
+  };
   capabilities: Service['capabilities'];
   close: Service['close'];
   projects: {
@@ -114,6 +126,12 @@ export function openLocal(options: LocalOptions = {}): LocalClient {
     );
   }
   return {
+    study: {
+      plan: (action, call) => service.plan(action, call),
+      execute: execute(),
+      checkpoints: service.checkpoints,
+      resources: service.resources,
+    },
     capabilities: service.capabilities,
     close: service.close,
     projects: {

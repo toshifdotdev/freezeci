@@ -2,7 +2,7 @@
 
 [Developer CLI](docs/cli.md) · [Local TypeScript SDK](docs/sdk.md) · [Protected automation](docs/automation.md)
 
-M1.6 is under verification. Changes preview by default. Encrypted originals and plaintext PostgreSQL working volumes require protected private storage. `env stop` retains the volume. Review `env remove` to delete an exact working generation.
+M1.6 passed its scoped gate. M1.7 working-copy operations are under verification. Changes preview by default. Encrypted originals and plaintext PostgreSQL working volumes require protected private storage. `env stop` retains the volume. Review `env remove` to delete an exact working generation.
 
 [Capture a synthetic failure](docs/capture.md) with Playwright, isolated PostgreSQL 17 and a pinned Compose application. M1.3 scopes this to two reviewed examples. Compare the signed original with a retry. [Restore the matching app and database](docs/restore.md) or explicitly select database-only mode. M1.5 creates private persistent copies on a trusted Linux Docker host. Review disk and cleanup implications first.
 

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
+  isStudy,
   Change,
   Notice,
   Id,
@@ -20,6 +21,7 @@ import {
 import { ask, pick, transport, parse, completion, invalid, type Input } from './interface.js';
 import { display, review, help } from './display.js';
 
+import { studyRequest } from './study.js';
 function exact(v: string | undefined) {
   return !v ? invalid('missing-target') : Id.parse(v);
 }
@@ -83,14 +85,23 @@ async function invoke(
   };
   const decide: Decision = async (p) => {
     const action = p.action;
+    const t = p.details.source as { generation?: number } | undefined;
     const token =
-      'generation' in action
-        ? action.target + '@' + action.generation
-        : 'target' in action
-          ? action.target
-          : 'project' in action
-            ? action.project
-            : p.id;
+      isStudy(action.command) && 'target' in action
+        ? action.target +
+          (t?.generation ? '@' + t.generation : '') +
+          (action.command === 'db edit' && action.edit.kind === 'delete'
+            ? ' delete'
+            : action.command === 'env reset' && action.loss === 'discard'
+              ? ' discard'
+              : '')
+        : 'generation' in action
+          ? action.target + '@' + action.generation
+          : 'target' in action
+            ? action.target
+            : 'project' in action
+              ? action.project
+              : p.id;
     return (
       (await ask(ui.render(review(p) + '\nType ' + token + ' to approve >'), signal)) === token
     );
@@ -146,6 +157,47 @@ async function invoke(
     return choose(rows, key, interactive, signal);
   }
   async function route(): Promise<Response> {
+    if (cmd === 'checkpoint list') return api.checkpoints(filters, call);
+    if (cmd === 'env resources') return api.resources(filters, call);
+    if (isStudy(cmd)) {
+      let key: string;
+      if (cmd === 'env reconcile') key = exact(args[0]);
+      else if (cmd.startsWith('checkpoint ') && cmd !== 'checkpoint create') {
+        const rows: Row[] = [];
+        let cursor: string | null = null;
+        do {
+          const page: Awaited<ReturnType<typeof api.checkpoints>> = await api.checkpoints(
+            { limit: 50, ...(cursor ? { cursor } : {}) },
+            { signal },
+          );
+          if (!page.data) throw new Rejection(page.problem?.reason ?? 'unavailable');
+          for (const v of page.data.items)
+            rows.push({
+              name: v.label,
+              id: v.id,
+              label: v.label + ' / generation ' + v.source.generation,
+            });
+          cursor = page.data.next;
+        } while (cursor);
+        key = (await choose(rows, args[0], interactive, signal)).id;
+      } else key = (await target(true)).id;
+      if (cmd === 'env reset' && interactive && has('apply') && !has('loss')) {
+        const choice = await pick(
+          ['Save a safety checkpoint and reset', 'Discard changes and reset', 'Cancel'],
+          'Reset replaces the active working volume',
+          signal,
+        );
+        if (choice === 2) invalid('cancelled');
+        const request = studyRequest(input, key);
+        return apply(
+          await api.plan(
+            Change.parse({ ...request, loss: choice === 0 ? 'safety' : 'discard' }),
+            planning,
+          ),
+        );
+      }
+      return apply(await api.plan(studyRequest(input, key), planning));
+    }
     switch (cmd) {
       case 'help':
         return success(cmd, id, help(args.join(' ')));
@@ -340,12 +392,16 @@ export async function developer(argv: readonly string[], version: string) {
     result: Response,
     finished = false;
   const events = argv.includes('--events') && !argv.includes('--json');
+  let prior: Notice | undefined;
   const observer = (n: Notice) => {
     if (events) {
       if (n.terminal) finished = true;
       process.stdout.write(JSON.stringify(n) + '\n');
-    } else if (!argv.includes('--json') && !n.terminal && n.stage !== 'planning' && input)
-      process.stderr.write(display(input, process.stderr).progress(n) + '\n');
+    } else if (!argv.includes('--json') && n.stage !== 'planning' && input) {
+      if (!n.terminal || prior?.stream === n.stream)
+        process.stderr.write(display(input, process.stderr).progress(n, prior) + '\n');
+      prior = n;
+    }
   };
   try {
     let tokens = argv;
@@ -358,6 +414,10 @@ export async function developer(argv: readonly string[], version: string) {
         'env list',
         'storage usage',
         'operation list',
+        'checkpoint list',
+        'env resources',
+        'help db',
+        'help rerun',
       ];
       tokens =
         choices[
@@ -408,10 +468,11 @@ export async function developer(argv: readonly string[], version: string) {
       : ui.result(result);
   return {
     wrapper:
-      ['capture run', 'ci run'].includes(result.command) &&
-      !!result.data &&
-      typeof result.data === 'object' &&
-      'child' in result.data,
+      result.command === 'rerun' ||
+      (['capture run', 'ci run'].includes(result.command) &&
+        !!result.data &&
+        typeof result.data === 'object' &&
+        'child' in result.data),
     exit: result.exit,
     stdout: result.ok || argv.includes('--json') ? message : '',
     stderr: result.ok || argv.includes('--json') ? '' : message,

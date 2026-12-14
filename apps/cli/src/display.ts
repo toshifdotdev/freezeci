@@ -9,6 +9,11 @@ Record       capture run | ci run --profile checkout|reservation --revision SHA
 Investigate  list   inspect ID   verify ID   compare LEFT RIGHT
 Restore      restore ID [--mode full|database] [--idle-minutes N]
 Manage       env list | inspect | stop | resume | watch | idle-stop | promote | remove | recover
+Investigate  env duplicate | compare | reset | resources | reconcile
+Checkpoint   checkpoint create | list | show | verify | compare | branch | restore | remove
+Database     db schema | rows | query | history | edit | reconcile
+Application  app inspect | files | logs | preview | interact | prepare | replace
+Experiment   rerun | rerun compare   finding record | list   trace status
 Monitor      operation list | show | watch | recover | cancel | apply
 Maintain     storage usage | check | operations | limits | reconcile | rebuild | migrate
 Protect      trust rotate-signing | rotate-encryption | rewrap | revoke
@@ -36,6 +41,11 @@ export function help(topic: string) {
     automation:
       'enroll --apply --plan-file FILE   revoke ID --apply\nRequires owner review. One exact signed capture or restore per grant.',
     storage: 'init [--apply]   limits CAPACITY MINIMUM_FREE DAYS [WARNING CRITICAL]',
+    checkpoint: 'create ID --label NAME   compare ID --other ID   branch ID   remove ID',
+    db: 'schema ID   rows ID --table orders   query ID --table orders --filter status --equals pending\nedit ID --change update --before 2400 --after 2500   reconcile ID',
+    app: 'preview ID   interact ID   prepare ID   replace ID --build ID',
+    rerun: 'ID --from captured|clean   compare ID --run ID   Chromium headless only',
+    finding: 'record ID --observation LABEL --hypothesis LABEL --experiment ID --review open',
     env: 'Use a working ID. Omit it to choose in a terminal.\n' + warning,
     capture: 'run --profile checkout|reservation --revision SHA [--shard NAME] [--retries 0..6]',
     ci: 'run --profile checkout|reservation --revision SHA   Reviewed GitHub workflow only.',
@@ -87,11 +97,22 @@ export function review(p: Envelope) {
       'Services        ' + value(d.services),
       'Peak disk       ' + size(d.peakBytes),
       'Network         ' + d.network + ' / no published ports',
-      'Effect          ' + d.effect,
-      'Recovery        ' + d.compensation,
+      'Effect          ' +
+        (d.effect === 'destroy-exact-working-generation'
+          ? 'Permanently remove only this generation and its working data.'
+          : d.effect === 'preserve-volume-and-stop'
+            ? 'Stop this generation and retain all working data.'
+            : d.effect === 'persist-until-explicit-removal'
+              ? 'Keep this volume until you remove it.'
+              : 'Apply the selected action to this generation only.'),
+      'Recovery        ' +
+        (d.compensation === 'stop-exact-generation-on-failed-revalidation-preserve-volume'
+          ? 'Stop on failed verification. Keep your existing data.'
+          : 'Review resource ownership before cleaning up unfinished work.'),
       '',
       warning,
     );
+  if (d.schema === 'freezeci.study-plan/1') labels.push('', String(d.effects), warning);
   if ('revision' in p.action)
     labels.push(
       'Run the approved synthetic test and remove disposable services.',
@@ -156,7 +177,7 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
     if (color && out[0]) out[0] = '\x1b[1;' + kind + 'm' + out[0] + '\x1b[0m';
     return out.join('\n');
   }
-  function progress(n: Notice) {
+  function progress(n: Notice, prior?: Notice) {
     const stage: Record<Notice['stage'], string> = {
       planning: 'Prepare plan',
       approval: 'Review approval',
@@ -171,6 +192,14 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       stop: 'Stop services',
       removal: 'Remove owned working resources',
       'safe-stop': 'Stop services and retain volume',
+      snapshot: 'Seal checkpoint',
+      switch: 'Switch active generation',
+      retire: 'Remove inactive generation',
+      editing: 'Reserve mutation revision',
+      witness: 'Confirm database commit',
+      browser: 'Start isolated Chromium',
+      rerun: 'Prepare disposable experiment',
+      comparison: 'Compare stable records',
       commit: 'Record outcome',
       finished: 'Finished',
       authentication: 'Authenticate evidence',
@@ -187,7 +216,17 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       database: 'Allocate private database storage',
       capture: 'Run synthetic profile',
     };
-    return render((ascii ? '-> ' : '› ') + stage[n.stage] + '    ' + n.elapsedMs + ' ms');
+    const duration =
+      prior?.stream === n.stream && n.sequence === prior.sequence + 1
+        ? '   Previous stage ' +
+          stage[prior.stage] +
+          ' took ' +
+          (n.elapsedMs - prior.elapsedMs) +
+          ' ms'
+        : '';
+    return render(
+      (ascii ? '-> ' : '› ') + stage[n.stage] + '    Elapsed ' + n.elapsedMs + ' ms' + duration,
+    );
   }
   function result(r: Response) {
     const d = row(r.data);
@@ -226,7 +265,52 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       return render(
         review(Envelope.parse(r.data)) + '\n\nPreview only. No changes. Add --apply to review.',
       );
-    if ('items' in d) {
+    if (d.schema === 'freezeci.study/1') {
+      const item = row(d.payload);
+      lines.push('Target          ' + d.target);
+      if (item.classification) {
+        lines.push(
+          'Result          ' + value(item.classification),
+          'Starting state  ' + value(item.startedFrom ?? item.view),
+          'Child exit      ' + value(item.exit),
+          'Evidence        Original preserved',
+          'Next    freezeci operation show ' + r.requestId,
+        );
+      } else if (item.copy)
+        lines.push(
+          'Working copy    ' + item.copy,
+          'Generation      ' + item.generation,
+          'Revision        ' + item.revision,
+          'State           ' + item.phase,
+          warning,
+          ...(item.safety ? ['Safety checkpoint   ' + item.safety] : []),
+          'Next    freezeci env inspect ' + item.copy,
+        );
+      else if (item.mutation)
+        lines.push(
+          'Transaction     ' + item.outcome,
+          'Rows affected   ' + item.affected,
+          'Revision        ' + item.revision,
+          'Verification    Refresh required',
+          'Next    freezeci env inspect ' + d.target,
+        );
+      else if (item.label)
+        lines.push(
+          'Checkpoint      ' + item.id,
+          'Label           ' + item.label,
+          'Database        ' + size(item.bytes) + ' encrypted',
+          'Signature       Verified',
+          'Next    freezeci checkpoint show ' + item.id,
+        );
+      else if (item.items) {
+        lines.push(
+          'Table           ' + item.table,
+          'Rows            ' + item.total,
+          ...list(item.items).map((x) => value(x.record) + '    ' + value(x.values)),
+        );
+        if (item.next) lines.push('More    --cursor ' + item.next);
+      } else lines.push(...fields(item));
+    } else if ('items' in d) {
       lines.push(String(d.total) + ' records', '');
       if (r.command === 'list') lines.push('Project        Outcome     Attempt   Integrity');
       for (const x of list(d.items)) {
@@ -237,6 +321,20 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
               value(x.attempt).padEnd(10) +
               x.integrity,
             '  ' + x.id + '   ' + x.test + (x.pinned ? '   pinned' : ''),
+          );
+        else if (r.command === 'checkpoint list')
+          lines.push(value(x.label) + '   ' + size(x.bytes), '  ' + x.id);
+        else if (r.command === 'env resources')
+          lines.push(
+            value(x.role) +
+              '   generation ' +
+              x.generation +
+              '    ' +
+              x.phase +
+              '   ' +
+              size(x.bytes),
+            '  ' + x.copy + '  ' + x.ownership,
+            'Next    freezeci ' + x.next + ' ' + x.copy,
           );
         else if (x.copy)
           lines.push(x.phase + '   ' + x.mode + '   generation ' + x.generation, '  ' + x.copy);
@@ -249,7 +347,9 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
         lines.push('', 'Next    ' + (d.total ? 'freezeci inspect ID' : 'freezeci help capture'));
     } else if (r.command === 'inspect' && !d.section) {
       lines.push(
+        '',
         d.project + ' / ' + d.test,
+        '',
         'Investigation   ' + d.investigation,
         'Capture         ' + d.id,
         'Observed        ' +
@@ -266,7 +366,12 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
         'Captured        ' + d.created + '   ' + d.origin + '   ordering ' + d.timing,
         'Evidence        ' + d.capture + '   ' + size(d.bytes),
         'Integrity       ' + d.integrity + '   signed manifest and components',
-        'Restore         ' + d.eligible,
+        'Restore         ' +
+          (d.eligible === 'preview-full-or-database'
+            ? 'Full or database only'
+            : d.eligible === 'preview-database-only'
+              ? 'Database only'
+              : d.eligible),
         '',
       );
       for (const x of list(d.components))
@@ -287,7 +392,11 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       lines.push(
         'Working copy   ' + d.copy + '   generation ' + d.generation,
         'Mode           ' + d.mode + ' / ' + d.phase,
-        'Ready          ' + d.ready,
+        d.phase === 'removed'
+          ? 'Removed        Working volume permanently deleted'
+          : d.phase === 'stopped'
+            ? 'Stopped        Data retained on the private volume'
+            : 'Ready          ' + d.ready,
         'Checks         ' +
           list(d.checks).filter((x) => x.status === 'pass').length +
           ' passed, ' +
@@ -306,6 +415,7 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       lines.push(
         'Capacity     ' + size(d.capacity) + '   ' + d.warning,
         'Library      ' + size(d.totalLibrary),
+        'Checkpoints  ' + size(d.checkpoints),
         'Reserved     ' + size(d.reserved),
         'Available    ' + size(d.available),
         'Quarantined  ' + size(d.quarantined),

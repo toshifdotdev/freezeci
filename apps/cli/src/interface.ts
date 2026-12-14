@@ -6,7 +6,24 @@ import { inventoryCommands, Envelope, Response, decodeDocument } from '@freezeci
 export function invalid(reason = 'usage'): never {
   throw new Rejection(reason);
 }
+const studyFlags: Record<string, string[]> = {
+  'env reset': ['source', 'loss'],
+  'env compare': ['other'],
+  'checkpoint compare': ['other'],
+  'checkpoint create': ['label'],
+  'db rows': ['table', 'sort', 'limit', 'cursor'],
+  'db query': ['table', 'sort', 'filter', 'equals', 'limit', 'cursor'],
+  'db edit': ['change', 'before', 'after', 'key', 'confirm'],
+  'app replace': ['build'],
+  'app preview': ['browser'],
+  'app interact': ['browser'],
+  rerun: ['from', 'browser'],
+  'rerun compare': ['run'],
+  'finding record': ['observation', 'hypothesis', 'experiment', 'counterevidence', 'review'],
+};
+
 const valued = [
+  ...Object.values(studyFlags).flat(),
   'home',
   'provider',
   'request-id',
@@ -45,7 +62,14 @@ const names = [
   'follow',
   'metadata-only',
 ];
-const pages = ['list', 'env list', 'automation list', 'operation list'];
+const pages = [
+  'env resources',
+  'checkpoint list',
+  'list',
+  'env list',
+  'automation list',
+  'operation list',
+];
 export function parse(argv: readonly string[]) {
   const flags = new Map<string, string>(),
     parts: string[] = [];
@@ -102,6 +126,8 @@ export function parse(argv: readonly string[]) {
       ? parts.filter((_, i) => i || parts[0] !== 'help')
       : parts.slice(cmd.split(' ').length);
   const read = [
+    'env resources',
+    'checkpoint list',
     'help',
     'version',
     'completion',
@@ -121,7 +147,9 @@ export function parse(argv: readonly string[]) {
     'trust verify-backup',
     'automation list',
   ].includes(cmd);
-  const allow = [...universal];
+  const allow = [...universal, ...(studyFlags[cmd] ?? [])];
+  if (cmd === 'db edit' && !has('change')) invalid();
+  if (['checkpoint list', 'env resources'].includes(cmd) && args.length) invalid();
   if (!['help', 'version', 'completion'].includes(cmd)) allow.push('home', 'provider');
   if (!read) allow.push('apply', 'dry-run');
   if (pages.includes(cmd)) allow.push('limit', 'cursor');
@@ -221,11 +249,15 @@ export async function pick(choices: string[], title: string, signal: AbortSignal
       '',
       title,
       ...choices.map((v, i) => '  ' + (i + 1) + '  ' + v),
-      'Select a number or Enter to cancel >',
+      'Select a number or unique prefix. Press q or Enter to cancel >',
     ].join('\n'),
     signal,
   );
-  if (!reply) invalid('cancelled');
+  if (!reply || reply === 'q') invalid('cancelled');
+  const matches = choices.flatMap((choice, i) =>
+    choice.split('\n')[0]!.toLowerCase().startsWith(reply.toLowerCase()) ? [i] : [],
+  );
+  if (!/^\d+$/.test(reply) && matches.length === 1) return matches[0]!;
   if (!/^[1-9][0-9]*$/.test(reply) || Number(reply) > choices.length) invalid();
   return Number(reply) - 1;
 }
