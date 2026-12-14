@@ -72,28 +72,44 @@ export async function incoming(
   const path = join(outbox(s), file);
   let plan: Awaited<ReturnType<typeof candidates>> | undefined;
   const staged: BlobRef[] = [];
-  const { answer: v, file: wire } = await decrypt(path, s.ring, check, (stream) =>
-    read(s, stream, check, async (value) => {
-      const choice = (plan = await candidates(s, value));
-      if (!apply || choice.action === 'existing') return discard;
-      check();
-      const files = Object.fromEntries(choice.missing.map((x) => [objectName(id, x), 'pending']));
-      record(s, {
-        id,
-        direction: 'import',
-        peak: choice.peak,
-        capture: value.index.capture,
-        files,
-      });
-      progress.getStore()?.('import');
-      return async (item, source) => {
-        if (choice.retained.has(item.component)) return discard(item, source);
-        const entry = await store(s.root, s.ring, item, source, id, false, (fd, name) =>
-          track(s, id, fd, name),
-        );
-        staged.push(entry);
-      };
-    }),
+  const { answer: v, file: wire } = await decrypt(
+    path,
+    s.ring,
+    check,
+    (stream) =>
+      read(s, stream, check, async (value) => {
+        const choice = (plan = await candidates(s, value));
+        if (!apply || choice.action === 'existing') return discard;
+        check();
+        const files = Object.fromEntries(choice.missing.map((x) => [objectName(id, x), 'pending']));
+        record(s, {
+          id,
+          direction: 'import',
+          peak: choice.peak,
+          capture: value.index.capture,
+          files,
+        });
+        progress.getStore()?.('import');
+        return async (item, source) => {
+          if (choice.retained.has(item.component)) return discard(item, source);
+          const entry = await store(s.root, s.ring, item, source, id, false, (fd, name) =>
+            track(s, id, fd, name),
+          );
+          staged.push(entry);
+        };
+      }),
+    (file) => {
+      if (apply) {
+        const approved = JSON.parse(expected ?? '{}');
+        if (
+          approved.wire !== file.wire ||
+          approved.bytes !== file.bytes ||
+          approved.inode !== file.inode ||
+          approved.device !== file.device
+        )
+          fail('conflict');
+      }
+    },
   );
   if (!plan) fail('archive-format');
   const { index, info } = v,

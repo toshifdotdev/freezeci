@@ -28,7 +28,7 @@ assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_SHA === revision &&
     process.env.GITHUB_JOB === 'check' &&
-    ['m1-6.yml', 'm1-7.yml'].some(
+    ['m1-6.yml', 'm1-7.yml', 'm1-9a.yml'].some(
       (name) =>
         process.env.GITHUB_WORKFLOW_REF ===
         'toshifdotdev/freezeci/.github/workflows/' + name + '@refs/heads/main',

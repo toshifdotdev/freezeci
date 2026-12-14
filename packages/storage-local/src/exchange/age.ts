@@ -40,13 +40,15 @@ export function identity(r: Ring) {
   return x;
 }
 // Single native X25519 stanza only. Never invoke a plugin, passphrase prompt or identity search.
-export function inspectWire(path: string, guard: Guard) {
+export function inspectWire(path: string, guard: Guard, handle?: ReturnType<typeof openInput>) {
   const info = stat(path);
   if (!info) fail('unavailable');
   if (info.size > limits.wire) fail('archive-limit');
   if (info.size < wireSize(1)) fail('archive-truncated');
-  const h = openInput(path, limits.wire);
+  const h = handle ?? openInput(path, limits.wire);
   try {
+    const opened = fstatSync(h.fd);
+    if (opened.dev !== info.dev || opened.ino !== info.ino) fail('ownership');
     const digest = createHash('sha256'),
       buf = Buffer.alloc(block);
     for (let offset = 0; offset < h.size;) {
@@ -72,7 +74,7 @@ export function inspectWire(path: string, guard: Guard) {
       inode: String(info.ino),
     };
   } finally {
-    closeSync(h.fd);
+    if (!handle) closeSync(h.fd);
   }
 }
 function start(args: string[], fd?: number) {
@@ -161,12 +163,14 @@ export async function decrypt<T>(
   r: Ring,
   guard: Guard,
   read: (input: AsyncIterable<Buffer>) => Promise<T>,
+  approved?: (file: ReturnType<typeof inspectWire>) => void,
 ) {
-  const x = identity(r),
-    before = inspectWire(path, guard);
+  const x = identity(r);
+  if ((stat(path)?.size ?? 0) > limits.wire) fail('archive-limit');
   const h = openInput(path, limits.wire);
   try {
-    if (String(fstatSync(h.fd).ino) !== before.inode) fail('ownership');
+    const before = inspectWire(path, guard, h);
+    approved?.(before);
     const child = start(['-d', '-i', '-', '/proc/self/fd/3'], h.fd);
     try {
       child.p.stdin!.end(x.identity + '\n');
@@ -182,7 +186,7 @@ export async function decrypt<T>(
         child.check();
         guard();
         if (code === -1) fail('age-required');
-        if (code !== 0) fail(n ? 'authentication' : 'recipient');
+        if (code !== 0) fail('authentication');
         if (wireSize(n) !== before.bytes) fail('authentication');
       }
       const answer = await read(authenticated());

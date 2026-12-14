@@ -29,6 +29,7 @@ export const ArchiveIndex = z.strictObject({
   capture: Id,
   investigation: Id,
   selection,
+  certificate: signed,
   recipient: Hash,
   exporter: ed,
   signer: ed,

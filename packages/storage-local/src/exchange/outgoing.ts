@@ -15,7 +15,7 @@ import { progress } from '../restore/types.js';
 import { update } from '../catalog.js';
 import { encode, length } from './frame.js';
 import { encrypt, wireSize, identity, inspectWire, type Guard } from './age.js';
-import { bind, scope, exportMessage, verifyIndex } from './proof.js';
+import { certificate, bind, scope, exportMessage, verifyIndex } from './proof.js';
 import { destination, outbox, partial, record, install, track } from './journal.js';
 
 type Outgoing = Extract<Exchange, { recipient: string }>;
@@ -118,7 +118,16 @@ export async function outgoing(s: Session, a: Outgoing) {
     return { role, component: x.component, hash: x.hash, size: x.size };
   });
   const { grant: _, ...attestation } = p;
+  if (c.signer !== s.ring.signer.id) fail('producer');
+  const proof = certificate({
+    capture: c.id,
+    project: c.project,
+    signature: c.signature,
+    browser: c.browserVersion,
+    witness: { ...attestation, digest: op.digest },
+  });
   const value = ArchiveIndex.safeParse({
+    certificate: signature(s.ring.signer.private, proof),
     schema: 'freezeci.archive/1',
     capture: c.id,
     investigation: c.investigation,

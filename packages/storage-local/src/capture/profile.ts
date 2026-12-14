@@ -61,7 +61,7 @@ export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin']
       env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
       env.GITHUB_SHA === input.revision &&
       env.FREEZECI_APPROVED_SHA === input.revision &&
-      ['m1-3.yml', 'm1-5.yml', 'm1-6.yml', 'm1-7.yml'].some(
+      ['m1-3.yml', 'm1-5.yml', 'm1-6.yml', 'm1-7.yml', 'm1-9a.yml'].some(
         (name) =>
           env.GITHUB_WORKFLOW_REF ===
           'toshifdotdev/freezeci/.github/workflows/' + name + '@refs/heads/main',
@@ -78,13 +78,15 @@ export function origin(input: Target, env: NodeJS.ProcessEnv): Attempt['origin']
     branch: 'main',
     repositoryId: id,
     runId,
-    workflow: env.GITHUB_WORKFLOW_REF?.endsWith('/m1-7.yml@refs/heads/main')
-      ? 'm1-7.yml'
-      : env.GITHUB_WORKFLOW_REF?.endsWith('/m1-6.yml@refs/heads/main')
-        ? 'm1-6.yml'
-        : env.GITHUB_WORKFLOW_REF?.endsWith('/m1-5.yml@refs/heads/main')
-          ? 'm1-5.yml'
-          : 'm1-3.yml',
+    workflow: env.GITHUB_WORKFLOW_REF?.endsWith('/m1-9a.yml@refs/heads/main')
+      ? 'm1-9a.yml'
+      : env.GITHUB_WORKFLOW_REF?.endsWith('/m1-7.yml@refs/heads/main')
+        ? 'm1-7.yml'
+        : env.GITHUB_WORKFLOW_REF?.endsWith('/m1-6.yml@refs/heads/main')
+          ? 'm1-6.yml'
+          : env.GITHUB_WORKFLOW_REF?.endsWith('/m1-5.yml@refs/heads/main')
+            ? 'm1-5.yml'
+            : 'm1-3.yml',
     workflowAttempt: 1,
     job,
     matrix: null,

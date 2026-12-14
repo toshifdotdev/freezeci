@@ -95,7 +95,7 @@ export async function profile(doc: Manifest) {
   if (a.origin.kind === 'github-actions')
     demand(
       a.origin.repositoryId === '1494777878' &&
-        ['m1-3.yml', 'm1-5.yml', 'm1-6.yml', 'm1-7.yml'].includes(a.origin.workflow) &&
+        ['m1-3.yml', 'm1-5.yml', 'm1-6.yml', 'm1-7.yml', 'm1-9a.yml'].includes(a.origin.workflow) &&
         a.origin.branch === 'main' &&
         a.origin.job === 'check' &&
         a.origin.workflowAttempt === 1,

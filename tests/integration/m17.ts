@@ -25,8 +25,11 @@ assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_SHA === revision &&
     process.env.GITHUB_JOB === 'check' &&
-    process.env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-7.yml@refs/heads/main',
+    ['m1-7.yml', 'm1-9a.yml'].some(
+      (file) =>
+        process.env.GITHUB_WORKFLOW_REF ===
+        'toshifdotdev/freezeci/.github/workflows/' + file + '@refs/heads/main',
+    ),
 );
 const mode = process.argv[2],
   dir = mode ? process.argv[3]! : mkdtempSync(join(tmpdir(), 'fz-study-'));

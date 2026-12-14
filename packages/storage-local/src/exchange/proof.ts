@@ -12,6 +12,15 @@ export const keyId = (pub: string) => sha(Buffer.from(pub, 'hex'));
 export const scope = (project: string, role: string, id: string) => [project, role, id].join('/');
 export const exportMessage = (index: ArchiveIndex) =>
   Buffer.from('freezeci.archive/1\0' + canonical(index));
+export function certificate(
+  index: Pick<ArchiveIndex, 'project' | 'capture' | 'witness' | 'signature' | 'browser'>,
+) {
+  const { project, capture, witness, signature, browser } = index;
+  return Buffer.from(
+    'freezeci.producer-certificate/1\0' +
+      canonical({ project, capture, witness, signature, browser }),
+  );
+}
 export function decodeIndex(raw: Buffer) {
   let value;
   try {
@@ -37,7 +46,8 @@ export function verifyIndex(
     fail('exporter');
   if (
     new Set([index.signer, index.witness.key, index.exporter]).size !== 3 ||
-    !trusted.has(scope(index.project, 'producer', keyId(index.signer)))
+    !trusted.has(scope(index.project, 'producer', keyId(index.signer))) ||
+    !authenticated(index.signer, certificate(index), index.certificate)
   )
     fail('producer');
   const roles = new Set<string>(),
