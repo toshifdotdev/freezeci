@@ -1,3 +1,4 @@
+import { externalStage } from './exchange/journal.js';
 import { inventory, free } from './files.js';
 import { live, pending, type State } from './model.js';
 import { sizeOnDisk } from './objects.js';
@@ -37,6 +38,14 @@ export function usage(root: string, state: State) {
   let reserved = ops.reduce((n, o) => n + (o.status === 'claimed' ? o.peak : 0), 0);
   const transfers = [...state.transfers.values()];
   const remaining = new Map(transfers.map((t) => [t.id, t.peak]));
+  let externalStaging = 0;
+  for (const t of transfers)
+    if (t.out) {
+      const written = externalStage(root, state, t);
+      externalStaging += written;
+      staged += written;
+      remaining.set(t.id, Math.max(0, t.peak - written));
+    }
   for (const [key, size] of items) {
     const transfer = transfers.find(
       (t) =>
@@ -101,7 +110,8 @@ export function usage(root: string, state: State) {
     deduplicationSavings: logical - payload,
     physical,
     totalLibrary: total,
-    overhead: total - physical - backup,
+    overhead: total + externalStaging - physical - backup,
+    externalStaging,
     backup,
     pinned,
     residualFiles,

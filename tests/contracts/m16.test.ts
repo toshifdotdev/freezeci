@@ -41,7 +41,8 @@ describe('Local developer contract', () => {
       for (const shell of ['bash', 'zsh', 'fish', 'powershell']) {
         const words = completion(shell);
         expect(words).toContain('--dry-run');
-        expect(words).not.toMatch(/export |login|private-canary|[a-f0-9]{36}|--yes/);
+        expect(words).toContain('export');
+        expect(words).not.toMatch(/upload |login|private-canary|[a-f0-9]{36}|--yes/);
       }
     } finally {
       client.close();

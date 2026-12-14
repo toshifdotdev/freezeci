@@ -76,6 +76,8 @@ export function retention(s: Session, c: Capture) {
     imported: c.imported?.receipt ?? null,
     objects,
     logical: c.parts.reduce((n, p) => n + p.size, 0),
-    reclaimable: reasons.length ? 0 : objects.reduce((n, x) => n + x.reclaimable, 0),
+    reclaimable: reasons.some((reason) => reason !== 'missing-or-wrong-length')
+      ? 0
+      : objects.reduce((n, x) => n + x.reclaimable, 0),
   };
 }

@@ -107,7 +107,7 @@ export async function effects(s: Session, input: Command, nonce: string) {
     limits: input.limits ?? null,
   });
   const cleanup = c && action === 'remove' ? retention(s, c) : null;
-  if (cleanup?.protected.length) fail('incomplete');
+  if (cleanup?.protected.some((reason) => reason !== 'missing-or-wrong-length')) fail('incomplete');
   const reclaim = c && cleanup ? releasable(s, c).map((p) => p.file) : [];
   const owned = Object.fromEntries(reclaim.map((file) => [file, custody(s.root, file)]));
   const { risk, required } = discover(operation(action));

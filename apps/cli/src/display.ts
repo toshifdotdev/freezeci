@@ -111,6 +111,28 @@ export function review(p: Envelope) {
     'Expires   ' + new Date(p.expires).toISOString(),
     'Plan      ' + p.digest,
   ];
+  if (p.action.command === 'exchange export' || p.action.command === 'exchange report') {
+    labels.push(
+      'Included        ' +
+        (Array.isArray(d.included)
+          ? list(d.included)
+              .map((x) => x.role + ' (' + size(x.size) + ')')
+              .join(', ')
+          : value(d.format)),
+      'Excluded        ' + (d.excluded as string[]).join(', '),
+      'Private synthetic data. Offline copies cannot be recalled.',
+    );
+  }
+  if (p.action.command === 'cleanup' || p.action.command === 'storage sweep') {
+    const cleanup = row(row(d.details).cleanup);
+    labels.push(
+      'Logical bytes   ' + value(cleanup.logical),
+      'Estimated reclaimable bytes   ' + value(cleanup.reclaimable),
+      'Eligible by age   ' + value(cleanup.eligible),
+      'Retained shared objects   ' +
+        list(cleanup.objects).filter((x) => list(x.other).length).length,
+    );
+  }
   if (d.schema === 'freezeci.environment-plan/1')
     labels.push(
       '',
@@ -481,6 +503,9 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       lines.push(
         'Capacity     ' + size(d.capacity) + '   ' + d.warning,
         'Library      ' + size(d.totalLibrary),
+        'Logical      ' + size(d.logical),
+        'Evidence     ' + size(d.physical),
+        'Deduplication   ' + size(d.deduplicationSavings),
         'Checkpoints  ' + size(d.checkpoints),
         'Reserved     ' + size(d.reserved),
         'Available    ' + size(d.available),

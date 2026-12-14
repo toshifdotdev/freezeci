@@ -193,6 +193,8 @@ export async function send(
   check();
   progress.getStore()?.('commit');
   check();
+  if (inspectWire(partial(s, id), check).wire !== v.wire) fail('ownership');
+  check();
   install(s, id, 'archive');
   const after = inspectWire(join(outbox(s), a.file), check);
   if (after.wire !== v.wire) fail('ownership');

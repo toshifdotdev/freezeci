@@ -82,7 +82,8 @@ export const storageHealth = (o: Store) =>
       catalog,
       operations,
       transfers,
-      healthy:
+      integrity: 'Use storage check for authenticated payload and checkpoint verification.',
+      inventoryHealthy:
         catalog === 'ok' &&
         !operations.length &&
         !transfers.length &&

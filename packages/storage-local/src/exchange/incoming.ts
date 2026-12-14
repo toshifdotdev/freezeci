@@ -118,7 +118,11 @@ export async function incoming(
     { prior, action, peak, retained } = plan;
   const receipt =
     action === 'existing'
-      ? (prior?.imported?.receipt ?? prior?.producer?.grant ?? fail('conflict'))
+      ? ((index.selection === 'database-only'
+          ? prior?.imported?.first
+          : prior?.imported?.receipt) ??
+        prior?.producer?.grant ??
+        fail('conflict'))
       : id;
   const preview = {
     ...wire,
