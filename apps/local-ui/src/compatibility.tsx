@@ -23,11 +23,7 @@ function Crystal() {
 function PanelCheck({ narrow }: { narrow: boolean }) {
   return (
     <div className="panes">
-      <Group
-        key={narrow ? 'stack' : 'split'}
-        orientation={narrow ? 'vertical' : 'horizontal'}
-        disableCursor
-      >
+      <Group orientation={narrow ? 'vertical' : 'horizontal'} disableCursor>
         <Panel id="first" defaultSize="54%" minSize="32%">
           <section className="pane">
             <span className="index">01 / Layout</span>
@@ -60,19 +56,10 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
   const [DetailView, setDetail] = useState<Detail | null>(null);
   const [state, setState] = useState<'ready' | 'loading' | 'error'>('ready');
   const trigger = useRef<HTMLButtonElement>(null);
-  const restoreDivider = useRef(false);
-  useEffect(() => {
-    if (restoreDivider.current) {
-      document.querySelector<HTMLElement>('.divider')?.focus();
-      restoreDivider.current = false;
-    }
-  }, [narrow]);
+  // Change axis in place. Remounting the group discards keyboard focus.
   useEffect(() => {
     const query = window.matchMedia('(max-width: 44rem)');
-    const update = () => {
-      restoreDivider.current = Boolean(document.activeElement?.classList.contains('divider'));
-      setNarrow(query.matches);
-    };
+    const update = () => setNarrow(query.matches);
     update();
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);

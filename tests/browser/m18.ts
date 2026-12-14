@@ -277,18 +277,42 @@ async function exercise(instance: Browser, width: number, height: number) {
       const previous = await bar.elementHandle();
       assert(previous);
       try {
+        assert(await previous.evaluate((el) => document.activeElement === el));
         await page.setViewportSize({ width: target, height });
-        await page.waitForFunction((old) => {
-          const current = document.querySelector<HTMLElement>('.divider');
-          return (
-            !old.isConnected &&
-            current &&
-            document.activeElement === current &&
-            (innerWidth <= 704
-              ? current.clientHeight < current.clientWidth
-              : current.clientHeight > current.clientWidth)
-          );
-        }, previous);
+        const vertical = target > 704;
+        // Wait for React and panel registration, not just the CSS media query.
+        await page.waitForFunction(
+          (orientation) =>
+            document.querySelector('[role="separator"]')?.getAttribute('aria-orientation') ===
+            orientation,
+          vertical ? 'vertical' : 'horizontal',
+        );
+        assert(
+          await previous.evaluate(
+            (el) =>
+              el.isConnected &&
+              document.activeElement === el &&
+              el === document.querySelector('[role="separator"]'),
+          ),
+        );
+        const box = await bar.boundingBox();
+        assert(
+          box &&
+            box.height > 0 &&
+            box.width > 0 &&
+            (vertical ? box.height > box.width : box.width > box.height),
+        );
+        const axis = vertical ? 'x' : 'y';
+        await page.keyboard.press(vertical ? 'ArrowLeft' : 'ArrowUp');
+        await page.waitForFunction(
+          ({ axis, position }) => {
+            const el = document.querySelector('[role="separator"]');
+            return (
+              el && document.activeElement === el && el.getBoundingClientRect()[axis] < position
+            );
+          },
+          { axis, position: box[axis] } as const,
+        );
       } finally {
         await previous.dispose();
       }
