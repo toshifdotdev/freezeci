@@ -26,8 +26,9 @@ const lines = readFileSync(process.argv[2],'utf8').slice(-512000).split('\n');
 const notes = new Set();
 let current;
 for (const line of lines) {
-  if (/^M18 phase (consumer-(install|types|runtime)|intake-(closure|direct|runtimes)|browser-(shell|palette|dialog|recovery|axe)|live-(capture|restore|study|cleanup))$/.test(line)) notes.add(line);
+  if (/^M18 phase (consumer-(install|types|runtime)|intake-(closure|direct|runtimes)|browser-(navigation|shell|palette|dialog|recovery|axe)|live-(capture|restore|study|cleanup))$/.test(line)) notes.add(line);
   if (/^M18 axe (?:color-contrast|aria-[a-z-]{1,40}|label|link-name|button-name|target-size|nested-interactive|bypass|tabindex|role-img-alt)$/.test(line)) notes.add(line);
+  if (/^M18 (?:issue (?:socket attempted|service worker|unexpected page|worker|script error|browser error|asset aborted|forbidden request|upgrade|asset failed)|request (?:foreign|query|rsc|icon|unknown)|policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other)|view \d{3,4}|initial \d{1,4} \d{1,9}|resources \d{1,9} \d{1,9} \d{1,9})$/.test(line)) notes.add(line);
   if (line.startsWith(process.cwd()+'/')) current = line.slice(process.cwd().length+1);
   const rule = line.match(/^\s+(\d{1,6}):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/);
   if (rule && files.has(current)) notes.add('lint '+current+' '+rule[1]+' '+rule[2]);
@@ -80,6 +81,10 @@ case "${1:-}" in
     check formatting pnpm format:check || failed=1
     check graph pnpm m18:graph || failed=1
     check contracts pnpm m18:contracts || failed=1
+    exit "$failed"
+    ;;
+  suite)
+    failed=0
     if check tests with_keyring test --reporter=json --outputFile="$work/suites.json"; then
     # Count each mandatory file independently. Never publish raw assertion data.
     jq -e '

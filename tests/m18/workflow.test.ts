@@ -73,11 +73,12 @@ it('keeps live capture separately gated and never enrolls this job as an evidenc
       step.run?.includes('m18.sh live') || step.run?.includes('docker pull'),
   );
   expect(gated).toHaveLength(2);
-  expect(job.steps).toHaveLength(11);
+  expect(job.steps).toHaveLength(12);
   expect(source).not.toMatch(/m18:integration|--m18-live|tests\/integration|packed-consumer/);
   expect(source.match(/bash ci\/m18\.sh [^\n]+/g)).toEqual([
     'bash ci/m18.sh fast',
     'bash ci/m18.sh browser',
+    'bash ci/m18.sh suite',
     'bash ci/m18.sh live',
   ]);
   expect(driver.match(/m18:integration/g)).toHaveLength(1);

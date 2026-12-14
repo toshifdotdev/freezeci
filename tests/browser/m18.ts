@@ -49,6 +49,8 @@ async function exercise(instance: Browser, width: number, height: number) {
     serviceWorkers: 'block',
   });
   const issues: string[] = [];
+  let completedDetail: string | undefined;
+  console.log('M18 view ' + width);
   try {
     await context.routeWebSocket('**/*', (socket) => {
       issues.push('socket attempted');
@@ -62,6 +64,12 @@ async function exercise(instance: Browser, width: number, height: number) {
       page.on('worker', () => issues.push('worker'));
       page.on('pageerror', () => issues.push('script error'));
       page.on('console', (msg) => {
+        if (
+          /^M18 policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other)$/.test(
+            msg.text(),
+          )
+        )
+          console.log(msg.text());
         if (msg.type() === 'error' || msg.text() === 'policy-violation')
           issues.push('browser error');
       });
@@ -79,6 +87,18 @@ async function exercise(instance: Browser, width: number, height: number) {
         !assets.read(url.pathname + url.search)
       ) {
         issues.push('forbidden request');
+        console.log(
+          'M18 request ' +
+            (url.origin !== host.origin
+              ? 'foreign'
+              : url.search
+                ? 'query'
+                : url.pathname.endsWith('.txt')
+                  ? 'rsc'
+                  : url.pathname.endsWith('.ico')
+                    ? 'icon'
+                    : 'unknown'),
+        );
         await route.abort();
         return;
       }
@@ -92,8 +112,18 @@ async function exercise(instance: Browser, width: number, height: number) {
       if (!response.ok()) issues.push('asset failed');
     });
     await page.addInitScript(() => {
-      document.addEventListener('securitypolicyviolation', () => {
+      document.addEventListener('securitypolicyviolation', (event) => {
         console.error('policy-violation');
+        console.error(
+          'M18 policy ' +
+            event.effectiveDirective +
+            ' ' +
+            (event.blockedURI === 'inline'
+              ? 'inline'
+              : event.blockedURI === 'eval'
+                ? 'eval'
+                : 'other'),
+        );
         document.documentElement.dataset.violation = 'true';
       });
     });
@@ -109,6 +139,7 @@ async function exercise(instance: Browser, width: number, height: number) {
     assert.equal(res?.headers()['cross-origin-resource-policy'], 'same-origin');
     assert.match(assets.manifest.csp, /connect-src 'none'/);
     assert.doesNotMatch(assets.manifest.csp, /unsafe-|https?:|blob:|data:|\*/);
+    console.log('M18 phase browser-navigation');
     const bar = page.getByRole('separator', { name: 'Resize panels' });
     await bar.waitFor();
     await page.evaluate(() => document.fonts.ready.then(() => true));
@@ -134,6 +165,8 @@ async function exercise(instance: Browser, width: number, height: number) {
           .reduce((sum, e) => sum + e.decodedBodySize, 0),
       };
     });
+    console.log('M18 resources ' + observed.transfer + ' ' + observed.fonts + ' ' + observed.css);
+    assert.equal(await page.locator('head style#react-aria-pressable-style').count(), 1);
     assert(observed.transfer > 0 && observed.fonts > 0 && observed.css > 0);
     const initial = new Set(scripts);
     assert([...initial].every((path) => completed.has(path)));
@@ -142,6 +175,7 @@ async function exercise(instance: Browser, width: number, height: number) {
       [...initial].reduce((n, path) => n + assets.read(path)!.body.length, 0);
     let size = assets.manifest.inlineBytes;
     for (const route of initial) size += gzipSync(assets.read(route)!.body, { level: 9 }).length;
+    console.log('M18 initial ' + initial.size + ' ' + size);
     assert(initial.size && size <= 350 * 1024);
     const background = () =>
       page.locator('.compat').evaluate((e) => getComputedStyle(e).backgroundColor);
@@ -276,11 +310,14 @@ async function exercise(instance: Browser, width: number, height: number) {
       'lazy',
       delta,
     );
-    return detail[0]!;
+    completedDetail = detail[0];
   } finally {
     await context.close();
-    assert.deepEqual(issues, []);
+    for (const reason of new Set(issues)) console.log('M18 issue ' + reason);
   }
+  assert.deepEqual(issues, []);
+  assert(completedDetail);
+  return completedDetail;
 }
 
 // Deliberately withhold the on-demand chunk in a separate disposable

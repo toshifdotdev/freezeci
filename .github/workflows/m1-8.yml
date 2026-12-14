@@ -113,7 +113,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends age libsecret-tools gnome-keyring dbus-x11
           pnpm exec playwright install-deps chromium
           pnpm exec playwright install chromium --only-shell
-      - name: Fast contracts and offline installed consumer
+      - name: Build, types and fast contracts
         run: |
           unset GITHUB_STEP_SUMMARY
           umask 077
@@ -123,6 +123,11 @@ jobs:
           unset GITHUB_STEP_SUMMARY
           umask 077
           bash ci/m18.sh browser
+      - name: Serial tests and offline installed consumer
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          bash ci/m18.sh suite
       - name: Prepare the disposable runner's Docker image store
         id: docker
         if: ${{ inputs.live }}
