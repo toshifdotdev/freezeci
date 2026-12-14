@@ -200,7 +200,7 @@ export async function reviewTarget(target: Target) {
     profileDigest,
     root,
     source,
-    executionId: randomUUID(),
+    executionId: randomUUID() as string,
   };
 }
 export type Enrollment = Awaited<ReturnType<typeof reviewTarget>>;

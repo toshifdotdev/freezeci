@@ -232,4 +232,5 @@ export {
 export { withProvider } from './keys.js';
 export { CaptureError } from './capture/process.js';
 export { environments, type Approval, type RestorePlan } from './restore/api.js';
-export type { Experiment, Mode, Action } from './restore/types.js';
+export type { Status } from './model.js';
+export type { Check, Outcome, Phase, Experiment, Mode, Action } from './restore/types.js';

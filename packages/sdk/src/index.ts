@@ -48,7 +48,52 @@ export type Sample = {
   shard?: string;
 };
 type Environment = Extract<Change, { generation: number }>;
-export function openLocal(options: LocalOptions = {}) {
+type Service = ReturnType<typeof openService>;
+type Execute = (plan: Envelope, options?: Execution) => ReturnType<Service['apply']>;
+type Proposal = ReturnType<Service['plan']>;
+type Setup = ReturnType<Service['projects']>;
+type Settings = (settings?: Project, call?: Call) => Setup;
+export interface LocalClient {
+  capabilities: Service['capabilities'];
+  close: Service['close'];
+  projects: {
+    init: (settings?: Project, call?: Owner) => Setup;
+    config: (
+      name: 'show' | 'validate' | 'diff' | 'explain' | 'migrate',
+      settings?: Project,
+      call?: Call,
+    ) => Setup;
+    recover: (id: string, settings?: Project, call?: Owner) => Setup;
+    doctor: Settings;
+    prepare: Settings;
+    status: Settings;
+  };
+  captures: { plan: (sample: Sample, call?: Call) => Proposal; execute: Execute };
+  investigations: Pick<Service, 'overview' | 'section' | 'verify' | 'compare'> & {
+    list: Service['investigations'];
+    pin: (target: string, call?: Call) => Proposal;
+    unpin: (target: string, call?: Call) => Proposal;
+  };
+  restores: { plan: Service['restore']; execute: Execute };
+  environments: {
+    list: Service['copies'];
+    plan: (request: Environment, call?: Call) => Proposal;
+    execute: Execute;
+  };
+  storage: Pick<Service, 'initialize' | 'usage' | 'reservations'> & { check: Service['health'] };
+  trust: {
+    list: Service['trust'];
+    inspect: Service['signer'];
+    verifyBackup: Service['backup'];
+    recover: Service['recoverKeys'];
+  };
+  automation: Pick<Service, 'enroll' | 'revoke'> & { list: Service['grants'] };
+  operations: Pick<Service, 'plan' | 'show' | 'watch' | 'cancel' | 'recover'> & {
+    list: Service['activity'];
+    execute: Execute;
+  };
+}
+export function openLocal(options: LocalOptions = {}): LocalClient {
   const service = openService(options);
   const execute =
     (group?: 'capture' | 'env' | 'restore') => (plan: Envelope, options?: Execution) =>
@@ -134,4 +179,3 @@ export function openLocal(options: LocalOptions = {}) {
     },
   };
 }
-export type LocalClient = ReturnType<typeof openLocal>;

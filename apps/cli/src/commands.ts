@@ -51,7 +51,7 @@ export async function command(argv: readonly string[]) {
       );
       const result = await api.projects(chosen, {
         requestId: id,
-        onEvent: (n) => {
+        onEvent: (n: Notice) => {
           if (events) output += JSON.stringify(n) + '\n';
         },
       });

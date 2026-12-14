@@ -100,7 +100,7 @@ async function tty(args: string[], answers: string[], cwd = process.cwd(), expec
       NO_COLOR: '1',
       COLUMNS: '110',
       TERM: 'dumb',
-      HOME: join(dir, 'user'),
+      ...(cwd === process.cwd() ? {} : { HOME: join(dir, 'user') }),
     };
     Reflect.deleteProperty(env, 'CI');
     const child = spawn('script', ['-qefc', 'stty cols 110; ' + cmd.join(' '), '/dev/null'], {

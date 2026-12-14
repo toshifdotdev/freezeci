@@ -116,7 +116,17 @@ async function prepare(o: Store, s: Session, a: Change, b: Seed) {
     action: admin(a),
     requestId: id,
     ...('target' in a ? { target: a.target } : {}),
-    ...('limits' in a ? { limits: a.limits } : {}),
+    ...('limits' in a
+      ? {
+          limits: {
+            capacity: a.limits.capacity,
+            minimumFree: a.limits.minimumFree,
+            days: a.limits.days,
+            ...(a.limits.warning !== undefined ? { warning: a.limits.warning } : {}),
+            ...(a.limits.critical !== undefined ? { critical: a.limits.critical } : {}),
+          },
+        }
+      : {}),
   };
   const plan = await propose(s, cmd, { nonce: owner, issued: created });
   return {
