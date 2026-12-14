@@ -1,5 +1,7 @@
 # Verification workflows
 
+[M1.9-B](m19b.md) separates no-transfer rehearsal from a one-time protected checkout transfer. Only its live path may temporarily store the single approved encrypted file.
+
 [M1.9-A](../.github/workflows/m1-9a.yml) requires a manual owner dispatch, first attempt, reviewed main SHA, public repository and explicit approval. The live input runs [same-host library isolation](m19.sh) and the M1.7–M1.3 regression sequence. The fast gate alone does not qualify exchange. Use standard Ubuntu only. Do not upload evidence, including encrypted data. No cache, cloud access or package publication. The public log contains filtered labels, timings, byte counts and masked terminal excerpts only for the handoff. Never remove the same-host restriction without a separate decision.
 
 The [M1.7 verification](../.github/workflows/m1-7.yml) replaces M1.6 for reviewed working-copy changes. Use the same explicit dispatch, published main revision and owner checks. The fast workspace and installed-consumer gate alone cannot qualify the live operations. Keep all database values, application outputs and private libraries on the disposable host.

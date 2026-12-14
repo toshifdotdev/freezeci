@@ -1,0 +1,236 @@
+name: M1.9-B isolated checkout
+run-name: M1.9-B ${{ inputs.operation }} at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed main revision
+        required: true
+        type: string
+      approve:
+        description: Authorize the selected operation on synthetic checkout only
+        required: true
+        type: boolean
+        default: false
+      operation:
+        type: choice
+        description: Transfer requires separate one-run authorization and two protected approvals
+        options: [rehearse, transfer-one]
+        default: rehearse
+        required: true
+      experiment:
+        description: Opaque one-time identifier for live mode
+        type: string
+      recipient:
+        description: Approved public recipient for live mode
+        type: string
+      pin:
+        description: Independently verified public fingerprint for live mode
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: m19b-checkout
+  cancel-in-progress: false
+env:
+  FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+  EXPERIMENT: ${{ inputs.experiment }}
+  PUBLIC_RECIPIENT: ${{ inputs.recipient }}
+  RECIPIENT_PIN: ${{ inputs.pin }}
+jobs:
+  rehearse:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor &&
+      github.event.repository.fork == false && github.ref_type == 'branch' &&
+      github.workflow_ref == 'toshifdotdev/freezeci/.github/workflows/m1-9b.yml@refs/heads/main' &&
+      github.workflow_sha == github.sha && github.event_name == 'workflow_dispatch' &&
+      inputs.operation == 'rehearse' && inputs.experiment == '' && inputs.recipient == '' && inputs.pin == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify authority, install pinned prerequisites and check isolation
+        env:
+          APPROVED_SCOPE: ${{ vars.M19B_SCOPE }}
+        run: bash ci/m19b-setup.sh
+      - name: Exercise the single-host journey without transport
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          node tests/integration/m19b-rehearse.ts 2>/dev/null | grep '^M19B '
+          test -z "$(ls -A "$RUNNER_TEMP/fz19b-wire")"
+      - name: Reconcile isolated runtime
+        if: always()
+        run: |
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          test -z "$(docker network ls -q --filter type=custom)"
+          test -z "$(find /tmp -maxdepth 1 -name 'fz19b.*' -print -quit)"
+          git diff --exit-code
+  produce:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor &&
+      github.event.repository.fork == false && github.ref_type == 'branch' &&
+      github.workflow_ref == 'toshifdotdev/freezeci/.github/workflows/m1-9b.yml@refs/heads/main' &&
+      github.workflow_sha == github.sha && github.event_name == 'workflow_dispatch' &&
+      inputs.operation == 'transfer-one' && inputs.experiment != '' && inputs.recipient != '' && inputs.pin != ''
+    environment: m19b-produce-f672ac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      proof: ${{ steps.capture.outputs.proof }}
+      artifact: ${{ steps.send.outputs.artifact-id }}
+      binding: ${{ steps.seal.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify authority, install pinned prerequisites and check isolation
+        env:
+          APPROVED_SCOPE: ${{ vars.M19B_SCOPE }}
+        run: bash ci/m19b-setup.sh
+      - name: Capture and export the failed original
+        id: capture
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          dbus-run-session -- bash ci/m19b-session.sh produce 2>/dev/null | grep '^M19B '
+      - name: Verify exact staged file
+        env:
+          PROOF: ${{ steps.capture.outputs.proof }}
+        run: |
+          node tests/integration/m19b-transport.ts stage
+          echo "UPLOAD_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Upload one encrypted original
+        id: send
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/fz19b-wire/${{ inputs.experiment }}.freezeci
+          archive: false
+          retention-days: 1
+          overwrite: false
+          include-hidden-files: false
+          if-no-files-found: error
+      - name: Bind protected job outputs to provider identity
+        id: seal
+        env:
+          ARTIFACT: ${{ steps.send.outputs.artifact-id }}
+          DIGEST: ${{ steps.send.outputs.artifact-digest }}
+          PROOF: ${{ steps.capture.outputs.proof }}
+        run: |
+          echo "M19B ms upload $(( $(date +%s%3N) - UPLOAD_MS ))"
+          node tests/integration/m19b-transport.ts seal
+      - name: Reconcile isolated runtime
+        if: always()
+        run: |
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          test -z "$(docker network ls -q --filter type=custom)"
+          test -z "$(find /tmp -maxdepth 1 -name 'fz19b.*' -print -quit)"
+          git diff --exit-code
+  receive:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor &&
+      github.event.repository.fork == false && github.ref_type == 'branch' &&
+      github.workflow_ref == 'toshifdotdev/freezeci/.github/workflows/m1-9b.yml@refs/heads/main' &&
+      github.workflow_sha == github.sha && github.event_name == 'workflow_dispatch' &&
+      inputs.operation == 'transfer-one' && inputs.experiment != '' && inputs.recipient != '' && inputs.pin != '' && needs.produce.result == 'success'
+    environment: m19b-receive-f672ac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    needs: produce
+    env:
+      PROOF: ${{ needs.produce.outputs.proof }}
+      ARTIFACT: ${{ needs.produce.outputs.artifact }}
+      BINDING: ${{ needs.produce.outputs.binding }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Verify authority, install pinned prerequisites and check isolation
+        env:
+          APPROVED_SCOPE: ${{ vars.M19B_SCOPE }}
+        run: bash ci/m19b-setup.sh
+      - name: Check receipt and fresh machine before retrieval
+        run: |
+          node tests/integration/m19b-transport.ts authorize
+          echo "DOWNLOAD_MS=$(date +%s%3N)" >> "$GITHUB_ENV"
+      - name: Retrieve only the approved ID from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          artifact-ids: ${{ needs.produce.outputs.artifact }}
+          path: ${{ runner.temp }}/fz19b-wire
+          skip-decompress: true
+          digest-mismatch: error
+      - name: Check wire and disposable wrong recipient
+        run: |
+          echo "M19B ms download $(( $(date +%s%3N) - DOWNLOAD_MS ))"
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          node tests/integration/m19b-transport.ts retrieved
+          dbus-run-session -- bash ci/m19b-session.sh wrong 2>/dev/null | grep '^M19B '
+      - name: Enroll once and verify the approved original
+        env:
+          M19B_KEY: ${{ secrets.M19B_KEY }}
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          # Keep the secret inside shell builtins until the enrollment pipe replaces the shell.
+          source ci/m19b-secret.sh
+      - name: Verify private transfer cleanup
+        run: test -z "$(ls -A "$RUNNER_TEMP/fz19b-wire")"
+      - name: Reconcile isolated runtime
+        if: always()
+        run: |
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          test -z "$(docker network ls -q --filter type=custom)"
+          test -z "$(find /tmp -maxdepth 1 -name 'fz19b.*' -print -quit)"
+          git diff --exit-code
