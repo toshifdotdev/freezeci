@@ -40,7 +40,7 @@ check() {
   return "$rc"
 }
 keyring() {
-  # Independent sessions use unrelated unlock secrets. Never point a new
+  # Each stage uses a fresh random unlock password. Never point a new
   # daemon at another stage's login keyring or control socket.
   local root
   root=$(mktemp -d "$work/keys-XXXXXX") || return 1
