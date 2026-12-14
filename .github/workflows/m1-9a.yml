@@ -73,23 +73,6 @@ jobs:
           sudo apt-get install -y --no-install-recommends age libsecret-tools gnome-keyring dbus-x11
           /usr/bin/age --version
           if [[ "${{ inputs.live }}" == true ]]; then pnpm exec playwright install-deps chromium; fi
-      - name: Check types, lint, formatting, tests and package boundaries
-        run: |
-          unset GITHUB_STEP_SUMMARY
-          failures=0
-          for check in typecheck lint format:check test check:boundaries; do
-            if [[ "$check" == test ]]; then
-              XDG_DATA_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) dbus-run-session -- bash -e -o pipefail -c '
-                openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
-                pnpm test
-              ' || failures=1
-            else
-              pnpm "$check" || failures=1
-            fi
-          done
-          exit "$failures"
-      - name: Install and exercise private tarballs in an offline disposable consumer
-        run: pnpm test:consumer
       - name: Install Chromium on the disposable runner
         if: ${{ inputs.live }}
         run: pnpm exec playwright install chromium --only-shell
@@ -112,6 +95,32 @@ jobs:
           docker buildx version
           docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
           docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify encrypted same-host exchange across private libraries
+        if: ${{ inputs.live }}
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          dbus-run-session -- bash ci/m19.sh 2>/dev/null | grep -E '^M19 (stage|rejected|measure|screen|verified)'
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          test -z "$(docker network ls -q --filter type=custom)"
+      - name: Check types, lint, formatting, tests and package boundaries
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          failures=0
+          for check in typecheck lint format:check test check:boundaries; do
+            if [[ "$check" == test ]]; then
+              XDG_DATA_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) dbus-run-session -- bash -e -o pipefail -c '
+                openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+                pnpm test
+              ' || failures=1
+            else
+              pnpm "$check" || failures=1
+            fi
+          done
+          exit "$failures"
+      - name: Install and exercise private tarballs in an offline disposable consumer
+        run: pnpm test:consumer
       - name: Verify persistent working copies and isolated experiments
         if: ${{ inputs.live }}
         run: |
