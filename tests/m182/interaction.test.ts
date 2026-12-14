@@ -297,7 +297,7 @@ it('Q7 rechecks an authenticated status after a terminal event and never infers 
     receiptId: item.operation,
   };
   const bytes = new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n');
-  const stream = new ReadableStream<Uint8Array>({
+  const stream = new ReadableStream<typeof bytes>({
     start(c) {
       c.enqueue(bytes.subarray(0, 12));
       c.enqueue(bytes.subarray(12));
