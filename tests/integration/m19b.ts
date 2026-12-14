@@ -41,7 +41,9 @@ function ok(v: Response) {
 }
 async function plan(a: Change) {
   stage = a.command;
-  return unwrap(ok(await client.operations.plan(a)));
+  const v = await client.operations.plan(a);
+  ok(v);
+  return unwrap(v);
 }
 async function execute(p: Envelope) {
   const v = await client.operations.execute(p, {
@@ -152,33 +154,39 @@ async function produce() {
   });
   measure('captureJourney', start);
   stage = 'attempts';
-  const attempts = summary.attempts as AttemptResult[];
+  const attempts = summary.attempts as (Pick<
+    AttemptResult,
+    'retry' | 'id' | 'status' | 'cleanup' | 'disposal' | 'capture'
+  > & { comparisonOf: string | null })[];
   assert.deepEqual(summary.child, { kind: 'exit', code: 0 });
   assert.deepEqual(summary.issues, []);
   assert.equal(attempts.length, 2);
   const first = attempts.find((a) => a.retry === 0)!,
     retry = attempts.find((a) => a.retry === 1)!;
-  assert(
-    first.status === 'failed' &&
-      retry.status === 'passed' &&
-      retry.record?.comparisonOf === first.id,
-  );
+  assert(first.status === 'failed' && retry.status === 'passed' && retry.comparisonOf === first.id);
   for (const a of attempts)
-    assert(
-      a.cleanup === 'succeeded' &&
-        a.disposal === 'verified' &&
-        a.record?.order === 'proved' &&
-        a.record.signature === 'verified',
-    );
-  const { boundary, finalize, archive, publication } = first.timing;
-  console.log('M19B capture', JSON.stringify({ boundary, finalize, archive, publication }));
+    assert(a.cleanup === 'succeeded' && a.disposal === 'verified' && a.capture === 'complete');
   const source = await original(first.id);
   await access(options, false, async (s) => {
+    const signed = await verifyCapture(s, find(s, first.id));
+    const timing = signed.timing;
+    assert(timing.exportEnd && timing.exportStart && timing.detectedAt && timing.cleanupStart);
+    console.log(
+      'M19B capture',
+      JSON.stringify({
+        detectedToFinal: Date.parse(signed.finalizedAt) - Date.parse(timing.detectedAt),
+        snapshot: Date.parse(timing.exportEnd) - Date.parse(timing.exportStart),
+        margin: Date.parse(timing.cleanupStart) - Date.parse(timing.exportEnd),
+      }),
+    );
     const other = await verifyCapture(s, find(s, retry.id));
     assert(
       other.comparisonOf === source.capture &&
         other.attempt.executionId === source.execution &&
-        other.attempt.retry === 1,
+        other.attempt.retry === 1 &&
+        other.timing.order === 'proved' &&
+        other.outcome.status === 'passed' &&
+        other.attempt.investigationId !== source.investigation,
     );
   });
   assert.equal(source.producer, sender.producer);

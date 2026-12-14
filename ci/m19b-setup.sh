@@ -16,7 +16,7 @@ npm install --prefix "$RUNNER_TEMP/m1-tools" --ignore-scripts --no-fund --no-aud
 export PATH="$RUNNER_TEMP/m1-tools/node_modules/.bin:$PATH"
 echo "$RUNNER_TEMP/m1-tools/node_modules/.bin" >> "$GITHUB_PATH"
 pnpm install --frozen-lockfile
-pnpm build
+if [[ $GITHUB_JOB == receive ]]; then pnpm exec tsc -b; else pnpm build; fi
 test "$RUNNER_ENVIRONMENT" = github-hosted
 test -s /etc/apt/sources.list.d/ubuntu.sources
 # The keyring and browser libraries only need the signed Ubuntu archives.
