@@ -108,36 +108,45 @@ export async function experiment(c: Context, w: Work, e: Evidence, rows: Rows) {
   const seed = sha(JSON.stringify([...start]));
   const parent = origin(w, c.id);
   progress.getStore()?.('rerun');
-  const observed = await disposable(
+  return disposable(
     c,
     { e, mode: 'full', build: w.build ?? null, rows: start, parent, dirty: true },
-    (tmp) => browser(c, tmp, e, enrollment, a.command === 'app interact' ? 'interact' : undefined),
-  );
-  const fields = {
-    ...observed,
-    startedFrom: clean ? 'clean' : a.command === 'rerun' ? 'captured' : 'current',
-    sourceDirty: !!w.dirty,
-    seed,
-    parent,
-    owner: c.id,
-    initialEvidence: e.c.manifest,
-    appChanged: !!w.build,
-    mutableRevision: w.revision ?? 0,
-    isolated: true,
-    retained: false,
-  };
-  commit(c.s, {
-    type: 'note',
-    note: {
-      kind: 'experiment',
-      id: c.id,
-      copy: w.copy,
-      capture: w.capture,
-      generation: w.generation,
-      revision: w.revision ?? 0,
-      at: Date.now(),
-      fields,
+    async (tmp) => {
+      const observed = await browser(
+        c,
+        tmp,
+        e,
+        enrollment,
+        a.command === 'app interact' ? 'interact' : undefined,
+      );
+      const fields = {
+        ...observed,
+        startedFrom: clean ? 'clean' : a.command === 'rerun' ? 'captured' : 'current',
+        sourceDirty: !!w.dirty,
+        seed,
+        parent,
+        owner: c.id,
+        initialEvidence: e.c.manifest,
+        appChanged: !!w.build,
+        mutableRevision: w.revision ?? 0,
+        isolated: true,
+        disposition: 'remove-after-observation',
+      };
+      commit(c.s, {
+        type: 'note',
+        note: {
+          kind: 'experiment',
+          id: c.id,
+          copy: w.copy,
+          capture: w.capture,
+          generation: w.generation,
+          revision: w.revision ?? 0,
+          at: Date.now(),
+          fields,
+        },
+      });
+
+      return { ...fields, retained: false };
     },
-  });
-  return fields;
+  );
 }

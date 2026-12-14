@@ -108,7 +108,7 @@ export interface LocalClient {
 export function openLocal(options: LocalOptions = {}): LocalClient {
   const service = openService(options);
   const execute =
-    (group?: 'capture' | 'env' | 'restore') => (plan: Envelope, options?: Execution) =>
+    (group?: 'capture' | 'env' | 'restore' | 'study') => (plan: Envelope, options?: Execution) =>
       service.apply(plan, options, group);
   function project(command: string, settings: Project = {}, call: Owner = {}) {
     return service.projects(
@@ -127,8 +127,8 @@ export function openLocal(options: LocalOptions = {}): LocalClient {
   }
   return {
     study: {
-      plan: (action, call) => service.plan(action, call),
-      execute: execute(),
+      plan: (action, call) => service.plan(action, call, true),
+      execute: execute('study'),
       checkpoints: service.checkpoints,
       resources: service.resources,
     },

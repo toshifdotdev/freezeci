@@ -8,7 +8,7 @@ import { hashRows } from '../../packages/storage-local/dist/lab/checkpoints.js';
 import { compare, schema } from '../../packages/storage-local/dist/lab/explorer.js';
 import { parse } from '../../apps/cli/dist/interface.js';
 import { studyRequest } from '../../apps/cli/dist/study.js';
-import { display } from '../../apps/cli/dist/display.js';
+import { display, help } from '../../apps/cli/dist/display.js';
 import { Notice } from '@freezeci/sdk';
 const id = randomUUID();
 describe('Scoped investigations', () => {
@@ -89,6 +89,11 @@ describe('Scoped investigations', () => {
     expect(() => prepareEdit(profile, before, { kind: 'update', before: 2, after: 4 })).toThrow(
       'stale',
     );
+  });
+  it('shows the exact loss, removal and deletion controls', () => {
+    expect(help('env reset')).toContain('--loss safety|discard');
+    expect(help('env reconcile')).toContain('exact ID');
+    expect(help('db edit')).toContain('--confirm delete-one');
   });
   it('separates elapsed progress from stage duration', () => {
     const n = Notice.parse({

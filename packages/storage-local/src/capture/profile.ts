@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { readdirSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, lstatSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -178,10 +180,27 @@ export async function reviewTarget(target: Target) {
     requireCheck(target.manualCleanup === true, 'profile');
     capture.boundary = 'manual';
   }
+  // Fail closed on resolver overrides, including ignored or untracked JavaScript.
+  await tracked('playwright/tsconfig.json');
+  await tracked('tsconfig.test.json');
+  await tracked('package.json');
+  const names = ['fixture', 'rpc', 'config', 'reporter', 'sample.spec'];
+  requireCheck(
+    JSON.stringify(readdirSync('playwright/live').sort()) ===
+      JSON.stringify(names.map((n) => n + '.ts').sort()) &&
+      !readdirSync('playwright').some((n) =>
+        ['node_modules', 'package.json', 'jsconfig.json'].includes(n),
+      ),
+    'profile',
+  );
+  let parent = resolve('package.json');
+  for (const name of ['@playwright/test', 'playwright', 'playwright-core']) {
+    parent = createRequire(parent).resolve(name + '/package.json');
+    const installed = JSON.parse(readFileSync(parent, 'utf8'));
+    requireCheck(installed.name === name && installed.version === '1.66.0', 'profile');
+  }
   const integration = await Promise.all(
-    ['fixture', 'rpc', 'config', 'reporter', 'sample.spec'].map(async (k) =>
-      sha(await tracked('playwright/live/' + k + '.ts')),
-    ),
+    names.map(async (k) => sha(await tracked('playwright/live/' + k + '.ts'))),
   );
   const profileDigest = await fingerprint({
     profile,

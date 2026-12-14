@@ -192,6 +192,17 @@ async function journey(name: 'checkout' | 'reservation') {
   const first = async () => {
     const start = performance.now();
     const p = await plan({ command: 'restore', target, mode: 'full', idleMinutes: 0 });
+    let decisions = 0;
+    rejected(
+      await client.study.execute(p, {
+        decide: async () => {
+          decisions++;
+          return false;
+        },
+      }),
+      'denied',
+    );
+    assert.equal(decisions, 0);
     ok(await execute(p));
     tick('original', start);
     return p.scope;
@@ -324,6 +335,19 @@ async function journey(name: 'checkout' | 'reservation') {
       'passed',
     );
   const replay = { command: 'rerun' as const, target: a, browser: 'chromium' as const };
+  if (sales) {
+    stage = 'shadow module';
+    const shadow = resolve('playwright/live/fixture.js');
+    writeFileSync(shadow, '// controlled resolver check', { flag: 'wx', mode: 0o600 });
+    try {
+      const failed = await execute(await plan({ ...replay, from: 'clean' }));
+      rejected(failed, 'profile');
+      assert.equal((failed.data as { payload: Payload }).payload.classification, 'unable-to-run');
+      assert.equal(unwrap(await client.study.resources()).total, 1);
+    } finally {
+      rmSync(shadow);
+    }
+  }
   const exact = await run({ ...replay, from: 'captured' });
   stage = 'captured classification ' + String(exact.classification);
   assert.equal(exact.classification, sales ? 'matching-failure' : 'different-failure');
@@ -368,7 +392,7 @@ async function journey(name: 'checkout' | 'reservation') {
     screen(
       'Checkpoint list',
       await show(['checkpoint', 'list']),
-      /^(checkpoint list|[0-9]+ records|before-delete|  [a-f0-9-]{36})/,
+      /^(checkpoint list|[0-9]+ records|before-delete| {2}[a-f0-9-]{36})/,
     );
     screen(
       'Checkpoint review',

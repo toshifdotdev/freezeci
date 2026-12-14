@@ -449,6 +449,9 @@ export async function investigate(c: Context): Promise<StudyReceipt> {
     }
     if (a.command === 'env reset' && s.state.snapshots.has(c.id))
       payload = { ...payload, safety: c.id };
+    const observation = s.state.notes.get(c.id);
+    if (observation?.kind === 'experiment')
+      payload = { ...observation.fields, ...payload, retained: pending.length > 0 };
     if (a.command === 'rerun' && !payload.classification)
       payload = { ...payload, classification: c.signal.aborted ? 'interrupted' : 'unable-to-run' };
   }

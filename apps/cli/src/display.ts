@@ -31,6 +31,12 @@ export function help(topic: string) {
   if (!topic) return guide;
   const verbs = inventoryCommands.filter((k) => k === topic || k.startsWith(topic + ' '));
   const extra: Record<string, string> = {
+    'env reset':
+      'ID [--source original|CHECKPOINT] [--loss safety|discard]\nDefault safety saves your current data first. Cancel to keep the current volume.',
+    'env reconcile':
+      'Use an exact ID from freezeci env resources. Remove only inactive owned resources.',
+    'db edit':
+      'ID --change update --before 2400 --after 2500\nID --change insert --key 3 --after 40\nID --change delete --key 3 --before 40 --confirm delete-one\nApprove one exact row. For an uncertain result use db reconcile ID.',
     restore:
       'freezeci restore ID --mode database --dry-run\nOmit ID in a terminal to choose. Full is the default. No automatic fallback.\n' +
       warning,
@@ -55,7 +61,7 @@ export function help(topic: string) {
     '',
     ...verbs.map((v) => '  freezeci ' + v),
     '',
-    extra[topic.split(' ')[0]!] ?? guide,
+    extra[topic] ?? extra[topic.split(' ')[0]!] ?? guide,
     '',
     'Preview first. Use --apply for a fresh review.',
   ].join('\n');
@@ -247,6 +253,24 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
     const lines = [r.command + '    ' + r.status.toUpperCase()];
     if (r.problem) {
       const e = r.problem;
+      const payload = row(d.payload);
+      if (d.schema === 'freezeci.study/1') {
+        lines.push('Target          ' + d.target);
+        if (payload.classification)
+          lines.push(
+            'Result          ' + value(payload.classification),
+            'Child exit      ' + (payload.exit ? value(payload.exit) : 'unavailable'),
+          );
+        if (payload.active)
+          lines.push('Active generation    ' + value(row(payload.active).generation));
+        if (payload.residuals) lines.push('Awaiting cleanup     ' + list(payload.residuals).length);
+        if (payload.recovery === 'db reconcile')
+          lines.push(
+            'Do not repeat the edit. Check its outcome with freezeci db reconcile ' + d.target,
+          );
+        if (payload.recovery === 'env reconcile')
+          lines.push('Check remaining resources with freezeci env resources');
+      }
       return render(
         [
           ...lines,
@@ -291,7 +315,14 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
           'Evidence        Original preserved',
           'Next    freezeci operation show ' + r.requestId,
         );
-      } else if (item.copy)
+      } else if (item.kind === 'finding') {
+        lines.push(
+          'Finding         ' + item.id,
+          'Generation      ' + item.generation,
+          ...fields(row(item.fields)),
+          'Next    freezeci finding list ' + d.target,
+        );
+      } else if (item.copy && item.phase)
         lines.push(
           'Working copy    ' + item.copy,
           'Generation      ' + item.generation,

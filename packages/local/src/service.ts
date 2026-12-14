@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
   fingerprint,
+  isStudy,
   capabilities,
   Id,
   Hash,
@@ -132,21 +133,25 @@ export function openService(options: LocalOptions = {}) {
       }
     });
   }
-  function plan(action: Change, opt: Call = {}) {
+  function plan(action: Change, opt: Call = {}, studyOnly = false) {
     const parsed = Change.safeParse(action);
     return read(
       parsed.success
         ? parsed.data.command
         : (capabilities().find((item) => item.command === action?.command)?.command ?? 'plan'),
       opt,
-      (id) => proposeChange(store, parsed.success ? parsed.data : Change.parse(action), id),
+      (id) => {
+        const request = parsed.success ? parsed.data : Change.parse(action);
+        if (studyOnly && !isStudy(request.command)) throw new Rejection('denied');
+        return proposeChange(store, request, id);
+      },
       'preview',
     );
   }
   async function apply(
     value: Envelope,
     opt: Execution = {},
-    scope?: 'capture' | 'restore' | 'env',
+    scope?: 'capture' | 'restore' | 'env' | 'study',
   ): Promise<Response> {
     const args = { ...opt };
     let id = identity(),
@@ -171,8 +176,10 @@ export function openService(options: LocalOptions = {}) {
         !(scope === 'capture'
           ? command === 'capture run' || command === 'ci run'
           : scope === 'env'
-            ? command.startsWith('env ')
-            : command === 'restore')
+            ? command.startsWith('env ') && !isStudy(command)
+            : scope === 'study'
+              ? isStudy(command)
+              : command === 'restore')
       )
         throw new Rejection('denied');
       if (args.requestId !== undefined && args.requestId !== id) throw new Rejection('conflict');
