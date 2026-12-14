@@ -50,6 +50,24 @@
   }
 }
 
+.compat .skip {
+  position: fixed;
+  inset: 0.75rem auto auto 0.75rem;
+  z-index: 2;
+  background: var(--surface);
+  color: var(--text);
+  padding: 0.625rem 1rem;
+  border-radius: 6px;
+  transform: translateY(-200%);
+}
+.compat .skip:focus {
+  transform: none;
+  outline: 3px solid var(--ice);
+}
+.compat main:focus-visible {
+  outline: 3px solid var(--ice);
+  outline-offset: 4px;
+}
 .compat .frame {
   max-width: 65rem;
   margin-inline: auto;

@@ -27,6 +27,7 @@ const notes = new Set();
 let current;
 for (const line of lines) {
   if (/^M18 phase (consumer-(install|types|runtime)|intake-(closure|direct|runtimes)|browser-(shell|palette|dialog|recovery|axe)|live-(capture|restore|study|cleanup))$/.test(line)) notes.add(line);
+  if (/^M18 axe (?:color-contrast|aria-[a-z-]{1,40}|label|link-name|button-name|target-size|nested-interactive|bypass|tabindex|role-img-alt)$/.test(line)) notes.add(line);
   if (line.startsWith(process.cwd()+'/')) current = line.slice(process.cwd().length+1);
   const rule = line.match(/^\s+(\d{1,6}):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/);
   if (rule && files.has(current)) notes.add('lint '+current+' '+rule[1]+' '+rule[2]);
@@ -72,12 +73,14 @@ offline() {
 case "${1:-}" in
   fast)
     check build pnpm build
-    check types pnpm typecheck
-    check lint pnpm lint
-    check formatting pnpm format:check
-    check graph pnpm m18:graph
-    check contracts pnpm m18:contracts
-    check tests with_keyring test --reporter=json --outputFile="$work/suites.json"
+    # Report independent static failures together. Every stage remains mandatory.
+    failed=0
+    check types pnpm typecheck || failed=1
+    check lint pnpm lint || failed=1
+    check formatting pnpm format:check || failed=1
+    check graph pnpm m18:graph || failed=1
+    check contracts pnpm m18:contracts || failed=1
+    if check tests with_keyring test --reporter=json --outputFile="$work/suites.json"; then
     # Count each mandatory file independently. Never publish raw assertion data.
     jq -e '
       .success == true and (.numTotalTests == .numPassedTests) and
@@ -90,7 +93,11 @@ case "${1:-}" in
        {"file":"workflow.test.ts","count":2,"ok":true}]
     ' "$work/suites.json" >/dev/null 2>&1
     jq -r '"M18 tests passed " + (.numPassedTests | tostring) + " suites " + (.numPassedTestSuites | tostring)' "$work/suites.json" | grep -Ex 'M18 tests passed [0-9]+ suites [0-9]+'
-    check consumer pnpm m18:pack
+    else
+      failed=1
+    fi
+    check consumer pnpm m18:pack || failed=1
+    exit "$failed"
     ;;
   browser)
     check export offline scripts/m18/export.ts

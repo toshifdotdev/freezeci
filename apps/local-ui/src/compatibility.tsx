@@ -92,7 +92,10 @@ export function Compatibility() {
   }
 
   return (
-    <main className="compat" data-palette={palette}>
+    <div className="compat" data-palette={palette}>
+      <a className="skip" href="#main">
+        Skip to main
+      </a>
       <div className="frame">
         <header className="topline">
           <div className="brand">
@@ -115,45 +118,51 @@ export function Compatibility() {
             ))}
           </fieldset>
         </header>
-        <div className="intro">
-          <span className="index">Static export / Local only</span>
-          <h1>Local interface check</h1>
-          <p>
-            Try the color themes, panel controls and keyboard focus. This page has no access to
-            projects or evidence.
-          </p>
-        </div>
-        {narrow === null ? <p role="status">Preparing layout…</p> : <PanelCheck narrow={narrow} />}
-        <footer className="actions">
-          <div>
-            <h2>Check keyboard focus</h2>
-            <p>Open the details, then press Escape to return here.</p>
+        <main id="main" tabIndex={-1}>
+          <div className="intro">
+            <span className="index">Static export / Local only</span>
+            <h1>Local interface check</h1>
+            <p>
+              Try the color themes, panel controls and keyboard focus. This page has no access to
+              projects or evidence.
+            </p>
           </div>
-          <Button
-            ref={trigger}
-            className="action"
-            aria-disabled={state === 'loading'}
-            aria-haspopup="dialog"
-            onPress={() => {
-              void showDetail();
-            }}
-          >
-            {state === 'loading' ? 'Opening…' : 'Open details'}
-          </Button>
-        </footer>
-        {state === 'error' && (
-          <p role="alert">Details could not load. Check the local files and reload.</p>
-        )}
-        {DetailView && (
-          <DetailView
-            limit={versionLimit}
-            done={() => {
-              setDetail(null);
-              trigger.current?.focus();
-            }}
-          />
-        )}
+          {narrow === null ? (
+            <p role="status">Preparing layout…</p>
+          ) : (
+            <PanelCheck narrow={narrow} />
+          )}
+          <footer className="actions">
+            <div>
+              <h2>Check keyboard focus</h2>
+              <p>Open the details, then press Escape to return here.</p>
+            </div>
+            <Button
+              ref={trigger}
+              className="action"
+              aria-disabled={state === 'loading'}
+              aria-haspopup="dialog"
+              onPress={() => {
+                void showDetail();
+              }}
+            >
+              {state === 'loading' ? 'Opening…' : 'Open details'}
+            </Button>
+          </footer>
+          {state === 'error' && (
+            <p role="alert">Details could not load. Check the local files and reload.</p>
+          )}
+          {DetailView && (
+            <DetailView
+              limit={versionLimit}
+              done={() => {
+                setDetail(null);
+                trigger.current?.focus();
+              }}
+            />
+          )}
+        </main>
       </div>
-    </main>
+    </div>
   );
 }

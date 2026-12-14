@@ -144,7 +144,26 @@ async function exercise(instance: Browser, width: number, height: number) {
     for (const route of initial) size += gzipSync(assets.read(route)!.body, { level: 9 }).length;
     assert(initial.size && size <= 350 * 1024);
     const background = () =>
-      page.locator('main').evaluate((e) => getComputedStyle(e).backgroundColor);
+      page.locator('.compat').evaluate((e) => getComputedStyle(e).backgroundColor);
+    console.log('M18 phase browser-shell');
+    const skip = page.getByRole('link', { name: 'Skip to main' });
+    await page.keyboard.press('Tab');
+    assert(
+      await skip.evaluate(
+        (el) => el.matches(':focus-visible') && el.getBoundingClientRect().top >= 0,
+      ),
+    );
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => document.activeElement === document.querySelector('main'));
+    await page.keyboard.press('Tab');
+    assert(await bar.evaluate((el) => el.matches(':focus-visible')));
+    await page.keyboard.press('Tab');
+    assert(
+      await page
+        .getByRole('button', { name: 'Open details' })
+        .evaluate((el) => el.matches(':focus-visible')),
+    );
+    console.log('M18 phase browser-palette');
     const systemLight = await background();
     await page.emulateMedia({ colorScheme: 'dark' });
     const systemDark = await background();
@@ -189,6 +208,7 @@ async function exercise(instance: Browser, width: number, height: number) {
           }),
         );
       }
+      console.log('M18 phase browser-dialog');
       await trigger.focus();
       await page.keyboard.press('Enter');
       await page.getByRole('dialog').waitFor();
@@ -214,15 +234,26 @@ async function exercise(instance: Browser, width: number, height: number) {
       0,
     );
     await bar.focus();
-    await page.setViewportSize({ width: width > 704 ? 390 : 1440, height });
-    await page.waitForFunction(
-      () =>
-        document.activeElement?.classList.contains('divider') &&
-        (window.innerWidth <= 704
-          ? document.activeElement.clientHeight < document.activeElement.clientWidth
-          : document.activeElement.clientHeight > document.activeElement.clientWidth),
-    );
-    await page.setViewportSize({ width, height });
+    for (const target of [width > 704 ? 390 : 1440, width]) {
+      const previous = await bar.elementHandle();
+      assert(previous);
+      try {
+        await page.setViewportSize({ width: target, height });
+        await page.waitForFunction((old) => {
+          const current = document.querySelector<HTMLElement>('.divider');
+          return (
+            !old.isConnected &&
+            current &&
+            document.activeElement === current &&
+            (innerWidth <= 704
+              ? current.clientHeight < current.clientWidth
+              : current.clientHeight > current.clientWidth)
+          );
+        }, previous);
+      } finally {
+        await previous.dispose();
+      }
+    }
     assert.equal(await page.locator('html').getAttribute('data-violation'), null);
     await page.reload();
     await bar.waitFor();
@@ -342,8 +373,13 @@ async function audit(instance: Browser) {
     await page.goto(host.origin);
     await page.getByRole('separator').waitFor();
     await page.evaluate(axe.source);
-    for (const width of [1440, 320]) {
-      await page.setViewportSize({ width, height: 844 });
+    for (const [width, height] of [
+      [1440, 900],
+      [768, 1024],
+      [390, 844],
+      [320, 844],
+    ] as const) {
+      await page.setViewportSize({ width, height });
       for (const palette of ['Carbon', 'Frost']) {
         await page.locator('label').filter({ hasText: palette }).click();
         for (const open of [false, true]) {
@@ -352,16 +388,25 @@ async function audit(instance: Browser) {
             await page.getByRole('dialog').waitFor();
           }
           const violations = await page.evaluate(async () => {
-            const auditor = (window as Window & { axe: typeof axe }).axe;
-            const result = await auditor.run(document, {
+            const auditor: unknown = Reflect.get(window, 'axe');
+            if (
+              typeof auditor !== 'object' ||
+              auditor === null ||
+              !('run' in auditor) ||
+              typeof auditor.run !== 'function'
+            )
+              throw new Error('Accessibility engine unavailable');
+            const result = await (auditor as Pick<typeof axe, 'run'>).run(document, {
               runOnly: {
                 type: 'tag',
                 values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
               },
             });
-            return result.violations.length;
+            return result.violations.map((v) => v.id);
           });
-          assert.equal(violations, 0);
+          for (const rule of violations)
+            if (/^[a-z0-9-]{1,64}$/.test(rule)) console.log('M18 axe ' + rule);
+          assert.deepEqual(violations, []);
           if (open) {
             await page.keyboard.press('Escape');
             await page.getByRole('dialog').waitFor({ state: 'detached' });
@@ -416,7 +461,9 @@ try {
   ] as const)
     chunks.add(await exercise(browser, width, height));
   assert.equal(chunks.size, 1);
+  console.log('M18 phase browser-recovery');
   await missingChunk(browser, [...chunks][0]!);
+  console.log('M18 phase browser-axe');
   await audit(browser);
 } finally {
   try {

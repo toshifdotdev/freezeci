@@ -42,6 +42,7 @@ function inlinePolicy(html: Buffer) {
         if (/^(on|style$|srcdoc$)/i.test(attr.name)) reject();
         if (
           ['src', 'href', 'action'].includes(attr.name) &&
+          !(node.tagName === 'a' && attr.name === 'href' && attr.value === '#main') &&
           !/^\/(?!\/)[a-z0-9_./%~-]+$/i.test(attr.value)
         )
           reject();
