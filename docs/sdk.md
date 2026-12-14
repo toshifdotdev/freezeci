@@ -1,6 +1,6 @@
 # Local TypeScript SDK
 
-[Study plans, recovery and examples](workspaces.md)
+[Controlled exchange](exchange.md) · [Study plans, recovery and examples](workspaces.md)
 
 The private `@freezeci/sdk` package is a trusted **Node** boundary. In the toolkit workspace use the pinned Node and pnpm versions. Build the workspace before importing. The offline consumer gate packs the workspace, installs the exact tarballs with local overrides and checks strict declarations and runtime exports outside the checkout. No registration, background process, cloud connection or published package is needed. Use `@freezeci/contracts/browser` alone for browser data. Never load the SDK into an untrusted workspace extension, webview or browser.
 
@@ -104,3 +104,24 @@ try {
 ```
 
 Watch is a snapshot by default. Follow is bounded. Resume with `{cursor, follow: true}` and `eventReader(id, lastSequence)`. Treat each stream independently. The reader ignores identical redelivery within a stream and rejects gaps and conflicting sequences. Signed cursors expire after five minutes. Restart from a fresh snapshot after expiry. Local streamed previews and rejected calls use separate stream IDs. No subscription or observer failure grants a retry.
+
+## Exchange and lifecycle
+
+Use the same scope checks and decision callbacks as the terminal. The following example reads a private local file twice or more to recheck the review and final input. A trusted application supplies the interactive decision callback and displays all fields without truncation.
+
+```ts
+import { openLocal, unwrap, type Decision } from '@freezeci/sdk';
+
+export async function receive(home: string, decide: Decision, signal: AbortSignal) {
+  const client = openLocal({ home, provider: 'secret-service' });
+  try {
+    const request = { command: 'exchange adopt', file: 'snapshot.freezeci' } as const;
+    const review = unwrap(await client.exchange.plan(request, { signal }));
+    return await client.exchange.execute(review, { decide, signal });
+  } finally {
+    client.close();
+  }
+}
+```
+
+Use `exchange.identity()` for public material and `exchange.plan` for initialization, scoped trust, revocation, export, reports, adoption, sweep and transfer recovery. Use `storage.diagnostics()`, `storage.retention()`, `storage.dependencies(id)`, `storage.usage()` and `storage.check()` for inventory and verification. Existing `operations.plan` and `operations.execute` cover the same changes, explicit cleanup and storage limits. `operations.recover` proposes a recovery plan. Do not replay an uncertain command. Use a separately approved restore plan for execution.
