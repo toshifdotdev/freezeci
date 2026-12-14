@@ -1,5 +1,7 @@
 # Verification workflows
 
+The [M1.8.2 manual gate](../.github/workflows/m1-8-2.yml) currently rehearses the optional companion graph only. Require the reviewed revision, workflow and projected lock digests, explicit approval, standard public runner and cost checks. The runner projects two importers onto a disposable checkout, compares exact bytes after resolution and frozen install, restores the original manifests and checks the old reader still rejects the candidate. No artifact, evidence, transfer, publication or capture authority follows.
+
 The [M1.8.1 workflow](../.github/workflows/m1-8.yml) is for separately approved standard hosted verification only. See [qualification and holds](../docs/m1-8-1.md). The one-time lock resolver is retired. Stop before dispatch without an independently reviewed lock, exact reader decision, workflow SHA, cost check, scope and owner approval. No transfers, external caches, hosted capture provenance or delegated keys. A skipped job or partial result cannot qualify the candidate.
 
 [M1.9-B](m19b.md) separates no-transfer rehearsal from a one-time protected checkout transfer. Its one-time live transfer authorization is consumed. No rerun or storage authority carries over.

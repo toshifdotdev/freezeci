@@ -1,0 +1,151 @@
+name: M1.8.2 protected loopback
+run-name: M1.8.2 graph at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main revision
+        type: string
+        required: true
+      lock:
+        description: Independently reviewed SHA-256 of the resolved lock
+        type: string
+        required: true
+      workflow_digest:
+        description: Independently reviewed workflow SHA-256
+        type: string
+        required: true
+      approve:
+        description: Approve graph qualification only
+        type: boolean
+        required: true
+        default: false
+      tier:
+        description: Explicit qualification scope
+        type: choice
+        options: [graph]
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: m18-qualification
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.tier == 'graph' && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+      FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
+      REVIEW_DIGEST: ${{ inputs.workflow_digest }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify immutable inputs
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
+          [[ "$REVIEW_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum .github/workflows/m1-8-2.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
+          test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
+          test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072
+          status=$(git status --porcelain=v1)
+          test -z "$status"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        timeout-minutes: 2
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        timeout-minutes: 3
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          set -euo pipefail
+          test "$(node --version)" = v22.23.2
+          work="$RUNNER_TEMP/m182-$GITHUB_RUN_ID"
+          mkdir -m 700 "$work"
+          printf '%s' "$GITHUB_SHA" > "$work/.owned"
+          tools="$work/tools"
+          mkdir -m 700 "$tools"
+          curl -q --proto '=https' --silent --fail --max-time 90 --max-filesize 4913888 \
+            --output "$tools/pnpm.tgz" https://registry.npmjs.org/pnpm/-/pnpm-10.34.10.tgz
+          test "$(stat -c %s "$tools/pnpm.tgz")" = 4913888
+          printf '%s  %s\n' d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a "$tools/pnpm.tgz" | sha512sum -c --status
+          tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
+          chmod 700 "$tools/package/bin/pnpm.cjs"
+          ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Resolve and acquire the exact frozen graph
+        timeout-minutes: 7
+        run: |
+          set -euo pipefail
+          umask 077
+          unset GITHUB_STEP_SUMMARY
+          work="$RUNNER_TEMP/m182-$GITHUB_RUN_ID"
+          mkdir -m 700 "$work/tree" "$work/home"
+          git archive "$GITHUB_SHA" | tar --no-same-owner -xf - -C "$work/tree"
+          cd "$work/tree"
+          export HOME="$work/home"
+          test "$(pnpm --version)" = 10.34.10
+          node ci/m182-graph.mts acquire >"$work/acquire" 2>&1
+      - name: Check intake, maximum and historical boundaries without egress
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          umask 077
+          work="$RUNNER_TEMP/m182-$GITHUB_RUN_ID"
+          cd "$work/tree"
+          sudo -n /usr/bin/unshare --net -- /bin/bash -euc '
+            /usr/sbin/ip link set lo up
+            routes=$(/usr/sbin/ip route show default)
+            test -z "$routes"
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              /usr/bin/env -i PATH="$3/tools:$4:/usr/bin:/bin" LANG=C.UTF-8 HOME="$3/home" \
+              RUNNER_TEMP="$5" RUNNER_ENVIRONMENT=github-hosted GITHUB_WORKSPACE="$6" GITHUB_RUN_ID="$7" \
+              GITHUB_SHA="$8" FREEZECI_APPROVED_SHA="$8" GITHUB_WORKFLOW_REF="$9" GITHUB_RUN_ATTEMPT=1 \
+              GITHUB_JOB=check FREEZECI_APPROVED_LOCK="${10}" npm_config_offline=true \
+              "$4/node" ci/m182-graph.mts offline
+          ' bash "$(id -u)" "$(id -g)" "$work" "$(dirname "$(command -v node)")" "$RUNNER_TEMP" \
+            "$GITHUB_WORKSPACE" "$GITHUB_RUN_ID" "$GITHUB_SHA" "$GITHUB_WORKFLOW_REF" "$FREEZECI_APPROVED_LOCK" >"$work/offline" 2>&1
+      - name: Verify cleanup and unchanged checkout
+        timeout-minutes: 1
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          work="$RUNNER_TEMP/m182-$GITHUB_RUN_ID"
+          if [[ -d "$work" && ! -L "$work" ]]; then
+            test "$(cat "$work/.owned")" = "$GITHUB_SHA"
+            for log in "$work/acquire" "$work/offline"; do
+              [[ -f "$log" && ! -L "$log" ]] || continue
+              grep -Ex 'M182 graph (resolving|frozen|installed|built|offline intake|checkout restored|history 6 passed|bytes [0-9]{1,6} sha256 [a-f0-9]{64})' "$log" | head -n 10 || true
+              grep -Eo 'ERR_PNPM_[A-Z_]{1,60}|ci/m182-graph\.mts:[0-9]{1,5}' "$log" | head -n 5 || true
+            done
+            rm -rf -- "$work"
+          fi
+          test ! -e "$work"
+          test ! -L "$work"
+          git diff --quiet HEAD
+          status=$(git status --porcelain=v1)
+          test -z "$status"
+          echo 'M182 graph residue absent'

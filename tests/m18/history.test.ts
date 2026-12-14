@@ -146,6 +146,17 @@ for (const name of ['checkout', 'reservation'] as const) {
             expect(Buffer.from(JSON.stringify(doc)).equals(bytes)).toBe(true);
           }
       const swapped = await vector(name, 'f'.repeat(64), variants[0]!, 1);
+      // Before enrollment even the exact candidate must be untrusted.
+      for (const count of [0, 1, 2]) {
+        const unapproved = await vector(
+          name,
+          'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
+          variants[1]!,
+          count,
+        );
+        expect(await matchesPolicy(unapproved)).toBe(true);
+        expect(await profile(unapproved).then(() => 'accepted', code)).toBe('profile');
+      }
       const altered = await vector(name, locks[0]!, [...common, '0'.repeat(64)], 1);
       for (const doc of [swapped, altered]) {
         expect(await matchesPolicy(doc)).toBe(true);
