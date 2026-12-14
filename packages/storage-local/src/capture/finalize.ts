@@ -250,6 +250,7 @@ export async function finalize(
     }
   }
   const capture: Capture = {
+    browserVersion: browser,
     id: r.attempt.captureId,
     investigation: r.attempt.investigationId,
     project: r.attempt.projectId,

@@ -126,7 +126,7 @@ import { FreezeError, openLocal, unwrap } from '@freezeci/sdk';
 const client = openLocal();
 try {
  const commands = client.capabilities().map(item => item.command);
- if (!commands.includes('restore')) throw new Error('Missing restore capability');
+ if (!commands.includes('db edit')||!commands.includes('checkpoint branch')||!commands.includes('restore')) throw new Error('Missing restore capability');
  const controller = new AbortController();
  controller.abort();
  const requestId = '11111111-1111-4111-8111-111111111111';

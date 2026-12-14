@@ -112,7 +112,21 @@ export function review(p: Envelope) {
       '',
       warning,
     );
-  if (d.schema === 'freezeci.study-plan/1') labels.push('', String(d.effects), warning);
+  if (d.schema === 'freezeci.study-plan/1') {
+    labels.push('', String(d.effects), warning);
+    if (d.edit) {
+      const edit = row(d.edit);
+      labels.push(
+        'Field           ' + edit.table + '.' + edit.field,
+        'Row             ' + edit.row,
+        'Current         ' + value(edit.current),
+        'Proposed        ' + value(edit.proposed),
+        'Expected rows   ' + edit.expectedRows,
+        value(edit.restrictions),
+        value(edit.rollback),
+      );
+    }
+  }
   if ('revision' in p.action)
     labels.push(
       'Run the approved synthetic test and remove disposable services.',
@@ -248,6 +262,7 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
           'Changes    ' + e.changed + '    Original    ' + e.original,
           'Recovery   ' + (e.recovery ? 'review required' : 'no action recorded'),
           'Request    ' + r.requestId,
+          ...(row(d.payload).safety ? ['Safety checkpoint    ' + row(d.payload).safety] : []),
           '',
           'Next    ' + e.next,
           ...(input.has('home') && !/^[a-zA-Z0-9_./-]+$/.test(input.v('home'))
@@ -300,6 +315,7 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
           'Label           ' + item.label,
           'Database        ' + size(item.bytes) + ' encrypted',
           'Signature       Verified',
+          ...(item.application ? ['Application     ' + item.application] : []),
           'Next    freezeci checkpoint show ' + item.id,
         );
       else if (item.items) {

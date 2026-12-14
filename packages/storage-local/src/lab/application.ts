@@ -1,3 +1,4 @@
+import { decode } from '../restore/database.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -100,7 +101,9 @@ export async function experiment(c: Context, w: Work, e: Evidence, rows: Rows) {
           name === 'inventory' ? ['77\t10'] : [],
         ]),
       )
-    : rows;
+    : a.command === 'rerun'
+      ? await decode(w, e)
+      : rows;
   if (clean) start.set('consistency_probe', ['1']);
   const seed = sha(JSON.stringify([...start]));
   const parent = origin(w, c.id);
@@ -112,7 +115,8 @@ export async function experiment(c: Context, w: Work, e: Evidence, rows: Rows) {
   );
   const fields = {
     ...observed,
-    startedFrom: clean ? 'clean' : 'captured',
+    startedFrom: clean ? 'clean' : a.command === 'rerun' ? 'captured' : 'current',
+    sourceDirty: !!w.dirty,
     seed,
     parent,
     owner: c.id,

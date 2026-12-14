@@ -211,6 +211,7 @@ export async function importRows(
   const cols = definitions(p);
   // Never send SQL from pg_restore to the server. Fresh DDL and COPY commands are trusted constants.
   const statements = Object.keys(cols)
+    .filter((name) => saved.get(name)!.length > 0)
     .map(
       (name) =>
         'COPY ' +

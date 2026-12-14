@@ -103,6 +103,18 @@ jobs:
           docker buildx version
           docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
           docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+      - name: Verify persistent working copies and isolated experiments
+        if: ${{ inputs.live }}
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          XDG_DATA_HOME=$(mktemp -d) XDG_RUNTIME_DIR=$(mktemp -d) dbus-run-session -- bash -eo pipefail -c '
+            openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            node tests/integration/m17.ts 2>/dev/null | grep -E "^M17 (rejected|measure|screen|verified)"
+          '
+          test -z "$(docker ps -aq)"
+          test -z "$(docker volume ls -q)"
+          test -z "$(docker network ls -q --filter type=custom)"
       - name: Exercise developer terminals, SDK, automation and recovery
         if: ${{ inputs.live }}
         run: |

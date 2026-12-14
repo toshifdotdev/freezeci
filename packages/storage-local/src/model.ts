@@ -3,6 +3,7 @@ import type { Request } from '@freezeci/contracts/v1';
 import type { BlobRef } from './objects.js';
 
 export type Capture = {
+  browserVersion?: string;
   id: string;
   investigation: string;
   attempt: string;

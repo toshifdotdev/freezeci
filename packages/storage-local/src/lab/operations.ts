@@ -4,7 +4,7 @@ import { find, verifyCapture } from '../evidence.js';
 import { sha } from '../keys.js';
 import { room } from '../accounting.js';
 import { code, demand, progress, refuse, type Work } from '../restore/types.js';
-import { machine, preflight } from '../restore/eligibility.js';
+import { machine, preflight, loaded } from '../restore/eligibility.js';
 import { decode } from '../restore/database.js';
 import { projects } from '../restore/profiles.js';
 import { summary } from '../restore/execute.js';
@@ -214,7 +214,11 @@ async function dispatch(c: Context): Promise<Record<string, unknown>> {
   const { snap, work, original } = source(s, a);
   c.check();
   demand(s.state.seq + 120 < 20000, 'history');
-  room(s.root, s.state, 0);
+  if (a.command === 'checkpoint remove') {
+    forget(s, a.target);
+    return { removed: a.target };
+  }
+  if (a.command !== 'env reconcile') room(s.root, s.state, 0);
   if (a.command === 'env reconcile') return reconcile(c);
   const mode = (snap ?? work)!.mode;
   demand((snap ?? work)!.machine === (await machine()), 'ownership');
@@ -225,10 +229,20 @@ async function dispatch(c: Context): Promise<Record<string, unknown>> {
     switch (a.command) {
       case 'checkpoint verify':
       case 'checkpoint show':
-        return { ...meta(snap), verified: true, dependents: dependents(s.state, snap.id) };
-      case 'checkpoint remove':
-        forget(s, snap.id);
-        return { removed: snap.id };
+        return {
+          ...meta(snap),
+          verified: true,
+          application:
+            snap.mode === 'database-only'
+              ? 'omitted'
+              : snap.build
+                ? (await loaded(snap.build))
+                  ? 'prepared'
+                  : 'missing-replacement'
+                : 'authenticated-archive',
+          dependents: dependents(s.state, snap.id),
+        };
+
       case 'checkpoint branch':
       case 'checkpoint restore':
         return publish(c, material(e, snap, rows));
@@ -399,6 +413,8 @@ export async function investigate(c: Context): Promise<StudyReceipt> {
   try {
     payload = await dispatch(c);
     const run = a.command === 'rerun';
+    if (a.command === 'app interact' && payload.classification !== 'passed')
+      issue = payload.classification === 'interrupted' ? 'cancelled' : 'smoke';
     if (run && payload.classification === 'unable-to-run') issue = 'provenance';
     if (run && payload.classification === 'interrupted') issue = 'cancelled';
     if (
@@ -431,6 +447,8 @@ export async function investigate(c: Context): Promise<StudyReceipt> {
         recovery: current?.pending ? 'db reconcile' : 'env reconcile',
       };
     }
+    if (a.command === 'env reset' && s.state.snapshots.has(c.id))
+      payload = { ...payload, safety: c.id };
     if (a.command === 'rerun' && !payload.classification)
       payload = { ...payload, classification: c.signal.aborted ? 'interrupted' : 'unable-to-run' };
   }

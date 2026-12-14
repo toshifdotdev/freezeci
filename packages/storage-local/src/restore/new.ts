@@ -1,6 +1,6 @@
 import type { Work } from './model.js';
 import type { Evidence } from './eligibility.js';
-import type { RestorePlan } from './api.js';
+type RestorePlan = Work & { digest: string; expires: number };
 export function freshWork(
   plan: Pick<
     RestorePlan,

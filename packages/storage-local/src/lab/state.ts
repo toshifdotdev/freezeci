@@ -1,5 +1,10 @@
 import type { BuildRef, Lineage } from '@freezeci/contracts/v1';
-import type { State } from '../model.js';
+import type { Work } from '../restore/model.js';
+type State = ReturnType<typeof studyState> & {
+  work: Map<string, Work>;
+  dead: Set<string>;
+  captures: ReadonlyMap<string, unknown>;
+};
 import { fail } from '../errors.js';
 export type Snapshot = {
   schema: 'freezeci.checkpoint/1';

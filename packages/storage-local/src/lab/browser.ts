@@ -71,7 +71,9 @@ export async function browser(
     );
     if (msg.kind === 'begin') {
       demand(
-        !trace.key && msg.browser.split('.').slice(0, 3).join('.') === e.doc.runtime.browser,
+        !trace.key &&
+          msg.browser === e.c.browserVersion &&
+          msg.browser.split('.').slice(0, 3).join('.') === e.doc.runtime.browser,
         'provenance',
       );
       trace.key = key;
@@ -112,7 +114,7 @@ export async function browser(
     );
     if (result === 'rejected') {
       trace.submission = 'rejected';
-      throw Error('submission');
+      return '<main>rejected</main>';
     }
     demand(/^<main>(pending|confirmed|available [0-9]{1,5})<\/main>$/.test(result), 'smoke');
     trace.submission = 'ok';
@@ -171,10 +173,15 @@ export async function browser(
     let status = 'missing',
       reason: Failure = 'unknown';
     if (!trace.bad && trace.sent && trace.before && trace.report) {
-      const result = join(trace.before, trace.report);
-      status = result.status;
-      if (trace.submission === 'rejected') reason = 'submit-rejected';
-      else if (result.assertion === 'mismatch' && trace.submission === 'ok') reason = 'main-text';
+      try {
+        const result = join(trace.before, trace.report);
+        status = result.status;
+        if (trace.submission === 'rejected') reason = 'submit-rejected';
+        else if (result.assertion === 'mismatch' && trace.submission === 'ok') reason = 'main-text';
+        if (view === 'interact' && trace.submission === 'rejected') status = 'missing';
+      } catch {
+        status = 'unknown';
+      }
     }
     const original: Failure = e.doc.outcome.assertion === 'mismatch' ? 'main-text' : 'unknown';
     const classification = classify(original, reason, exit, status, c.signal.aborted);
