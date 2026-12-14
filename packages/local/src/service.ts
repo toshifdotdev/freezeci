@@ -133,7 +133,9 @@ export function openService(options: LocalOptions = {}) {
   function plan(action: Change, opt: Call = {}) {
     const parsed = Change.safeParse(action);
     return read(
-      parsed.success ? parsed.data.command : 'plan',
+      parsed.success
+        ? parsed.data.command
+        : (capabilities().find((item) => item.command === action?.command)?.command ?? 'plan'),
       opt,
       (id) => proposeChange(store, parsed.success ? parsed.data : Change.parse(action), id),
       'preview',

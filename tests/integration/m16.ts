@@ -288,7 +288,7 @@ async function main(client: LocalClient) {
   screen(
     'Discovery',
     discovery,
-    /^FreezeCI |^  [1-7]  |^Select a number|^Start |^Investigate |^Restore |^Changes default/,
+    /^FreezeCI |^ {2}[1-7] {2}|^Select a number|^Start |^Investigate |^Restore |^Changes default/,
   );
   stage = 'init';
   const project = join(dir, 'workspace');
@@ -332,7 +332,7 @@ async function main(client: LocalClient) {
   screen(
     'Investigations',
     cliRun(['list']).stdout,
-    /^(list |[0-9]+ records|Project |checkout |  [a-f0-9-]{36}|Next )/,
+    /^(list |[0-9]+ records|Project |checkout | {2}[a-f0-9-]{36}|Next )/,
   );
   screen(
     'Investigation detail',
