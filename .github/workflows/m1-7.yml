@@ -62,8 +62,16 @@ jobs:
           pnpm build
       - name: Prepare disposable Secret Service
         run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test -s /etc/apt/sources.list.d/ubuntu.sources
+          # The keyring and browser libraries only need the signed Ubuntu archives.
+          # Also scope the nested apt calls made by Playwright on this disposable VM.
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99freezeciXXXXXX)
+          trap 'sudo unlink "$config"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' 'Acquire::Retries "3";' | sudo tee "$config" >/dev/null
           sudo apt-get -qq update
           sudo apt-get install -y --no-install-recommends libsecret-tools gnome-keyring dbus-x11
+          if [[ "${{ inputs.live }}" == true ]]; then pnpm exec playwright install-deps chromium; fi
       - name: Check types, lint, formatting, tests and package boundaries
         run: |
           unset GITHUB_STEP_SUMMARY
@@ -83,7 +91,7 @@ jobs:
         run: pnpm test:consumer
       - name: Install Chromium on the disposable runner
         if: ${{ inputs.live }}
-        run: pnpm exec playwright install --with-deps chromium --only-shell
+        run: pnpm exec playwright install chromium --only-shell
       - name: Prepare the disposable runner's Docker image store
         id: docker
         if: ${{ inputs.live }}
