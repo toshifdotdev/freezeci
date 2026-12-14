@@ -94,6 +94,11 @@ function screen(name: string, output: string, select: RegExp) {
         ),
     )
     .slice(0, 24);
+  if (name === 'Environments') {
+    assert(lines.some((l) => l.startsWith('Stopped ') && l.includes('Data retained')));
+    assert(lines.some((l) => l.startsWith('Removed ') && l.includes('permanently deleted')));
+    assert(!lines.some((l) => /^Ready +false/.test(l)));
+  }
   if (name === 'Failure') assert(lines.some((l) => l.includes('operation list')));
   if (name === 'Investigation detail') assert(lines.some((l) => /^database +saved +[1-9]/.test(l)));
   if (name === 'Restore progress')
@@ -379,7 +384,7 @@ async function main(client: LocalClient) {
   screen(
     'Environments',
     history.join('\n'),
-    /^(env (stop|inspect|resume|remove) |Working copy |Mode +full \/ |Ready |Checks |Original encrypted)/,
+    /^(env (stop|inspect|resume|remove) |Working copy |Mode +full \/ |Ready |Stopped |Removed |Checks |Original encrypted)/,
   );
   assert.equal(unwrap(await client.environments.list()).total, 0);
   console.log(

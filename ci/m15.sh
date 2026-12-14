@@ -2,7 +2,7 @@
 # This script is only for the approved ephemeral Actions VM.
 set -euo pipefail
 [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$GITHUB_SHA" == "$FREEZECI_APPROVED_SHA" ]]
-[[ "$GITHUB_WORKFLOW_REF" == toshifdotdev/freezeci/.github/workflows/m1-[56].yml@refs/heads/main ]]
+[[ "$GITHUB_WORKFLOW_REF" == toshifdotdev/freezeci/.github/workflows/m1-[567].yml@refs/heads/main ]]
 [[ -z "$(git status --porcelain --untracked-files=no)" ]]
 openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
 scratch=$(mktemp -d)
