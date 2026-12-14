@@ -68,22 +68,34 @@ async function exercise(
         }
         issues.push('transport');
       });
+      let reported = false;
       page.on('console', (msg) => {
-        if (
-          msg.type() === 'error' &&
-          !(
-            scenario === 'fail-once' &&
-            !reloading &&
-            msg.text().includes('503') &&
-            msg.location().url === host.origin + detail
-          )
-        )
-          issues.push('console');
+        if (msg.type() !== 'error') return;
+        const target = msg.location().url === host.origin + detail;
+        const unavailable =
+          /^Failed to load resource: the server responded with a status of 503(?: \(Service Unavailable\))?$/.test(
+            msg.text(),
+          );
+        if (scenario === 'fail-once' && !reloading && !reported && target && unavailable) {
+          reported = true;
+          return;
+        }
+        if (/Content Security Policy/i.test(msg.text())) issues.push('policy');
+        else if (/MIME type/i.test(msg.text())) issues.push('mime');
+        else if (unavailable) issues.push('unbound');
+        else if (target) issues.push('resource');
+        else issues.push('console');
       });
       page.on('response', (response) => {
         const path = new URL(response.url()).pathname;
         if (response.status() === 503 && path === detail && scenario === 'fail-once') {
           if (reloading || failed) issues.push('duplicate');
+          if (
+            response.headers()['content-type'] !== view.read(detail)?.type ||
+            response.headers()['content-length'] !== '0' ||
+            response.headers()['content-security-policy'] !== view.policy
+          )
+            issues.push('response');
           interrupted = response.request();
           failed++;
           return;
@@ -195,6 +207,8 @@ async function exercise(
         await page.getByRole('alert').filter({ hasText: 'Details could not load' }).waitFor();
         await shot();
         assert.equal(failed, 1);
+        assert.equal(await dialog.count(), 0);
+        await settle();
         reloading = true;
         await page.reload();
         await settle();

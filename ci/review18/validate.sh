@@ -101,7 +101,7 @@ sudo -n /usr/bin/unshare --net -- /bin/bash -euc '
     RUNNER_ENVIRONMENT=github-hosted GITHUB_SHA="$4" GITHUB_JOB=validate GITHUB_RUN_ID="$5" \
     PLAYWRIGHT_BROWSERS_PATH="$3/browsers" "$6" ci/review18/validate.mts
 ' bash "$(id -u)" "$(id -g)" "$base" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$(command -v node)" >"$base/result" 2>&1 || status=$?
-grep -Ex 'review (issue (popup|socket|request|worker|page|transport|console|duplicate|response|bytes|unreadable)|phase (export|scenes|packet)|viewport (1440|768|390|320)|scenario (delay|fail-once)|frames [0-9]+ routes [0-9]+|sidecars [0-9]+|bytes [0-9]+ sealed [0-9]+|validation complete)' "$base/result" || true
+grep -Ex 'review (issue (popup|socket|request|worker|page|transport|policy|mime|unbound|resource|console|duplicate|response|bytes|unreadable)|phase (export|scenes|packet)|viewport (1440|768|390|320)|scenario (delay|fail-once)|frames [0-9]+ routes [0-9]+|sidecars [0-9]+|bytes [0-9]+ sealed [0-9]+|validation complete)' "$base/result" || true
 if test "$status" != 0; then
   grep -Eo 'ci/review18/[a-z]+\.mts:[0-9]{1,4}|Error: png (header|bounds|crc|ihdr|size|format|stream|filter|chunk|eof)|TimeoutError|ERR_[A-Z_]{1,40}' "$base/result" | head -n 8 || true
   exit 1

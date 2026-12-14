@@ -88,7 +88,11 @@ export async function listen(view: View, scenario: Scenario, chunk: string) {
     };
     if (scenario !== 'normal' && !faulted && path === chunk) {
       faulted = true;
-      if (scenario === 'fail-once') return deny(503);
+      if (scenario === 'fail-once') {
+        // A transport fault must not introduce a separate MIME-type refusal.
+        res.writeHead(503, { ...headers, 'Content-Type': asset.type, 'Content-Length': '0' }).end();
+        return;
+      }
       const timer = setTimeout(() => {
         timers.delete(timer);
         send();
