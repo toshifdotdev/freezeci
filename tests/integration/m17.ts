@@ -176,6 +176,27 @@ async function recovered(id: string, command: string) {
   assert.equal(unwrap(await client.operations.show(id)).result, null);
   return result;
 }
+async function measureStorage(label: string, expected: number) {
+  const entries = unwrap(await client.study.resources());
+  assert.equal(entries.total, expected);
+  const usage = unwrap(await client.storage.usage());
+  const volumes = entries.items.reduce((n, v) => n + (v.bytes ?? 0), 0);
+  const { physical, logical, totalLibrary, checkpoints, reserved } = usage;
+  console.log(
+    'M17 measure ' +
+      JSON.stringify({
+        project,
+        label,
+        volumes,
+        copies: expected,
+        physical,
+        logical,
+        totalLibrary,
+        checkpoints,
+        reserved,
+      }),
+  );
+}
 async function journey(name: 'checkout' | 'reservation') {
   project = name;
   stage = 'capture ' + name;
@@ -237,7 +258,12 @@ async function journey(name: 'checkout' | 'reservation') {
   assert(!JSON.stringify(data).includes('purchase-'));
   assert.equal(data.total, 1);
   const pair = await Promise.all([plan(update), plan(update)]);
+  stage = 'competing edits';
+  const editStart = performance.now();
   const editor = await Promise.all(pair.map(execute));
+  tick('competing edits', editStart);
+  if (!editor.some((x) => x.ok))
+    stage += ' ' + editor.map((x) => x.problem?.reason ?? 'none').join(' ');
   assert.equal(editor.filter((x) => x.ok).length, 1);
   rejected(
     editor.find((x) => !x.ok)!,
@@ -282,6 +308,9 @@ async function journey(name: 'checkout' | 'reservation') {
   const d = String(duplicate.copy),
     e = String(branch.copy);
   const snap = (await work(e)).facts;
+  assert.equal((await work(d)).image, baseline.image);
+  assert.equal((await work(e)).image, baseline.image);
+  await measureStorage('four copies', 4);
   assert.equal(snap, (await work(d)).facts);
   assert.notEqual((await work(d)).volume, (await work(e)).volume);
   rejected(await execute(await plan({ command: 'checkpoint remove', target: cp })), 'busy');
@@ -462,6 +491,24 @@ async function journey(name: 'checkout' | 'reservation') {
     );
     const removeCp = await plan({ command: 'checkpoint remove', target: cp });
     rejected(await execute(removeCp), 'busy');
+    stage = 'second client cancellation';
+    const withdrawal = await plan({ command: 'checkpoint create', target: a, label: 'cancelled' });
+    writeFileSync(planFile, JSON.stringify(withdrawal), { mode: 0o600 });
+    let cancelled = false;
+    const denied = await client.study.execute(withdrawal, {
+      decide: async () => true,
+      onEvent: (n) => {
+        if (n.stage !== 'snapshot') return;
+        const child = spawnSync(process.execPath, [process.argv[1]!, 'cancel', dir], {
+          timeout: 20000,
+          stdio: 'ignore',
+        });
+        cancelled = child.status === 0;
+      },
+    });
+    assert(cancelled);
+    rejected(denied, 'cancelled');
+    assert(!unwrap(await client.study.checkpoints()).items.some((x) => x.id === withdrawal.id));
     stage = 'permission revoked on stream';
     const interrupted = await plan({ command: 'checkpoint create', target: a, label: 'withdrawn' });
     const abort = new AbortController();
@@ -601,6 +648,7 @@ async function journey(name: 'checkout' | 'reservation') {
   assert.equal(unwrap(await client.storage.usage()).checkpoints, 0);
   assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
   assert.equal(unwrap(await client.storage.check()).healthy, true);
+  await measureStorage('removed', 0);
   console.log('M17 verified', name, 'cleanup original and storage accounting');
 }
 function injectFailure(p: Envelope) {
@@ -629,39 +677,43 @@ async function main() {
 try {
   if (mode) {
     const plan = Envelope.parse(JSON.parse(readFileSync(planFile, 'utf8')));
-    let injected = false;
-    if (mode === 'fault') {
-      commands.spawn = new Proxy(commands.spawn, {
-        apply(target, self, args) {
-          const child: ReturnType<typeof commands.spawn> = Reflect.apply(target, self, args);
-          if (args[0] === 'docker' && args[1]?.includes('psql') && child.stdin) {
-            child.stdin.end = new Proxy(child.stdin.end, {
-              apply(end, stream, argv) {
-                if (
-                  typeof argv[0] === 'string' &&
-                  argv[0].includes('WITH changed AS') &&
-                  argv[0].includes('RESET ROLE;')
-                ) {
-                  injected = true;
-                  argv[0] = argv[0].replace('RESET ROLE;', 'SELECT 1/0;RESET ROLE;');
-                }
-                return Reflect.apply(end, stream, argv);
-              },
-            });
-          }
-          return child;
+    if (mode === 'cancel') {
+      ok(await client.operations.cancel(plan.id, { confirm: async () => true }));
+    } else {
+      let injected = false;
+      if (mode === 'fault') {
+        commands.spawn = new Proxy(commands.spawn, {
+          apply(target, self, args) {
+            const child: ReturnType<typeof commands.spawn> = Reflect.apply(target, self, args);
+            if (args[0] === 'docker' && args[1]?.includes('psql') && child.stdin) {
+              child.stdin.end = new Proxy(child.stdin.end, {
+                apply(end, stream, argv) {
+                  if (
+                    typeof argv[0] === 'string' &&
+                    argv[0].includes('WITH changed AS') &&
+                    argv[0].includes('RESET ROLE;')
+                  ) {
+                    injected = true;
+                    argv[0] = argv[0].replace('RESET ROLE;', 'SELECT 1/0;RESET ROLE;');
+                  }
+                  return Reflect.apply(end, stream, argv);
+                },
+              });
+            }
+            return child;
+          },
+        });
+        syncBuiltinESMExports();
+      }
+      const result = await client.study.execute(plan, {
+        decide: async (candidate) => candidate.digest === plan.digest,
+        onEvent: (event) => {
+          if (mode === event.stage) process.kill(process.pid, 'SIGKILL');
         },
       });
-      syncBuiltinESMExports();
+      assert(mode === 'fault' && injected);
+      process.stdout.write(JSON.stringify(result));
     }
-    const result = await client.study.execute(plan, {
-      decide: async (candidate) => candidate.digest === plan.digest,
-      onEvent: (event) => {
-        if (mode === event.stage) process.kill(process.pid, 'SIGKILL');
-      },
-    });
-    assert(mode === 'fault' && injected);
-    process.stdout.write(JSON.stringify(result));
   } else await main();
 } catch (error) {
   const where = error instanceof Error ? error.stack?.match(/m17\.ts:\d+/)?.[0] : 'unknown';

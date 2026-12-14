@@ -23,15 +23,13 @@ export function schema(p: Profile) {
       table,
       key: stable[table]!,
       primary: p.pk.includes(table),
-      columns: columns
-        .split(', ')
-        .map((field) => ({
-          field,
-          masked: hidden.has(field),
-          type: ['marker', 'reference', 'ref', 'event_id', 'status'].includes(field)
-            ? 'text'
-            : 'integer',
-        })),
+      columns: columns.split(', ').map((field) => ({
+        field,
+        masked: hidden.has(field),
+        type: ['marker', 'reference', 'ref', 'event_id', 'status'].includes(field)
+          ? 'text'
+          : 'integer',
+      })),
     })),
     relationships: sales
       ? ['payments.marker -> orders.marker', 'deliveries.marker -> orders.marker']
@@ -39,7 +37,7 @@ export function schema(p: Profile) {
   };
 }
 // One bounded, read-only PostgreSQL snapshot across all four approved relations.
-// Identifiers and expressions are trusted profile constants. Never interpolate a filter.
+// Use profile constants for identifiers. Compare user filters only after masking.
 export async function snapshot(w: Work, p: Profile) {
   const entries = Object.entries({ ...p.columns, consistency_probe: 'id' });
   const projections = entries.map(

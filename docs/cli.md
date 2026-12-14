@@ -1,6 +1,6 @@
 # Investigating a failed attempt
 
-[SDK](sdk.md) · [Automation](automation.md) · [Setup](getting-started.md) · [Storage](library.md) · [Capture](capture.md) · [Restoration](restore.md)
+[Working copies and checkpoints](workspaces.md) · [SDK](sdk.md) · [Automation](automation.md) · [Setup](getting-started.md) · [Storage](library.md) · [Capture](capture.md) · [Restoration](restore.md)
 
 This is an unpublished Linux development build. `freezeci` below is the bin in a prepared installation. In a built workspace use `pnpm freezeci` for human use and `node apps/cli/dist/main.js` for scripts. Package scripts can print extra text. Live execution is limited to the two approved synthetic profiles. Use the approved disposable hosted workflow for resource-intensive checks. Never use production records or a shared Docker host.
 

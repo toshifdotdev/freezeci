@@ -1,5 +1,7 @@
 # Local TypeScript SDK
 
+[Study plans, recovery and examples](workspaces.md)
+
 The private `@freezeci/sdk` package is a trusted **Node** boundary. In the toolkit workspace use the pinned Node and pnpm versions. Build the workspace before importing. The offline consumer gate packs the workspace, installs the exact tarballs with local overrides and checks strict declarations and runtime exports outside the checkout. No registration, background process, cloud connection or published package is needed. Use `@freezeci/contracts/browser` alone for browser data. Never load the SDK into an untrusted workspace extension, webview or browser.
 
 ```ts
