@@ -57,20 +57,52 @@ async function pair(page: Page, code: string) {
   await expect(page.locator('main')).toBeFocused();
 }
 async function clean(page: Page) {
-  assert.deepEqual(
-    await page.evaluate(async () => [
-      location.search,
-      location.hash,
-      document.cookie,
-      localStorage.length,
-      sessionStorage.length,
-      (await indexedDB.databases()).length,
-      (await caches.keys()).length,
-      !!navigator.serviceWorker?.controller,
-      document.querySelectorAll('iframe,form,object,embed,[style],input[type=password]').length,
-    ]),
-    ['', '', '', 0, 0, 0, 0, false, 0],
-  );
+  // Next 16.5.1 creates a live region using CSSOM after hydration. Pin its
+  // exact host and shadow structure. No other element may carry a style.
+  const cleanState = await page.evaluate(async () => {
+    const hosts = document.querySelectorAll('next-route-announcer');
+    const host = hosts.item(0);
+    const shadow = host?.shadowRoot;
+    const live = shadow?.firstElementChild;
+    const expectStyle = document.createElement('div');
+    expectStyle.style.cssText =
+      'position:absolute;border:0;height:1px;margin:-1px;padding:0;width:1px;clip:rect(0 0 0 0);overflow:hidden;white-space:nowrap;word-wrap:normal';
+    const styled = document.querySelectorAll('[style]');
+    return {
+      address: !location.search && !location.hash,
+      cookies: !document.cookie,
+      storage: !localStorage.length && !sessionStorage.length,
+      databases: !(await indexedDB.databases()).length,
+      cache: !(await caches.keys()).length,
+      worker: !navigator.serviceWorker?.controller,
+      contents: !document.querySelector('iframe,form,object,embed,input[type=password]'),
+      styles: styled.length === 1 && styled.item(0) === host,
+      announcer:
+        hosts.length === 1 &&
+        host.parentElement === document.body &&
+        !host.childNodes.length &&
+        host.attributes.length === 1 &&
+        host.getAttribute('style') === 'position: absolute;' &&
+        shadow?.childNodes.length === 1 &&
+        live instanceof HTMLDivElement &&
+        live.id === '__next-route-announcer__' &&
+        live.role === 'alert' &&
+        live.ariaLive === 'assertive' &&
+        live.attributes.length === 4 &&
+        !live.childNodes.length &&
+        !live.shadowRoot &&
+        live.getAttribute('style') === expectStyle.getAttribute('style'),
+    };
+  });
+  assert(cleanState.address);
+  assert(cleanState.cookies);
+  assert(cleanState.storage);
+  assert(cleanState.databases);
+  assert(cleanState.cache);
+  assert(cleanState.worker);
+  assert(cleanState.contents);
+  assert(cleanState.styles);
+  assert(cleanState.announcer);
 }
 async function opened(
   context: BrowserContext,
