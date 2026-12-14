@@ -101,6 +101,9 @@ it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () 
   const source = readFileSync('apps/local-ui/' + path, 'utf8');
   expect(inspectModule(path, source)).toContain('./detail');
   expect(allowed('local-ui', '@freezeci/contracts/local-web/v1')).toBe(true);
+  expect(() =>
+    inspectModule(path, source + "\nimport '@freezeci/contracts/local-web/v1';"),
+  ).toThrow('Unexpected UI dependency');
   for (const name of [
     '@freezeci/contracts/v1',
     'node:fs',

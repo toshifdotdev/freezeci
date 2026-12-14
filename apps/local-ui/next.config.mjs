@@ -19,7 +19,7 @@ const config = {
                 if (!path) continue;
                 if (
                   /\/(tests|scripts\/m18|playwright\/live|tools\/schema)\//.test(path) ||
-                  /\/node_modules\/(?:axe-core|sharp|@img|lightningcss(?:-[a-z0-9-]+)?|caniuse-lite|fast-check|vitest|@playwright|msw|openapi-typescript|@testing-library)\//.test(
+                  /\/node_modules\/(?:zod|axe-core|sharp|@img|lightningcss(?:-[a-z0-9-]+)?|caniuse-lite|fast-check|vitest|@playwright|msw|openapi-typescript|@testing-library)\//.test(
                     path,
                   ) ||
                   /\/packages\/(?:local|engine|runtime|core|config|sdk|storage-local|trust)\//.test(

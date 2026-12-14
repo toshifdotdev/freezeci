@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from 'react';
 import type { Detail as DetailComponent } from './detail';
 import { Button } from '@heroui/react/button';
 import { Group, Panel, Separator } from 'react-resizable-panels';
-import { versionLimit } from '@freezeci/contracts/local-web/v1';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
 type Palette = (typeof themes)[number];
@@ -55,7 +54,7 @@ function PanelCheck({ narrow }: { narrow: boolean }) {
   );
 }
 
-export function Compatibility() {
+export function Compatibility({ versionLimit }: { versionLimit: number }) {
   const [palette, select] = useState<Palette>('System');
   const [narrow, setNarrow] = useState<boolean | null>(null);
   const [DetailView, setDetail] = useState<Detail | null>(null);

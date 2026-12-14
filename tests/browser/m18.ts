@@ -250,6 +250,7 @@ async function exercise(instance: Browser, width: number, height: number) {
       await trigger.focus();
       await page.keyboard.press('Enter');
       await page.getByRole('dialog').waitFor();
+      assert.match(await page.getByRole('dialog').innerText(), /limited to 1024 bytes/);
       const close = page.getByRole('button', { name: 'Close details' });
       assert(await close.evaluate((e) => document.activeElement === e));
       for (const key of ['Tab', 'Shift+Tab']) {

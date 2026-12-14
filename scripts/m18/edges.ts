@@ -7,17 +7,11 @@ import ts from 'typescript';
 // points require an explicit inventory change and an impact review.
 const edges = new Map<string, string[]>([
   ['app/layout.tsx', ['react', 'geist/font/sans', 'geist/font/mono', './shell.css']],
-  ['app/page.tsx', ['../src/compatibility']],
+  ['app/page.tsx', ['../src/compatibility', '@freezeci/contracts/local-web/v1']],
   ['src/assets.d.ts', []],
   [
     'src/compatibility.tsx',
-    [
-      'react',
-      '@heroui/react/button',
-      'react-resizable-panels',
-      '@freezeci/contracts/local-web/v1',
-      './detail',
-    ],
+    ['react', '@heroui/react/button', 'react-resizable-panels', './detail'],
   ],
   ['src/detail.tsx', ['react']],
 ]);
