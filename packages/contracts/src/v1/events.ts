@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { Id, Count, Timestamp } from './identity.js';
-import { Diagnostic } from './errors.js';
+import { Diagnostic } from './diagnostic.js';
 
 export const Progress = z
   .strictObject({

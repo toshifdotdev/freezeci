@@ -48,6 +48,7 @@
     "packages/contracts/src/manifest.ts",
     "packages/contracts/src/node.ts",
     "packages/contracts/src/policy.ts",
+    "packages/contracts/src/v1/diagnostic.ts",
     "packages/contracts/src/v1/errors.ts",
     "packages/contracts/src/v1/exchange.ts",
     "packages/contracts/src/v1/index.ts",

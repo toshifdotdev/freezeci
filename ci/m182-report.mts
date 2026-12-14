@@ -52,6 +52,14 @@ const allowed = [
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
+  if (label === 'export') {
+    if (line.includes('Unexpected client payload')) notes.add('export client-closure');
+    if (line.includes('Module not found')) notes.add('export module');
+    if (line.includes('Type error:')) notes.add('export type');
+    if (line.includes('prerendering page')) notes.add('export prerender');
+    if (line.includes('Unsafe static export')) notes.add('export inventory');
+    if (line.includes('Next changed project settings')) notes.add('export settings');
+  }
   if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
   if (
     /^M182 (?:phase (?:browser-(?:pair|review)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed))$/.test(
@@ -187,7 +195,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 109 0$/);
+      once(/^M182 coverage gates 110 0$/);
       once(/^M182 coverage tests 304 0$/);
     }
   }

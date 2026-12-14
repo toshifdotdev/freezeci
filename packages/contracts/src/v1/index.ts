@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { ContractError, Diagnostic } from './errors.js';
+import { ContractError } from './errors.js';
+import { Diagnostic } from './diagnostic.js';
 import { Observation, Progress } from './events.js';
 import { Attempt, Outcome } from './identity.js';
 import { Manifest, Signature, matchesPolicy } from './manifest.js';
@@ -8,6 +9,7 @@ import { Policy } from './policy.js';
 import { decodeDocument } from './json.js';
 
 export * from './errors.js';
+export * from './diagnostic.js';
 export * from './events.js';
 export * from './developer.js';
 export * from './study.js';

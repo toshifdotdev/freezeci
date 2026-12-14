@@ -1,5 +1,6 @@
 import { it, expect } from 'vitest';
 import fc from 'fast-check';
+import { ContractError, Diagnostic, diagnostic } from '@freezeci/contracts/v1';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import {
   accepts,
@@ -127,7 +128,18 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
     '['.repeat(13) + '0' + ']'.repeat(13),
   ])
     expect(() => decode(raw(invalid), 16384)).toThrow();
-  expect(() => decode(Uint8Array.of(255), 2)).toThrow();
+  let invalidBytes: unknown;
+  try {
+    decode(Uint8Array.of(255), 2);
+  } catch (error) {
+    invalidBytes = error;
+  }
+  expect(invalidBytes).toBeInstanceOf(ContractError);
+  expect(Diagnostic.parse(diagnostic(invalidBytes))).toMatchObject({
+    reason: 'malformed-document',
+    code: 'FZ-CFG',
+    exit: 2,
+  });
   for (const size of [1024, 2048, 16384, 65536, 262144]) {
     for (const delta of [-1, 0]) expect(decode(raw('0'.padEnd(size + delta)), size)).toBe(0);
     expect(() => decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
