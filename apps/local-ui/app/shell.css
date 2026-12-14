@@ -337,6 +337,7 @@
   font-size: 1.125rem;
 }
 .paired .quiet-action {
+  color: var(--text);
   border: 1px solid var(--handle);
   background: var(--surface);
   padding: 0.5rem 1rem;

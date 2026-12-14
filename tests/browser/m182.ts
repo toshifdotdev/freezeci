@@ -43,10 +43,46 @@ async function checkAxe(page: Page) {
     const results = await engine.run(document, {
       runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
     });
-    return results.violations.map((v) => v.id);
+    // Keep the selector, accessible name and rendered content on this page.
+    // Only predeclared region names may enter the diagnostic channel.
+    const regions = new Set<string>();
+    for (const violation of results.violations) {
+      if (violation.id !== 'color-contrast') continue;
+      for (const finding of violation.nodes.slice(0, 8)) {
+        const selector = finding.target[0];
+        let element: Element | null = null;
+        if (typeof selector === 'string') {
+          try {
+            element = document.querySelector(selector);
+          } catch {
+            // Unresolvable targets still fail the audit.
+          }
+        }
+        const region = [
+          'quiet-action',
+          'action',
+          'activity',
+          'decision',
+          'feedback',
+          'focus-record',
+          'topline',
+          'intro',
+        ].find((c) => element?.closest('.' + c));
+        regions.add(region ?? 'other');
+      }
+    }
+    return {
+      ids: results.violations.map((v) => v.id),
+      regions: [...regions],
+      theme: document.querySelector('.paired')?.getAttribute('data-palette'),
+    };
   });
-  for (const id of result) if (/^[a-z0-9-]{1,60}$/.test(id)) console.log('M18 axe ' + id);
-  assert.deepEqual(result, []);
+  for (const region of result.regions) {
+    if (result.theme && ['Frost', 'Carbon', 'System'].includes(result.theme))
+      console.log('M182 contrast', result.theme, region);
+  }
+  for (const id of result.ids) if (/^[a-z0-9-]{1,60}$/.test(id)) console.log('M18 axe ' + id);
+  assert.deepEqual(result.ids, []);
 }
 async function pair(page: Page, code: string) {
   const input = page.getByLabel('Pairing code', { exact: true });
@@ -254,6 +290,17 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     if (audit) {
       for (const palette of ['Frost', 'Carbon', 'System']) {
         await page.getByText(palette, { exact: true }).click();
+        await expect(page.locator('.paired')).toHaveAttribute('data-palette', palette);
+        const ink = await page.locator('.paired').evaluate((el) => getComputedStyle(el).color);
+        const secondary = page.locator('button.quiet-action:enabled');
+        await expect(secondary).toHaveCount(3);
+        assert(
+          await secondary.evaluateAll(
+            (items, color) =>
+              items.length === 3 && items.every((el) => getComputedStyle(el).color === color),
+            ink,
+          ),
+        );
         await checkAxe(page);
       }
     }
