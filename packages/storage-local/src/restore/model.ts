@@ -28,7 +28,9 @@ export type Work = {
   revision?: number;
   dirty?: boolean;
   build?: BuildRef;
+  edits?: { id: string; revision: number; kind: string; outcome: string; at: number }[];
   pending?: {
+    armed?: boolean;
     id: string;
     digest: string;
     revision: number;
