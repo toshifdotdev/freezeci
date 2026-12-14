@@ -20,7 +20,22 @@ export type Check = {
   ms: number;
   reason: string | null;
 };
+import type { Lineage, BuildRef } from '@freezeci/contracts/v1';
 export type Work = {
+  slot?: string;
+  side?: 'candidate' | 'retired' | 'temporary';
+  parent?: Lineage;
+  revision?: number;
+  dirty?: boolean;
+  build?: BuildRef;
+  pending?: {
+    id: string;
+    digest: string;
+    revision: number;
+    before: string;
+    after: string;
+    kind: string;
+  };
   copy: string;
   generation: number;
   machine: string;

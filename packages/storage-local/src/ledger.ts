@@ -68,14 +68,27 @@ export function protect(s: Session) {
 function body(id: string, seq: number, previous: string, data: string) {
   return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
 }
+import { reduceStudy } from './lab/state.js';
 function advance(state: State, e: Event, validate = false) {
+  if (
+    e.type === 'publish' ||
+    e.type === 'retain' ||
+    e.type === 'forget' ||
+    e.type === 'build' ||
+    e.type === 'note'
+  )
+    return reduceStudy(state, e, validate);
   if (e.type === 'work') {
     const w = e.value,
-      old = state.work.get(w.copy);
+      old = state.work.get(w.slot ?? w.copy);
     if (
       !state.captures.has(w.capture) ||
       (old &&
-        (old.generation !== w.generation ||
+        (old.copy !== w.copy ||
+          old.slot !== w.slot ||
+          old.side !== w.side ||
+          (old.revision ?? 0) > (w.revision ?? 0) ||
+          old.generation !== w.generation ||
           old.owner !== w.owner ||
           old.capture !== w.capture ||
           old.mode !== w.mode ||
@@ -83,7 +96,7 @@ function advance(state: State, e: Event, validate = false) {
           old.phase === 'removed'))
     )
       fail('conflict');
-    if (!validate) state.work.set(w.copy, w);
+    if (!validate) state.work.set(w.slot ?? w.copy, w);
     return;
   }
   if (e.type === 'claim') {
@@ -159,7 +172,7 @@ export function bootstrap(root: string, provider: Provider) {
   }
   sync(root);
 }
-export function append(s: Session, event: Event, keysChanged = false) {
+export function append(s: Session, event: Event, keysChanged = false, atomicChange?: () => void) {
   const { db, state, ring, id, master } = s;
   if (state.seq >= 20000) fail('quota');
   const data = JSON.stringify(event);
@@ -171,6 +184,7 @@ export function append(s: Session, event: Event, keysChanged = false) {
   advance(state, event, true);
   transaction(db, () => {
     protect(s);
+    atomicChange?.();
     if (keysChanged) {
       const vault = encodeRing(master, ring, id);
       decodeRing(master, vault, id);

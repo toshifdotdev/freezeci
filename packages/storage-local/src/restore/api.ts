@@ -25,10 +25,18 @@ const input = z.union([
     generation: z.int().positive(),
   }),
 ]);
+import { freshWork } from './new.js';
 function prepare(input: Experiment, s: Session) {
   if (input.action === 'restore') return;
   const w = s.state.work.get(input.copy);
   demand(w && w.generation === input.generation && w.phase !== 'removed', 'stale');
+  demand(
+    !w.slot &&
+      !w.pending &&
+      ![...s.state.work.values()].some((v) => v.slot && v.copy === w.copy && v.phase !== 'removed'),
+    'busy',
+  );
+  if (input.action === 'promote') demand(!w.dirty && !w.build, 'authority');
   switch (input.action) {
     case 'stop':
       demand(
@@ -108,6 +116,7 @@ async function preparePlan(
     epoch: s.ring.epoch,
     resourceScope: sha(owner),
     previous: old?.phase ?? null,
+    ...(old?.revision ? { mutation: old.revision, dirty: !!old.dirty } : {}),
     idleMinutes,
     peakBytes: peak,
     resources: {
@@ -262,53 +271,7 @@ export function restoring(options: { home: string; provider: Provider }, binding
         demand(Date.now() >= plan.issued && Date.now() < plan.expires, 'expiry');
         demand(!signal.aborted, 'cancelled');
         accept(token.digest);
-        const w: Work = old
-          ? structuredClone(old)
-          : {
-              copy: plan.copy,
-              generation: plan.generation,
-              machine: plan.machine,
-              owner: seed.owner,
-              capture: plan.capture,
-              manifest: plan.manifest,
-              mode: plan.mode,
-              operation: plan.operation,
-              plan: plan.digest,
-              action: plan.action,
-              expiry: plan.expires,
-              profile: e!.doc.profileDigest,
-              phase: 'creating',
-              intent: 'reserved',
-              volume: 'fz15-' + plan.copy + '-data',
-              volumeStamp: '',
-              sentinel: '',
-              db: '',
-              app: '',
-              dbCreated: '',
-              appCreated: '',
-              image: e!.image,
-              dbImage: e!.db,
-              sealed: false,
-              deleting: false,
-              detach: null,
-              version: 1,
-              decryptMs: 0,
-              volumeCleared: false,
-              diskBytes: 0,
-              idleMinutes: plan.idleMinutes,
-              lastActive: Date.now(),
-              promoted: false,
-              verified: false,
-              facts: '',
-              schemaDigest: '',
-              checks: [],
-              originalChecks: [],
-              result: null,
-              reason: null,
-              cache: 'unused',
-              elapsedMs: 0,
-              verifiedAt: null,
-            };
+        const w: Work = old ? structuredClone(old) : freshWork(plan, seed.owner, e!);
         w.operation = plan.operation;
         w.decryptMs = e?.decrypt ?? 0;
         w.plan = plan.digest;
@@ -324,11 +287,13 @@ export function restoring(options: { home: string; provider: Provider }, binding
     try {
       return await access(false, async (s) => ({
         result: 'status' as const,
-        copies: [...s.state.work.values()].map((w) => ({
-          ...summary(w),
-          ready: false,
-          observation: 'last-receipt' as const,
-        })),
+        copies: [...s.state.work.values()]
+          .filter((w) => !w.slot)
+          .map((w) => ({
+            ...summary(w),
+            ready: false,
+            observation: 'last-receipt' as const,
+          })),
       }));
     } catch (error) {
       return blocked(error);

@@ -30,7 +30,7 @@ const flags = [
   'linux/amd64',
 ];
 const id = /^[a-f0-9]{64}$/;
-const names = (w: Work) => 'fz15-' + w.copy;
+const names = (w: Work) => 'fz15-' + w.copy + (w.generation > 1 ? '-' + w.owner : '');
 function tags(w: Work) {
   return [
     '--label',

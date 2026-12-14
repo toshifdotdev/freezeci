@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Study, studyCommands, studyIndex } from './study.js';
 import { Id, Hash } from './identity.js';
 
 export const projectName = z.enum(['checkout', 'reservation']);
@@ -28,6 +29,7 @@ export const sample = z.strictObject({
   shard: z.string().regex(/^[a-z0-9-]{1,24}$/),
 });
 export const Change = z.union([
+  Study,
   sample,
   z.strictObject({
     command: z.literal('restore'),
@@ -101,6 +103,14 @@ export const phases = [
   'stop',
   'removal',
   'safe-stop',
+  'snapshot',
+  'switch',
+  'retire',
+  'editing',
+  'witness',
+  'browser',
+  'rerun',
+  'comparison',
   'commit',
   'finished',
 ] as const;
@@ -176,6 +186,8 @@ export type SetupReview = {
 export type Confirm = (review: SetupReview) => Promise<boolean>;
 
 export const inventoryCommands = [
+  ...studyCommands,
+  ...studyIndex,
   'help',
   'version',
   'completion',

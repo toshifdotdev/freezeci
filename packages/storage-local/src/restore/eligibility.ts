@@ -235,7 +235,7 @@ export async function preflight(s: Session, id: string, mode: Mode, peak: number
   capacity(u.diskFree, peak, u.minimumFree);
   return authenticate(s, id, mode);
 }
-export async function loaded(e: Evidence) {
+export async function loaded(e: Pick<Evidence, 'config' | 'image' | 'manifest' | 'layers'>) {
   const listing = await docker(['image', 'ls', '-aq', '--no-trunc']);
   if (!listing.split('\n').some((id) => [e.image, e.config, e.manifest].includes(id))) return false;
   const a = await inspect('image', e.manifest);

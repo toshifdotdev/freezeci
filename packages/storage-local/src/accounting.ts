@@ -70,11 +70,13 @@ export function usage(root: string, state: State) {
   }
   reserved = Math.max(0, reserved);
   const diskFree = free(root);
-  const physical = unique + quarantined + staged + pendingDeletion;
+  const checkpoints = [...state.snapshots.values()].reduce((n, v) => n + v.bytes, 0);
+  const physical = unique + quarantined + staged + pendingDeletion + checkpoints;
   const percent = (100 * (physical + reserved)) / capacity;
   return {
     unit: 'bytes',
     logical,
+    checkpoints,
     uniquePayload: payload,
     deduplicationSavings: logical - payload,
     physical,

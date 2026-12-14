@@ -158,7 +158,7 @@ export function copies(o: Store, filters: Filters = {}) {
       s,
       [...s.state.work.values()]
         .reverse()
-        .filter((x) => x.phase !== 'removed')
+        .filter((x) => !x.slot && x.phase !== 'removed')
         .map((w) => ({ ...summary(w), ready: false, observation: 'last-receipt' })),
       'env',
       filters,

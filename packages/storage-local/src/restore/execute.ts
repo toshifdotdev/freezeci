@@ -35,6 +35,11 @@ export function summary(w: Work) {
     schema: 'freezeci.environment/1' as const,
     copy: w.copy,
     generation: w.generation,
+    revision: w.revision ?? 0,
+    modified: !!w.dirty,
+    pendingEdit: w.pending?.id ?? null,
+    lineage: w.parent ?? null,
+    build: w.build?.id ?? null,
     capture: w.capture,
     operation: w.operation,
     mode: w.mode,
@@ -73,7 +78,7 @@ export function summary(w: Work) {
             : 'inspect-or-stop',
   };
 }
-async function verifyCurrent(w: Work, e: Evidence) {
+export async function verifyCurrent(w: Work, e: Evidence) {
   demand(w.schemaDigest === (await checkSchema(w, e.approved)), 'schema');
   demand(w.facts === (await facts(w, e.approved)), 'facts');
 }
@@ -85,7 +90,13 @@ async function verifyOriginal(s: Session, w: Work) {
 async function health(w: Work) {
   if (w.mode === 'full') demand(await probe(w), 'smoke');
 }
-async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
+async function initial(
+  s: Session,
+  w: Work,
+  e: Evidence,
+  signal: AbortSignal,
+  material?: Map<string, string[]>,
+) {
   const full = w.mode === 'full';
   w.checks.push(
     pass('original', e.verified),
@@ -98,7 +109,12 @@ async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
     w,
     'archive',
     async () => {
-      if (full) w.cache = await ensureImage(e);
+      if (full) {
+        if (w.build) {
+          demand(w.image === w.build.image && (await loaded(w.build)), 'image');
+          w.cache = 'warm';
+        } else w.cache = await ensureImage(e);
+      }
     },
     false,
   );
@@ -108,7 +124,8 @@ async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
   await observe(w, 'tools', () => boot(w, true));
   await observe(w, 'isolation-before', () => isolated(w, false));
   guard(w, signal);
-  const saved = await observe(w, 'inventory', () => decode(w, e));
+  const original = await observe(w, 'inventory', () => decode(w, e));
+  const saved = material ?? original;
   checkpoint(s, w, 'import');
   await observe(w, 'import', async () => {
     await seed(w, e);
@@ -158,7 +175,7 @@ async function initial(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
 async function reopen(s: Session, w: Work, e: Evidence, signal: AbortSignal) {
   const full = w.mode === 'full';
   const active = await inventory(w);
-  demand(!active.app && !active.db && (!full || (await loaded(e))), 'ownership');
+  demand(!active.app && !active.db && (!full || (await loaded(w.build ?? e))), 'ownership');
   guard(w, signal);
   checkpoint(s, w, 'resume-db');
   await docker(['start', w.db]);
@@ -192,6 +209,7 @@ export async function execute(
   e: Evidence | undefined,
   signal: AbortSignal,
   begin: number,
+  material?: Map<string, string[]>,
 ) {
   const action = w.action;
   const fresh = action === 'restore';
@@ -220,7 +238,7 @@ export async function execute(
   checkpoint(s, w, 'approved');
   try {
     guard(w, signal);
-    if (fresh && e) await initial(s, w, e, signal);
+    if (fresh && e) await initial(s, w, e, signal, material);
     else if (action === 'resume' && e) await reopen(s, w, e, signal);
     else if (action === 'remove' || action === 'recover') {
       demand(action === 'remove' || prior !== 'removed', 'state');
@@ -276,7 +294,7 @@ export async function execute(
   try {
     checkpoint(s, w, 'receipt');
   } catch {
-    const saved = s.state.work.get(w.copy);
+    const saved = s.state.work.get(w.slot ?? w.copy);
     w.reason =
       saved?.operation === w.operation && saved.intent === 'receipt'
         ? 'projection-repair'

@@ -65,7 +65,9 @@ export type Claim = {
   destinations: string[];
   reclaim: string[];
 };
+import { studyState, type StudyEvent } from './lab/state.js';
 export type Event =
+  | StudyEvent
   | { type: 'work'; value: Work }
   | { type: 'claim'; claim: Claim }
   | { type: 'commit'; nonce: string; capture: Capture }
@@ -79,6 +81,7 @@ export function empty() {
   return {
     seq: 0,
     hash: '0'.repeat(64),
+    ...studyState(),
     work: new Map<string, Work>(),
     captures: new Map<string, Capture>(),
     pins: new Set<string>(),
