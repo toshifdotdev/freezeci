@@ -157,18 +157,35 @@ if (process.argv[2] === 'acquire') {
   console.log('M182 graph checkout restored');
   pnpm('build');
   console.log('M182 graph built');
-  const report = JSON.parse(
-    pnpm(
-      'exec',
-      'vitest',
-      'run',
-      'tests/m18/history.test.ts',
-      'tests/m18/workflow.test.ts',
-      '--maxWorkers=1',
-      '--no-file-parallelism',
-      '--reporter=json',
-    ).toString(),
+  // Progress and tool messages on stdout are never a machine-readable receipt.
+  const receipt = resolve('history-report.json');
+  assert(!existsSync(receipt));
+  pnpm(
+    'exec',
+    'vitest',
+    'run',
+    'tests/m18/history.test.ts',
+    'tests/m18/workflow.test.ts',
+    '--maxWorkers=1',
+    '--no-file-parallelism',
+    '--reporter=json',
+    '--outputFile=' + receipt,
   );
+  const meta = lstatSync(receipt);
+  assert(meta.isFile() && meta.nlink === 1 && meta.size > 0 && meta.size <= 1048576);
+  const report = JSON.parse(readFileSync(receipt, 'utf8'));
+  assert.equal(report.testResults.length, 2);
+  for (const [file, count] of [
+    ['history', 4],
+    ['workflow', 2],
+  ] as const) {
+    const row = report.testResults.find(
+      (test: { name: string }) => test.name === resolve('tests/m18/' + file + '.test.ts'),
+    );
+    assert.equal(row.status, 'passed');
+    assert.equal(row.assertionResults.length, count);
+    for (const test of row.assertionResults) assert.equal(test.status, 'passed');
+  }
   assert.equal(report.numPassedTests, 6);
   assert.equal(report.numTotalTests, 6);
   assert(report.success);
