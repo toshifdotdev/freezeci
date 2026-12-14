@@ -60,7 +60,16 @@ it('Q7 rejects unexpected stream, event, cursor, order, encoding, payload and ov
     expect(() => replay([event], 0, id)).toThrow(
       expect.objectContaining({ status: 409, code: 'gap' }),
     );
-    expect(() => frames(id, 0, () => {}).push(packet(event))).toThrow(Gap);
+    let accepted = false;
+    const events: Wire['Frame'][] = [];
+    try {
+      frames(id, 0, (v) => events.push(v)).push(packet(event));
+      accepted = true;
+    } catch (error) {
+      expect(error).toBeInstanceOf(Gap);
+    }
+    expect(accepted, 'm182-frame-denial').toBe(false);
+    expect(events).toEqual([]);
   }
   for (const bytes of [
     Buffer.alloc(8193),

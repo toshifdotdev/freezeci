@@ -104,14 +104,24 @@ it('Q5 holds browser requests while waiting and prevents a second terminal decis
   release(true);
   await flush();
   expect(h.api.decision(h.gate, preview.plan).decision).toBe('approved');
-  for (const key of ['plan', 'operation', 'submission', 'reference']) {
-    await expect(h.api.submit(h.gate, { ...h.request, [key]: randomUUID() })).rejects.toMatchObject(
-      { status: key === 'plan' ? 404 : 409 },
-    );
+  try {
+    for (const key of ['plan', 'operation', 'submission', 'reference']) {
+      const changed = { ...h.request, [key]: key === 'reference' ? '123456789abc' : randomUUID() };
+      const admitted = await h.api.submit(h.gate, changed).then(
+        () => true,
+        (error: unknown) => {
+          expect(error).toMatchObject({ status: key === 'plan' ? 404 : 409 });
+          return false;
+        },
+      );
+      expect(admitted, 'm182-binding-denial').toBe(false);
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.api.decision(h.gate, preview.plan).decision).toBe('approved');
+    }
+  } finally {
+    h.api.revoke(h.gate.session);
+    await h.api.close();
   }
-  expect(h.claim).not.toHaveBeenCalled();
-  h.api.revoke(h.gate.session);
-  await h.api.close();
   expect(h.claim).toHaveBeenCalledWith('expired', expect.any(Function));
   expect(h.start).not.toHaveBeenCalled();
 });

@@ -97,7 +97,9 @@ it('Q2 never copies private exception details into a problem body or header', ()
     },
   };
   problem(response as unknown as ServerResponse, new Error('SYNTHETIC_PRIVATE_CANARY'));
-  expect(JSON.stringify(fields) + reply).not.toContain('SYNTHETIC_PRIVATE_CANARY');
+  expect(JSON.stringify(fields) + reply, 'm182-redaction-denial').not.toContain(
+    'SYNTHETIC_PRIVATE_CANARY',
+  );
   expect(status).toBe(503);
   expect(fields['Cache-Control']).toBe('no-store');
   expect(JSON.parse(reply)).toEqual({

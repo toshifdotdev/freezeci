@@ -39,14 +39,15 @@ function bench() {
   };
 }
 function rejects(fn: () => unknown, code: string, status = 401) {
-  let reason: unknown;
+  let admitted = false;
   try {
     fn();
-  } catch (e) {
-    reason = e;
+    admitted = true;
+  } catch (error) {
+    expect(error).toBeInstanceOf(Boundary);
+    expect(error).toMatchObject({ status, code });
   }
-  expect(reason).toBeInstanceOf(Boundary);
-  expect(reason).toMatchObject({ status, code });
+  expect(admitted, 'm182-' + code + '-denial').toBe(false);
 }
 it('Q3 consumes a code once, rejects stale proof, disallows shared keys and isolates a second tab', () => {
   const { service, key, begin, revoked, read } = bench();
@@ -140,8 +141,8 @@ it('Q3 checks each signed component and consumes a nonce once even when requests
   );
   rejects(() => service.authorize({ ...m, bytes: Buffer.from('[]') }), 'proof');
   const t = service.authorize(m);
-  expect(t.nonces.size).toBe(3);
   rejects(() => service.authorize(write()), 'nonce', 409);
+  expect(t.nonces.size).toBe(3);
   expect(service.renew(t, state, []).nonces).not.toContain(m.nonce);
   t.seen = new Set(Array.from({ length: 32768 }, (_, i) => String(i)));
   rejects(() => service.authorize(write()), 'window');
@@ -188,7 +189,7 @@ it('Q4 fails closed on suspension, clock drift, stale revisions and trust rotati
   const revised = service.renew(t, moved, [randomUUID()]);
   expect(revised.epoch).not.toBe(tab.epoch);
   expect(revised.nonces).not.toContain(tab.nonces[0]);
-  expect(gate.valid()).toBe(false);
+  expect(gate.valid(), 'm182-epoch-denial').toBe(false);
   rejects(() => service.renew(t, { ...moved, trust: randomUUID() }, []), 'trust');
   expect(t.abort.signal.aborted).toBe(true);
   const last = service.authorize(read(pair()));

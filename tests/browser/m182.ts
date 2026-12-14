@@ -137,19 +137,20 @@ async function opened(
 async function exercise(browser: Browser, width: number, height: number, audit: boolean) {
   const fixture = sample(Array.from({ length: 51 }, row));
   const host = await start(fixture.api, assets, 0);
-  const context = await browser.newContext({
-    viewport: { width, height },
-    strictSelectors: true,
-    bypassCSP: false,
-    serviceWorkers: 'block',
-    locale: 'en-US',
-    timezoneId: 'UTC',
-    colorScheme: 'dark',
-    reducedMotion: 'reduce',
-  });
+  let context: BrowserContext | undefined;
   const scripts = new Set<string>(),
     issues: string[] = [];
   try {
+    context = await browser.newContext({
+      viewport: { width, height },
+      strictSelectors: true,
+      bypassCSP: false,
+      serviceWorkers: 'block',
+      locale: 'en-US',
+      timezoneId: 'UTC',
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+    });
     const page = await opened(context, host.origin, issues, scripts);
     if (audit) await page.evaluate(axe.source);
     const carbon = 'rgb(21, 23, 25)',
@@ -261,8 +262,11 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       );
     else console.log('M182 axe', width, 8, middle);
   } finally {
-    await context.close();
-    await host.close();
+    try {
+      await context?.close();
+    } finally {
+      await host.close();
+    }
     for (const issue of new Set(issues)) console.log('M182 issue ' + issue);
   }
   assert.deepEqual(issues, []);
@@ -283,9 +287,10 @@ async function interruptions(browser: Browser) {
   ] as const) {
     const fixture = sample(),
       host = await start(fixture.api, assets, 0);
-    const context = await browser.newContext({ serviceWorkers: 'block', bypassCSP: false });
+    let context: BrowserContext | undefined;
     const issues: string[] = [];
     try {
+      context = await browser.newContext({ serviceWorkers: 'block', bypassCSP: false });
       const page = await opened(context, host.origin, issues, new Set());
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       await pair(page, host.issue());
@@ -376,8 +381,12 @@ async function interruptions(browser: Browser) {
       assert(![...fixture.records.keys()].some((id) => page.url().includes(id)));
       assert.deepEqual(issues, []);
     } finally {
-      await context.close();
-      await host.close();
+      try {
+        await context?.close();
+      } finally {
+        await host.close();
+      }
+      for (const issue of new Set(issues)) console.log('M182 issue ' + issue);
     }
     assert.equal(host.ids().length, 0);
   }

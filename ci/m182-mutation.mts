@@ -41,6 +41,8 @@ const cases = [
     'Q2 never copies private exception',
   ],
 ] as const;
+const witnesses = ['replay', 'nonce', 'epoch', 'frame', 'binding', 'redaction'] as const;
+assert.equal(witnesses.length, cases.length);
 let killed = 0;
 for (const [i, [path, before, after, suite, needle]] of cases.entries()) {
   const original = readFileSync(path, 'utf8');
@@ -63,6 +65,7 @@ for (const [i, [path, before, after, suite, needle]] of cases.entries()) {
     { flag: 'wx', mode: 0o600 },
   );
   let disposition = 'unrelated';
+  let stage = 'worker';
   try {
     const run = spawnSync(
       resolve('node_modules/.bin/vitest'),
@@ -81,19 +84,23 @@ for (const [i, [path, before, after, suite, needle]] of cases.entries()) {
       { stdio: 'pipe', timeout: 30000, maxBuffer: 1048576 },
     );
     assert(!run.error && !run.signal);
+    stage = 'transform';
     assert.equal(readFileSync(witness, 'utf8'), '1');
+    stage = 'report';
     const stat = lstatSync(output);
     assert(stat.isFile() && stat.nlink === 1 && stat.size < 1048576);
     const data = JSON.parse(readFileSync(output, 'utf8'));
     assert.equal(data.testResults.length, 1);
     const file = data.testResults[0];
     assert.equal(file.name, target);
+    stage = 'selection';
     const selected = file.assertionResults.filter(
       (v: { status: string }) => v.status === 'failed' || v.status === 'passed',
     );
     assert.equal(selected.length, 1);
     const result = selected[0];
     assert(result.title.startsWith(needle));
+    stage = 'assertion';
     if (run.status === 0 && result.status === 'passed') disposition = 'survived';
     if (
       run.status === 1 &&
@@ -101,6 +108,7 @@ for (const [i, [path, before, after, suite, needle]] of cases.entries()) {
       data.numFailedTests === 1 &&
       data.numPassedTests === 0 &&
       result.failureMessages.length === 1 &&
+      result.failureMessages[0].split('\n', 1)[0].includes('m182-' + witnesses[i] + '-denial') &&
       /AssertionError:|expected .+ to (?:be|throw|deeply equal)/i.test(result.failureMessages[0]) &&
       result.failureMessages[0].includes('tests/m182/' + suite + '.test.ts')
     ) {
@@ -114,6 +122,7 @@ for (const [i, [path, before, after, suite, needle]] of cases.entries()) {
     assert.equal(readFileSync(path, 'utf8'), original);
   }
   console.log('M182 mutant', i, disposition);
+  if (disposition === 'unrelated') console.log('M182 mutation-stage', i, stage);
 }
 console.log('M182 mutation killed', killed, 'total', cases.length);
 assert.equal(killed, cases.length);
