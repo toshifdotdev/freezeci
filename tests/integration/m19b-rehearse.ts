@@ -1,12 +1,14 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, rmSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { fresh } from './m19b-key.ts';
 import { checked, folder, validate, type Proof } from './m19b-proof.ts';
 const e = process.env;
 assert(e.GITHUB_JOB === 'rehearse' && e.RUNNER_ENVIRONMENT === 'github-hosted' && !e.M19B_KEY);
-const root = mkdtempSync('/tmp/fz19b.');
+const root = '/tmp/fz19b.' + randomBytes(4).toString('hex');
+mkdirSync(root, { mode: 0o700 });
 const { publicKey, pin, secret } = fresh();
 const env: NodeJS.ProcessEnv = {
   ...e,
@@ -33,6 +35,7 @@ try {
     assert.equal(check.status, 42);
     assert(!existsSync(join(keys, 'vault')));
   }
+  console.log('M19B verified enrollment rejected missing and wrong pins before creating vault');
   run(['produce']);
   const output = readFileSync(env.GITHUB_OUTPUT!, 'utf8').trim();
   assert(output.startsWith('proof='));
