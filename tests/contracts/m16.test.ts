@@ -16,7 +16,7 @@ import {
 import { inventoryCommands } from '@freezeci/contracts/v1';
 import { choose } from '../../apps/cli/dist/developer.js';
 import { completion, parse } from '../../apps/cli/dist/interface.js';
-import { display, help } from '../../apps/cli/dist/display.js';
+import { display, help, size } from '../../apps/cli/dist/display.js';
 import { outcomeOf } from '../../packages/local/dist/outcomes.js';
 const child = (args: string[]) =>
   spawnSync(process.execPath, ['apps/cli/dist/main.js', ...args], {
@@ -74,6 +74,26 @@ describe('Local developer contract', () => {
         data: { home: '/tmp/example', initialized: false },
       });
     }
+  });
+  it('keeps small snapshots distinct from empty storage and distinguishes human progress from wire stages', () => {
+    expect(size(0)).toBe('0 B');
+    expect(size(23)).toBe('23 B');
+    expect(size(1536)).toBe('1.5 KiB');
+    expect(size(1048576)).toBe('1.0 MiB');
+    const ui = display(parse(['restore', '--ascii', '--no-color']));
+    const operation = randomUUID();
+    const n = Notice.parse({
+      schema: 'freezeci.progress/1',
+      operation,
+      stream: operation,
+      sequence: 1,
+      stage: 'original-again',
+      terminal: false,
+      elapsedMs: 10,
+      result: null,
+    });
+    expect(ui.progress(n)).toContain('Recheck original evidence');
+    expect(n.stage).toBe('original-again');
   });
   it('rejects unsafe flags and args before reading any credentials', () => {
     for (const line of [

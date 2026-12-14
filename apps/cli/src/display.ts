@@ -57,8 +57,12 @@ const row = (v: unknown): Row => (v && typeof v === 'object' ? (v as Row) : {});
 const list = (v: unknown) => (Array.isArray(v) ? v.map(row) : []);
 const value = (v: unknown) =>
   v === null || v === undefined ? 'none' : typeof v === 'object' ? JSON.stringify(v) : String(v);
-const size = (v: unknown) =>
-  typeof v === 'number' ? (v / 1048576).toFixed(1) + ' MiB' : 'unknown';
+export function size(v: unknown) {
+  if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) return 'unknown';
+  if (v < 1024) return v + ' B';
+  if (v < 1048576) return (v / 1024).toFixed(1) + ' KiB';
+  return (v / 1048576).toFixed(1) + ' MiB';
+}
 function fields(v: Row) {
   return Object.entries(v).map(([k, x]) => k.padEnd(15) + ' ' + value(x));
 }
@@ -75,7 +79,8 @@ export function review(p: Envelope) {
   if (d.schema === 'freezeci.environment-plan/1')
     labels.push(
       '',
-      'Investigation   ' + d.capture,
+      'Investigation   ' + d.investigation,
+      'Capture         ' + d.capture,
       'Environment     ' + d.copy + '   generation ' + d.generation,
       'Mode            ' + d.mode,
       'Authentication  ' + d.authenticated,
@@ -152,10 +157,25 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
     return out.join('\n');
   }
   function progress(n: Notice) {
-    const stage: Record<string, string> = {
+    const stage: Record<Notice['stage'], string> = {
+      planning: 'Prepare plan',
+      approval: 'Review approval',
+      tools: 'Start PostgreSQL and check tools',
+      inventory: 'Validate database contents before import',
+      'original-again': 'Recheck original evidence',
+      readiness: 'Check service readiness',
+      isolation: 'Verify isolation',
+      'read-only-state': 'Verify preserved database state',
+      'resume-db': 'Resume PostgreSQL',
+      'resume-app': 'Resume application',
+      stop: 'Stop services',
+      removal: 'Remove owned working resources',
+      'safe-stop': 'Stop services and retain volume',
+      commit: 'Record outcome',
+      finished: 'Finished',
       authentication: 'Authenticate evidence',
       decryption: 'Decrypt verified components',
-      archive: 'Prepare application image',
+      archive: 'Prepare application image when required',
       import: 'Import PostgreSQL snapshot',
       facts: 'Check committed facts',
       schema: 'Verify schema',
@@ -164,12 +184,10 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       'isolation-before': 'Verify private network',
       'isolation-after': 'Recheck isolation',
       authorized: 'Authorized',
-      database: 'Check database snapshot',
+      database: 'Allocate private database storage',
       capture: 'Run synthetic profile',
     };
-    return render(
-      (ascii ? '-> ' : '› ') + (stage[n.stage] ?? n.stage) + '    ' + n.elapsedMs + ' ms',
-    );
+    return render((ascii ? '-> ' : '› ') + stage[n.stage] + '    ' + n.elapsedMs + ' ms');
   }
   function result(r: Response) {
     const d = row(r.data);
@@ -234,7 +252,12 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
         d.project + ' / ' + d.test,
         'Investigation   ' + d.investigation,
         'Capture         ' + d.id,
-        'Observed        ' + d.status + '   attempt ' + d.attempt + '   ' + value(d.observation),
+        'Observed        ' +
+          d.status +
+          '   attempt ' +
+          d.attempt +
+          '   ' +
+          (d.observation === 'unknown' ? 'assertion unavailable' : value(d.observation)),
         'Cause           ' + d.cause,
       );
       for (const x of list(d.retries))
@@ -248,7 +271,10 @@ export function display(input: Input, destination: NodeJS.WriteStream = process.
       );
       for (const x of list(d.components))
         lines.push(
-          value(x.role).padEnd(16) + x.state + '   ' + (x.bytes ? size(x.bytes) : value(x.reason)),
+          value(x.role).padEnd(16) +
+            x.state +
+            '   ' +
+            (typeof x.bytes === 'number' ? size(x.bytes) : value(x.reason)),
         );
       lines.push(
         '',

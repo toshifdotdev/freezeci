@@ -70,7 +70,10 @@ function json(args: string[], expected = 0) {
 }
 // Human review samples come only from the trusted synthetic journey. Never forward a complete process log.
 function screen(name: string, output: string, select: RegExp) {
-  const clean = output.replace(escapes, '').replaceAll('\r', '');
+  const clean = output
+    .replace(escapes, '')
+    .replaceAll('\r', '')
+    .replaceAll(home, '<private-library>');
   const lines = clean
     .split('\n')
     .filter((l) => select.test(l) && l.length < 150)
@@ -87,7 +90,11 @@ function screen(name: string, output: string, select: RegExp) {
           l,
         ),
     )
-    .slice(0, 18);
+    .slice(0, 24);
+  if (name === 'Failure') assert(lines.some((l) => l.includes('operation list')));
+  if (name === 'Investigation detail') assert(lines.some((l) => /^database +saved +[1-9]/.test(l)));
+  if (name === 'Restore progress')
+    assert(lines.some((l) => l.includes('Recheck original evidence')));
   assert(lines.length);
   console.log('M16 screen ' + JSON.stringify({ name, lines }));
 }
@@ -139,13 +146,13 @@ async function tty(args: string[], answers: string[], cwd = process.cwd(), expec
 }
 const terminal = (args: string[], answers: string[], exit = 0) =>
   tty([...args, '--home', home], answers, process.cwd(), exit);
-function spawnWorker(operation: 'grant' | 'interrupt', plan: Envelope) {
+function spawnWorker(operation: 'grant' | 'interrupt' | 'cancel', plan: Envelope) {
   writeFileSync(planFile, JSON.stringify(plan), { mode: 0o600 });
-  const fd = openSync(join(dir, 'handle'), 'r');
+  const fd = operation === 'grant' ? openSync(join(dir, 'handle'), 'r') : undefined;
   try {
     const r = spawnSync(process.execPath, [process.argv[1]!, operation, dir], {
       encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'ignore', fd],
+      stdio: ['ignore', 'pipe', 'pipe', 'ignore', 'ignore', fd ?? 'ignore'],
       timeout: limit,
     });
     if (operation === 'interrupt') {
@@ -157,7 +164,7 @@ function spawnWorker(operation: 'grant' | 'interrupt', plan: Envelope) {
     assert.match(result.id, /^[a-f0-9-]{36}$/);
     return result.id as string;
   } finally {
-    closeSync(fd);
+    if (fd !== undefined) closeSync(fd);
   }
 }
 function automate(
@@ -351,7 +358,7 @@ async function main(client: LocalClient) {
   screen(
     'Full restore',
     full,
-    /^(Review |Request |Project |Scope |Mode |Authentication |Services |Peak disk |Network |Effect |Plaintext |Stop keeps|Ready |Checks |Working copy |Operation )/,
+    /^(Review |Request |Project |Scope |Mode |Authentication |Services |Peak disk |Network |Effect |Plaintext |Stop keeps|Ready |Checks |Working copy |Operation |Capture |Investigation )/,
   );
   screen('Restore progress', full, /^-> /);
   const env = unwrap(await client.environments.list()).items[0]!;
@@ -389,7 +396,7 @@ async function main(client: LocalClient) {
   screen(
     'Failure',
     bad.stderr,
-    /^(operation |FZ-|The |Required |Changes |Recovery |Request |Next )/,
+    /^(operation |FZ-|No recoverable |The |Required |Changes |Recovery |Request |Next )/,
   );
   const repair = cliRun(['operation', 'recover', interrupted.id]);
   assert.equal(repair.status, 0);
@@ -419,6 +426,22 @@ async function main(client: LocalClient) {
   assert.equal(unwrap(await client.environments.list()).total, 0);
   assert.equal(unwrap(await client.operations.show(cancel.id)).result?.status, 'cancelled');
   console.log('M16 interrupted execution cancellation and disposal verified');
+  stage = 'cross-process cancellation';
+  const remote = unwrap(await client.restores.plan(capture, 'database-only'));
+  let cancelledId = '';
+  const stopped = await client.operations.execute(remote, {
+    decide: fixed,
+    onEvent: (n) => {
+      if (n.stage === 'authorized') cancelledId = spawnWorker('cancel', remote);
+    },
+  });
+  assert.equal(cancelledId, remote.id);
+  assert.equal(stopped.exit, 130);
+  const retained = unwrap(await client.operations.show(remote.id));
+  assert.equal(retained.result?.status, 'cancelled');
+  assert.equal(unwrap(await client.environments.list()).total, 0);
+  assert.equal(unwrap(await client.investigations.verify(capture)).status, 'verified');
+  console.log('M16 interrupted second-process cancellation and original verified');
   stage = 'reservation CI';
   const ci = unwrap(
     await client.captures.plan({
@@ -465,6 +488,13 @@ try {
         }),
       );
       process.stdout.write(JSON.stringify({ id: grant.id }));
+    } else if (mode === 'cancel') {
+      const changed = unwrap(
+        await client.operations.cancel(plan.id, {
+          confirm: async (review) => review.target === plan.id && review.action === 'cancel',
+        }),
+      );
+      process.stdout.write(JSON.stringify({ id: changed.id }));
     } else if (mode === 'interrupt')
       await client.operations.execute(plan, {
         decide: fixed,

@@ -215,8 +215,10 @@ export function failure(
     next = 'Check the exact plan, approval digest, unspent grant and protected handle.';
   if (reason === 'unavailable' && command === 'list')
     next = 'Check the selected library. Preview freezeci storage init only for a new library.';
-  if (reason === 'unavailable' && command === 'operation recover')
-    next = 'Use freezeci operation list to find the recorded request.';
+  if (reason === 'unavailable' && command === 'operation recover') {
+    why = 'No recoverable request was found in the selected library.';
+    next = 'freezeci operation list';
+  }
   let status: OutcomeCode =
     exit === 130 ? 'cancelled' : exit === 6 ? 'conflict' : started ? 'failed' : 'blocked';
   if (['receipt-recovery', 'outcome-unknown', 'projection-repair'].includes(reason))

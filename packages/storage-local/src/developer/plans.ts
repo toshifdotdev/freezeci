@@ -319,7 +319,8 @@ export async function perform(
         let answer: Response;
         try {
           emit('authorized');
-          if (signal.aborted) fail('cancelled');
+          const receipt = get(s, p.id);
+          if (receipt?.kind !== 'operation' || receipt.cancel || signal.aborted) fail('cancelled');
           const data = await progress.run(emit, () => prepared.run(signal));
           answer = resolve(data);
         } catch (error) {
