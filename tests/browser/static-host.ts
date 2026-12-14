@@ -23,6 +23,8 @@ export async function serve(assets: ReturnType<typeof snapshot>) {
       res.writeHead(status, headers).end();
     }
     const site = req.headers['sec-fetch-site'];
+    // Chromium's HTTPS navigation preference does not request a protocol switch.
+    const preference = req.headersDistinct['upgrade-insecure-requests'];
     if (
       !host ||
       req.socket.remoteAddress !== '127.0.0.1' ||
@@ -30,9 +32,15 @@ export async function serve(assets: ReturnType<typeof snapshot>) {
       req.headersDistinct.host?.length !== 1 ||
       (req.headersDistinct.origin &&
         (req.headersDistinct.origin.length !== 1 || req.headers.origin !== 'http://' + host)) ||
-      Object.keys(req.headers).some((name) =>
-        /^(forwarded|x-forwarded-|authorization|cookie|upgrade)/.test(name),
+      (preference !== undefined && (preference.length !== 1 || preference[0] !== '1')) ||
+      Object.keys(req.headers).some(
+        (name) =>
+          name !== 'upgrade-insecure-requests' &&
+          /^(forwarded|x-forwarded-|authorization|cookie|upgrade)/.test(name),
       ) ||
+      req.headers.connection
+        ?.split(',')
+        .some((token) => token.trim().toLowerCase() === 'upgrade') ||
       (site !== undefined && site !== 'none' && site !== 'same-origin')
     )
       return refuse(403);

@@ -109,7 +109,10 @@ async function exercise(instance: Browser, width: number, height: number) {
     page.setDefaultTimeout(8000);
     page.on('websocket', () => issues.push('upgrade'));
     page.on('response', (response) => {
-      if (!response.ok()) issues.push('asset failed');
+      if (!response.ok()) {
+        console.log('M18 status ' + response.status() + ' ' + response.request().resourceType());
+        issues.push('asset failed');
+      }
     });
     await page.addInitScript(() => {
       document.addEventListener('securitypolicyviolation', (event) => {
@@ -128,6 +131,7 @@ async function exercise(instance: Browser, width: number, height: number) {
       });
     });
     const res = await page.goto(host.origin + '/');
+    assert.equal(res?.status(), 200);
     assert.equal(res?.headers()['content-security-policy'], assets.manifest.csp);
     assert.equal(
       res?.headers()['permissions-policy'],
@@ -476,6 +480,17 @@ try {
   await denied('/', 403, { origin: 'https://invalid.example' });
   await denied('/', 403, { 'sec-fetch-site': 'cross-site' });
   await denied('/', 403, { 'x-forwarded-host': 'localhost' });
+  const navigation = await fetch(host.origin + '/', {
+    redirect: 'error',
+    headers: { 'Upgrade-Insecure-Requests': '1' },
+  });
+  assert.equal(navigation.status, 200);
+  assert.deepEqual(Buffer.from(await navigation.arrayBuffer()), assets.read('/')!.body);
+  await denied('/', 403, { 'upgrade-insecure-requests': '0' });
+  await denied('/', 403, { 'upgrade-insecure-requests': ['1', '1'] });
+  await denied('/', 403, { 'upgrade-insecure-requests': '1', upgrade: 'websocket' });
+  await denied('/', 403, { 'upgrade-something': '1' });
+  await denied('/', 403, { connection: 'keep-alive, Upgrade' });
   await denied('/', 403, { connection: 'Upgrade', upgrade: 'websocket' });
   await denied('/', 405, {}, 'POST');
   await denied('/', 403, { 'content-length': '0' });

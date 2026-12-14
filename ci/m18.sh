@@ -28,7 +28,7 @@ let current;
 for (const line of lines) {
   if (/^M18 phase (consumer-(install|types|runtime)|intake-(closure|direct|runtimes)|browser-(navigation|shell|palette|dialog|recovery|axe)|live-(capture|restore|study|cleanup))$/.test(line)) notes.add(line);
   if (/^M18 axe (?:color-contrast|aria-[a-z-]{1,40}|label|link-name|button-name|target-size|nested-interactive|bypass|tabindex|role-img-alt)$/.test(line)) notes.add(line);
-  if (/^M18 (?:issue (?:socket attempted|service worker|unexpected page|worker|script error|browser error|asset aborted|forbidden request|upgrade|asset failed)|request (?:foreign|query|rsc|icon|unknown)|policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other)|view \d{3,4}|initial \d{1,4} \d{1,9}|resources \d{1,9} \d{1,9} \d{1,9})$/.test(line)) notes.add(line);
+  if (/^M18 (?:status \d{3} (?:document|stylesheet|script|image|font|xhr|fetch|other)|issue (?:socket attempted|service worker|unexpected page|worker|script error|browser error|asset aborted|forbidden request|upgrade|asset failed)|request (?:foreign|query|rsc|icon|unknown)|policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other)|view \d{3,4}|initial \d{1,4} \d{1,9}|resources \d{1,9} \d{1,9} \d{1,9})$/.test(line)) notes.add(line);
   if (line.startsWith(process.cwd()+'/')) current = line.slice(process.cwd().length+1);
   const rule = line.match(/^\s+(\d{1,6}):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/);
   if (rule && files.has(current)) notes.add('lint '+current+' '+rule[1]+' '+rule[2]);
