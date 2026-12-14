@@ -28,8 +28,11 @@ assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_SHA === revision &&
     process.env.GITHUB_JOB === 'check' &&
-    process.env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-6.yml@refs/heads/main',
+    ['m1-6.yml', 'm1-7.yml'].some(
+      (name) =>
+        process.env.GITHUB_WORKFLOW_REF ===
+        'toshifdotdev/freezeci/.github/workflows/' + name + '@refs/heads/main',
+    ),
 );
 const escapes = new RegExp(String.fromCharCode(27) + '\\[[0-9;?]*[A-Za-z]', 'g');
 const cli = resolve('apps/cli/dist/main.js');
