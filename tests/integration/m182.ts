@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createConnection } from 'node:net';
 import { chromium, expect, type Page } from '@playwright/test';
+import { dropAccepted } from '../browser/m182-drop.ts';
 import { Id, Response } from '@freezeci/contracts/v1';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { createRequire } from 'node:module';
@@ -565,23 +566,14 @@ try {
   assert.deepEqual(await lib.list(), baseline);
   console.log('M182 phase live-lost');
   const retained = await decision(b.t, b.page, 'Review pin', 'pin', 'approve');
-  let delivered = 0;
-  await b.page.route('**/local/v1/operations', async (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
-    try {
-      assert.equal(response.status(), 202);
-      assert.equal(dto.Status.parse(await response.json()).operation, retained);
-      delivered++;
-    } finally {
-      try {
-        await response.dispose();
-      } finally {
-        await route.abort();
-      }
-    }
+  // Keep counting until the service and tab close, including any transport
+  // attempt after status recovery that a deduplicating ledger would hide.
+  let submissions = 0;
+  b.page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url() === b.t.origin + '/local/v1/operations')
+      submissions++;
   });
-  await button(b.page, 'Submit approved pin').click();
+  await dropAccepted(b.page, b.t.origin, retained);
   await expect(b.page.getByLabel('Selected operation')).toContainText('Queued');
   await expect
     .poll(async () => (await reads.read(retained)).status.state, {
@@ -593,7 +585,6 @@ try {
     'Complete',
     { timeout: 12000 },
   );
-  assert.equal(delivered, 1);
   await parity(retained, 'complete', b.page);
   const pins = (await lib.operations()).filter((r) => r.request === retained && r.action === 'pin');
   assert.equal(pins.length, 1);
@@ -613,6 +604,7 @@ try {
     { reason: 'conflict' },
   );
   await b.close();
+  assert.equal(submissions, 1);
   const c = await open();
   await expect(c.page.locator('li button').filter({ hasText: retained })).toContainText('Complete');
   await expect(button(c.page, 'Review pin')).toHaveCount(0);

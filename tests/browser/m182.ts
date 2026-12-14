@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { chromium, expect, type Page, type Browser, type BrowserContext } from '@playwright/test';
 import axe from 'axe-core';
+import { dropAccepted } from './m182-drop.ts';
 import { snapshot } from '../../scripts/m18/assets.ts';
 import { start, type Assets } from '../../apps/local-api/dist/host.js';
 import { build, sample, row } from '../m182/fixture.ts';
@@ -439,18 +440,22 @@ async function interruptions(browser: Browser) {
             if (count <= 2) await route.abort();
             else await route.fallback();
           });
-        } else
+        } else if (mode === 'absent')
           await page.route('**/local/v1/operations', async (route) => {
             if (route.request().method() !== 'POST') return route.fallback();
             count++;
-            if (mode === 'lost') {
-              const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
-              assert.equal(response.status(), 202);
-              await response.dispose();
-            }
             await route.abort();
           });
-        await button('Submit approved pin').click();
+        if (mode === 'lost') {
+          const label = await page
+            .getByLabel('Terminal decision')
+            .locator('.identifier')
+            .textContent();
+          const id = /^New operation · ([a-f0-9-]{36})$/.exec(label ?? '')?.[1];
+          assert(id);
+          await dropAccepted(page, host.origin, id);
+          assert.deepEqual(fixture.requests, [id]);
+        } else await button('Submit approved pin').click();
         if (mode === 'absent') {
           await button('Check outcome').click();
           await expect(page.getByRole('status')).toContainText('still unknown');
@@ -468,7 +473,7 @@ async function interruptions(browser: Browser) {
           await expect(page.getByLabel('Selected operation')).toContainText('Queued');
           assert.equal(fixture.requests.length, 1);
         }
-        if (mode !== 'disconnect') assert.equal(count, 1);
+        if (mode === 'absent') assert.equal(count, 1);
         await button('End session').click();
       } else if (mode === 'hidden' || mode === 'history' || mode === 'freeze') {
         await page.evaluate((kind) => {
