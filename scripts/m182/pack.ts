@@ -32,6 +32,10 @@ const result = await build({
   metafile: true,
   write: false,
   sourcemap: false,
+  // Reduce the verified host text and its in-memory module URL. Retain
+  // function names, legal comments and the independent closure checks.
+  minify: true,
+  keepNames: true,
   legalComments: 'inline',
   // esbuild can leave require() calls for Node builtins. No lookup on disk.
   banner: {

@@ -114,110 +114,146 @@ async function journey(project: 'checkout' | 'reservation') {
   const launch = unwrap(await restore());
   let owned: string | undefined;
   assert.deepEqual(launch.action, { command: 'restore', target, mode: 'full', idleMinutes: 0 });
+  let detached = false;
   try {
-    await execute(launch);
-    const copy = unwrap(await client.environments.list()).items.find(
-      (w) => w.copy === launch.scope,
-    );
-    assert(
-      copy?.verified &&
-        copy.phase === 'running' &&
-        copy.capture === target &&
-        copy.generation === 1,
-    );
-    const replay = await client.restores.execute(launch, { decide: async () => false });
-    assert.equal(replay.problem?.reason, 'replayed');
-    assert.equal(unwrap(await client.environments.list()).total, 1);
-    const action = {
-      command: 'rerun',
-      target: copy.copy,
-      from: 'captured',
-      browser: 'chromium',
-    } as const;
-    const inspect = { command: 'app inspect', target: copy.copy } as const;
-    const info = unwrap(await client.study.plan(inspect));
-    assert.deepEqual(info.action, inspect);
-    const { payload } = (await execute(info)).data as {
-      payload: { image: string; original: string };
-    };
-    assert(payload.image === payload.original && /^sha256:[a-f0-9]{64}$/.test(payload.image));
-    assert(!baseline.has(payload.image) && images().includes(payload.image));
-    owned = payload.image;
-    console.log('M18 phase live-study');
-    const unavailable = unwrap(await client.study.plan(action));
-    assert.deepEqual(unavailable.action, action);
-    const blocked = await client.study.execute(unavailable, {
-      decide: async (p) => p.id === unavailable.id && p.digest === unavailable.digest,
-    });
-    assert(!blocked.ok && blocked.problem?.reason === 'tool' && blocked.exit === 5);
-    assert.equal(
-      (blocked.data as { payload: { classification: string } }).payload.classification,
-      'unable-to-run',
-    );
-    assert.equal(unwrap(await client.study.resources()).total, 1);
-    assert.deepEqual(unwrap(await client.environments.list()).items, [copy]);
-    assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
-    process.chdir(fixture);
-    assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), revision);
-    const experiment = unwrap(await client.study.plan(action));
-    assert.deepEqual(experiment.action, action);
-    const result = await execute(experiment);
-    const data = result.data as {
-      payload: {
-        classification: string;
-        startedFrom: string;
-        retained: boolean;
-        isolated: boolean;
+    try {
+      await execute(launch);
+      const copy = unwrap(await client.environments.list()).items.find(
+        (w) => w.copy === launch.scope,
+      );
+      assert(
+        copy?.verified &&
+          copy.phase === 'running' &&
+          copy.capture === target &&
+          copy.generation === 1,
+      );
+      const replay = await client.restores.execute(launch, { decide: async () => false });
+      assert.equal(replay.problem?.reason, 'replayed');
+      assert.equal(unwrap(await client.environments.list()).total, 1);
+      const action = {
+        command: 'rerun',
+        target: copy.copy,
+        from: 'captured',
+        browser: 'chromium',
+      } as const;
+      const inspect = { command: 'app inspect', target: copy.copy } as const;
+      const info = unwrap(await client.study.plan(inspect));
+      assert.deepEqual(info.action, inspect);
+      const { payload } = (await execute(info)).data as {
+        payload: { image: string; original: string };
       };
-    };
-    assert.equal(result.exit, 1);
-    assert.equal(
-      data.payload.classification,
-      project === 'checkout' ? 'matching-failure' : 'different-failure',
-    );
-    assert.equal(data.payload.startedFrom, 'captured');
-    assert(data.payload.isolated && data.payload.retained === false);
-  } finally {
-    console.log('M18 phase live-cleanup');
-    process.chdir(install);
-    const copy = unwrap(await client.environments.list()).items.find(
-      (w) => w.copy === launch.scope,
-    );
-    if (
-      copy &&
-      copy.capture === target &&
-      copy.generation === 1 &&
-      copy.verified &&
-      !copy.modified
-    ) {
-      const action = { command: 'env remove', target: copy.copy, generation: 1 } as const;
-      const retire = unwrap(await client.operations.plan(action));
-      assert.deepEqual(retire.action, action);
-      await execute(retire);
+      assert(payload.image === payload.original && /^sha256:[a-f0-9]{64}$/.test(payload.image));
+      assert(!baseline.has(payload.image) && images().includes(payload.image));
+      owned = payload.image;
+      console.log('M18 phase live-study');
+      const unavailable = unwrap(await client.study.plan(action));
+      assert.deepEqual(unavailable.action, action);
+      const blocked = await client.study.execute(unavailable, {
+        decide: async (p) => p.id === unavailable.id && p.digest === unavailable.digest,
+      });
+      assert(!blocked.ok && blocked.problem?.reason === 'tool' && blocked.exit === 5);
+      assert.equal(
+        (blocked.data as { payload: { classification: string } }).payload.classification,
+        'unable-to-run',
+      );
+      assert.equal(unwrap(await client.study.resources()).total, 1);
+      assert.deepEqual(unwrap(await client.environments.list()).items, [copy]);
+      assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+      process.chdir(fixture);
+      assert.equal(
+        execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+        revision,
+      );
+      const experiment = unwrap(await client.study.plan(action));
+      assert.deepEqual(experiment.action, action);
+      const result = await execute(experiment);
+      const data = result.data as {
+        payload: {
+          classification: string;
+          startedFrom: string;
+          retained: boolean;
+          isolated: boolean;
+        };
+      };
+      assert.equal(result.exit, 1);
+      assert.equal(
+        data.payload.classification,
+        project === 'checkout' ? 'matching-failure' : 'different-failure',
+      );
+      assert.equal(data.payload.startedFrom, 'captured');
+      assert(data.payload.isolated && data.payload.retained === false);
+    } finally {
+      console.log('M18 phase live-cleanup');
+      process.chdir(install);
+      const copy = unwrap(await client.environments.list()).items.find(
+        (w) => w.copy === launch.scope,
+      );
+      if (
+        copy &&
+        copy.capture === target &&
+        copy.generation === 1 &&
+        copy.verified &&
+        !copy.modified
+      ) {
+        const action = { command: 'env remove', target: copy.copy, generation: 1 } as const;
+        const retire = unwrap(await client.operations.plan(action));
+        assert.deepEqual(retire.action, action);
+        await execute(retire);
+      }
+      assert.equal(unwrap(await client.environments.list()).total, 0);
+      assert.equal(unwrap(await client.study.resources()).total, 0);
+      detached = true;
     }
-    assert.equal(unwrap(await client.environments.list()).total, 0);
-    assert.equal(unwrap(await client.study.resources()).total, 0);
-    if (owned && !baseline.has(owned)) {
-      if (images().includes(owned))
-        execFileSync('docker', ['image', 'rm', owned], { timeout: 15000, stdio: 'pipe' });
-      assert(!images().includes(owned));
+    assert(owned);
+    if (paired) {
+      assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
+      assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+      // The independent checkout principal performs a second capture.
+      // Retain the original verified build under custody until both finish.
+      assert.deepEqual(new Set(images()), new Set([...baseline, owned]));
+      const driver = join(fixture, 'tests/integration/m182.ts');
+      assert.equal(realpathSync(driver), driver);
+      execFileSync(
+        process.execPath,
+        [driver, home, project, target, install, ...(checkoutTarget ? [checkoutTarget] : [])],
+        { stdio: 'inherit', timeout: 300000 },
+      );
+      assert.deepEqual(new Set(images()), new Set([...baseline, owned]));
+      if (project === 'checkout') checkoutTarget = target;
+    }
+  } finally {
+    if (detached && owned && !baseline.has(owned)) {
+      if (images().includes(owned)) {
+        if (paired) {
+          const info = JSON.parse(
+            execFileSync('docker', ['image', 'inspect', owned], {
+              timeout: 15000,
+              encoding: 'utf8',
+              maxBuffer: 1048576,
+            }),
+          );
+          assert.equal(info.length, 1);
+          assert.equal(info[0].Id, owned);
+          // An untagged pull can still have a named digest reference.
+          // Never remove a referenced image or assume missing metadata is empty.
+          for (const values of [info[0].RepoTags, info[0].RepoDigests])
+            assert(values === null || (Array.isArray(values) && values.length === 0));
+        }
+        execFileSync('docker', ['image', 'rm', ...(paired ? ['--no-prune'] : []), owned], {
+          timeout: 15000,
+          stdio: 'pipe',
+        });
+      }
+      const left = new Set(images());
+      assert(!left.has(owned));
+      if (paired) {
+        assert.deepEqual(left, baseline);
+        console.log('M182 app inventory', project, 'restored');
+      }
     }
   }
   assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
   assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
-  assert(owned);
-  if (paired) {
-    const driver = join(fixture, 'tests/integration/m182.ts');
-    assert.equal(realpathSync(driver), driver);
-    execFileSync(
-      process.execPath,
-      [driver, home, project, target, install, ...(checkoutTarget ? [checkoutTarget] : [])],
-      { stdio: 'inherit', timeout: 300000 },
-    );
-    if (project === 'checkout') checkoutTarget = target;
-    assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
-    assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
-  }
   process.chdir(fixture);
   console.log('M18 verified', project);
 }

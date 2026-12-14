@@ -45,7 +45,7 @@ function inspect(line: string) {
 let current = '';
 const allowed = [
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
-  /^M182 (?:advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
+  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage (?:parts [01] [01]|file [1-9]\d{0,2}(?: \d{1,6}){4})$/,
 ];
@@ -175,6 +175,7 @@ try {
     if (label === 'live') {
       once(/^M182 isolated principals 2 projects 1 foreign reads 0$/);
       for (const project of ['checkout', 'reservation']) {
+        once(new RegExp('^M182 app inventory ' + project + ' restored$'));
         once(new RegExp('^M182 live ' + project + ' '));
         once(new RegExp('^M18 verified ' + project + '$'));
       }
