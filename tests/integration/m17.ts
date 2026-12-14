@@ -651,7 +651,10 @@ async function journey(name: 'checkout' | 'reservation') {
     try {
       db.prepare('DELETE FROM checkpoints WHERE id=?').run(cp);
       try {
-        const missing = unwrap(await client.storage.check());
+        const absent = await client.storage.check();
+        rejected(absent, 'incomplete');
+        const missing = absent.data;
+        assert(missing);
         assert.equal(missing.healthy, false);
         assert.equal(missing.checkpointHealth.missing, 1);
         rejected(
@@ -662,7 +665,10 @@ async function journey(name: 'checkout' | 'reservation') {
         db.prepare('INSERT INTO checkpoints VALUES(?,?)').run(cp, bytes);
       }
       tamper.run(Buffer.alloc(bytes.length), cp);
-      const corrupt = unwrap(await client.storage.check());
+      const invalid = await client.storage.check();
+      rejected(invalid, 'incomplete');
+      const corrupt = invalid.data;
+      assert(corrupt);
       assert.equal(corrupt.healthy, false);
       assert.equal(corrupt.checkpointHealth.invalid, 1);
       rejected(await execute(await plan({ command: 'checkpoint verify', target: cp })), 'receipt');
