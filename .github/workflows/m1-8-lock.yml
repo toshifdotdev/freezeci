@@ -7,13 +7,17 @@ on:
         description: Independently reviewed full main SHA of the two-file preparation
         required: true
         type: string
+      workflow_digest:
+        description: Reviewed SHA-256 of the corrective workflow bytes
+        required: true
+        type: string
       approve:
         description: Authorize one measurement only after confirming zero incremental cost
         required: true
         type: boolean
         default: false
 
-# No source return. Only a size and digest may leave the disposable resolver.
+# No source return. Emit only bounded diagnostics, checks, size and digest.
 permissions:
   contents: read
 concurrency:
@@ -58,19 +62,28 @@ jobs:
             /ci/m18-lock-inputs.json
             /pnpm-lock.yaml
             /.github/workflows/m1-8-lock.yml
-      - name: Bind the preparation to the reviewed baseline
+      - name: Bind the correction to the reviewed preparation
+        env:
+          WORKFLOW_DIGEST: ${{ inputs.workflow_digest }}
         run: |
-          base=9e3d3972c1e729b78d1be551dd7bbd0a4f4cdde3
+          set -euo pipefail
+          exec 2>/dev/null
+          base=603034b7190143a4ef70dcba31175ab4f8b381e2
+          [[ "$WORKFLOW_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  .github/workflows/m1-8-lock.yml\n' "$WORKFLOW_DIGEST" | sha256sum -c --status
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$base"
           files=$(git diff --no-renames --name-status "$base" HEAD)
-          test "$files" = $'A\t.github/workflows/m1-8-lock.yml\nA\tci/m18-lock-inputs.json'
+          test "$files" = $'M\t.github/workflows/m1-8-lock.yml\nM\tci/m18-lock-inputs.json'
+          test "$(git show "$base:.github/workflows/m1-8-lock.yml" | sha256sum | cut -d' ' -f1)" = 36cbbe1f91366b4ab75ba467e991fb97c787085dbf32fadfccfae1db903e5201
+          test "$(git show "$base:ci/m18-lock-inputs.json" | sha256sum | cut -d' ' -f1)" = 42c8d2cbfb49b10622029dd6aaec23f124c966e522e78a3befa22476c3a902ea
           for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json pnpm-lock.yaml; do
             test -f "$file" && test ! -L "$file" || exit 1
             test "$(git ls-tree HEAD -- "$file" | cut -d ' ' -f1)" = 100644
             test "$(stat -c %h "$file")" = 1
+            git show "HEAD:$file" | cmp -s - "$file"
           done
-          echo '42c8d2cbfb49b10622029dd6aaec23f124c966e522e78a3befa22476c3a902ea  ci/m18-lock-inputs.json' | sha256sum -c --status
+          echo '3edf7f14e2a9a5bca8857c1eefdf1f31e93aae8be8a883b894b19df706e15280  ci/m18-lock-inputs.json' | sha256sum -c --status
           echo 'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a  pnpm-lock.yaml' | sha256sum -c --status
           test "$(stat -c %s pnpm-lock.yaml)" = 97914
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -81,27 +94,45 @@ jobs:
         timeout-minutes: 11
         run: |
           set -euo pipefail
+          exec 2>/dev/null
           umask 077
-          node_bin=$(command -v node)
-          test "$("$node_bin" --version)" = v22.23.2
-          temp=$(mktemp -d "$RUNNER_TEMP/fzlock.XXXXXXXX")
+          stage=setup
           relay=
+          temp=
           cleanup() {
-            if [[ -n "${relay:-}" ]]; then
-              kill "$relay" 2>/dev/null || true
-              wait "$relay" 2>/dev/null || true
+            local rc=$?
+            trap - EXIT
+            trap '' INT TERM
+            set +e
+            if [[ -n "$relay" ]]; then
+              kill "$relay" 2>/dev/null
+              wait "$relay" 2>/dev/null
             fi
-            relay=
-            rm -rf -- "$temp"
-            test ! -e "$temp"
+            cd "$GITHUB_WORKSPACE" || rc=1
+            if [[ -z "$temp" ]]; then
+              printf 'M18 stage=%s cleanup=not-created\n' "$stage"
+            elif rm -rf -- "$temp" && [[ ! -e "$temp" && ! -L "$temp" ]]; then
+              printf 'M18 stage=%s cleanup=verified\n' "$stage"
+            else
+              printf 'M18 stage=%s cleanup=unconfirmed\n' "$stage"
+              rc=1
+            fi
+            if (( rc == 0 )); then
+              printf 'M18 measurement only. Bytes %s sha256 %s\n' "$size" "$digest"
+            fi
+            exit "$rc"
           }
           trap cleanup EXIT
           trap 'exit 130' INT TERM
+          node_bin=$(command -v node)
+          test "$("$node_bin" --version)" = v22.23.2
+          temp=$(mktemp -d "$RUNNER_TEMP/fzlock.$GITHUB_RUN_ID.$GITHUB_RUN_ATTEMPT.XXXXXXXX")
           mkdir "$temp/home" "$temp/tool" "$temp/project" "$temp/tmp"
           cp ci/m18-lock-inputs.json "$temp/inputs.json"
           cp pnpm-lock.yaml "$temp/project/pnpm-lock.yaml"
           cd "$temp"
           clean=(/usr/bin/env -i PATH="$(dirname "$node_bin"):/usr/bin:/bin" HOME="$temp/home" TMPDIR="$temp/tmp" LANG=C.UTF-8)
+          stage=tool
           # The exact CLI tarball, size and digest are bound to this revision.
           # Recheck upstream integrity before approving any dispatch.
           "${clean[@]}" /usr/bin/curl -q --proto '=https' --silent --fail --max-time 90 \
@@ -114,6 +145,7 @@ jobs:
 
           # Recreate only reviewed manifest bytes. Check the whole scratch tree
           # after resolution, including empty directories and file types.
+          stage=inventory
           cat > inventory.mjs <<'NODE'
           import assert from 'node:assert/strict';
           import { dirname, join } from 'node:path';
@@ -175,6 +207,120 @@ jobs:
             exit 1
           fi
 
+          stage=diagnostics
+          cat > diagnostics.mjs <<'NODE'
+          import assert from 'node:assert/strict';
+          import { openSync, fstatSync, readSync, closeSync, constants, readFileSync } from 'node:fs';
+
+          // Public tuples from reviewed registry metadata, including the former chain.
+          // Never render an arbitrary version, range, parent chain, path or message.
+          const rules = new Map([
+            ['@heroui/react@3.2.9', {"react":">=19.0.0","react-dom":">=19.0.0","react-aria":"^3.54.0","tailwindcss":">=4.0.0","react-aria-components":"^1.23.0","@internationalized/date":"^3.12.4"}],
+            ['@heroui/styles@3.2.9', {"tailwindcss":">=4.0.0"}],
+            ['react-dom@19.3.1', {"react":"^19.3.1"}],
+            ['next@16.5.1', {"sass":"^1.3.0","react":"^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0","react-dom":"^18.2.0 || 19.0.0-rc-de68d2f4-20241204 || ^19.0.0","@playwright/test":"^1.51.1","@opentelemetry/api":"^1.1.0","babel-plugin-react-compiler":"*"}],
+            ['react-aria@3.54.0', {"react":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","react-dom":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","@types/react":"^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"}],
+            ['react-aria-components@1.23.0', {"react":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","react-dom":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","@types/react":"^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"}],
+            ['react-stately@3.52.0', {"react":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","@types/react":"^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"}],
+            ['react-resizable-panels@4.27.3', {"react":"^18.0.0 || ^19.0.0","react-dom":"^18.0.0 || ^19.0.0","@types/react":"^18.2.6 || ^19.0.0"}],
+            ['@types/react-dom@19.2.3', {"@types/react":"^19.2.0"}],
+            ['@react-types/shared@3.37.1', {"react":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","@types/react":"^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"}],
+            ['use-sync-external-store@1.7.0', {"react":"^16.8.0 || ^17.0.0 || ^18.0.0 || ^19.0.0"}],
+            ['input-otp@1.5.0', {"react":"^16.8 || ^17.0 || ^18.0 || ^19.0.0 || ^19.0.0-rc","react-dom":"^16.8 || ^17.0 || ^18.0 || ^19.0.0 || ^19.0.0-rc"}],
+            ['geist@1.9.2', {"next":">=13.2.0"}],
+            ['styled-jsx@5.1.6', {"react":">= 16.8.0 || 17.x.x || ^18.0.0-0 || ^19.0.0-0"}],
+            ['openapi-typescript@7.13.0', {"typescript":"^5.x"}],
+            ['@react-types/color@3.2.0', {"react":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","react-dom":"^16.8.0 || ^17.0.0-rc.1 || ^18.0.0 || ^19.0.0-rc.1","@react-spectrum/provider":"^3.0.0"}],
+            ['@heroui/react@3.2.6', {"react":">=19.0.0","react-dom":">=19.0.0","react-aria":"^3.52.1","tailwindcss":">=4.0.0","@react-aria/ssr":"^3.10.1","@react-aria/utils":"^3.34.1","react-aria-components":"^1.21.1","@internationalized/date":"^3.12.4"}],
+          ]);
+          const peers = new Set([...rules.values()].flatMap(Object.keys));
+          const observed = new Set();
+          for (const pkg of Object.values(JSON.parse(readFileSync('inputs.json','utf8')).manifests)) {
+            for (const [name,pin] of Object.entries({...pkg.dependencies,...pkg.devDependencies})) {
+              if (peers.has(name) && /^\d+\.\d+\.\d+$/.test(pin)) observed.add(name + '@' + pin);
+            }
+          }
+          function report(record) {
+            const counts = {missing:0,bad:0,optionalMissing:0,conflicts:0,redacted:0,omitted:0};
+            const rows = [];
+            const projects = record.issuesByProjects;
+            assert(projects && typeof projects === 'object' && !Array.isArray(projects));
+            for (const project of Object.values(projects)) {
+              assert(Array.isArray(project.conflicts));
+              counts.conflicts += project.conflicts.length;
+              for (const kind of ['missing','bad']) {
+                for (const [name,issues] of Object.entries(project[kind])) {
+                  assert(Array.isArray(issues));
+                  for (const issue of issues) {
+                    assert(typeof issue.optional === 'boolean');
+                    if (kind === 'missing' && issue.optional) { counts.optionalMissing++; continue; }
+                    counts[kind]++;
+                    if (!peers.has(name)) { counts.redacted++; continue; }
+                    const owner = Array.isArray(issue.parents) && issue.parents.at(-1);
+                    const id = typeof owner?.name === 'string' && typeof owner.version === 'string'
+                      ? owner.name + '@' + owner.version : '';
+                    const spec = rules.get(id);
+                    const range = spec && Object.hasOwn(spec,name) ? spec[name] : undefined;
+                    const wanted = range && range === issue.wantedRange ? range : 'redacted';
+                    const found = kind === 'missing' ? 'absent' :
+                      typeof issue.foundVersion === 'string' && observed.has(name + '@' + issue.foundVersion)
+                        ? issue.foundVersion : 'redacted';
+                    if (!spec || wanted === 'redacted' || found === 'redacted') counts.redacted++;
+                    if (rows.length >= 16) { counts.omitted++; continue; }
+                    rows.push('M18 ' + kind + ' peer=' + name + ' required=' + wanted +
+                      ' observed=' + found + ' requester=' + (spec ? id : 'redacted'));
+                  }
+                }
+              }
+            }
+            assert(counts.missing + counts.bad > 0);
+            return ['M18 stage=resolution reason=peer issues=' + (counts.missing + counts.bad) +
+              ' ' + Object.entries(counts).map(([k,v]) => k + '=' + v).join(' '), ...rows];
+          }
+          function diagnose() {
+            const fd = openSync('private',constants.O_RDONLY | constants.O_NOFOLLOW);
+            const st = fstatSync(fd);
+            assert(st.isFile() && st.nlink === 1);
+            const tail = Buffer.alloc(Math.min(st.size, 2 * 1024 * 1024));
+            assert.equal(readSync(fd,tail,0,tail.length,st.size-tail.length),tail.length);
+            closeSync(fd);
+            return scan(tail.toString('utf8'),st.size > tail.length);
+          }
+          function scan(text,truncated) {
+            const lines = text.split('\n');
+            if (truncated) lines.shift();
+            for (const line of lines.slice(-128).reverse()) {
+              if (!line.startsWith('{') || line.length > 524288) continue;
+              let record;
+              try { record = JSON.parse(line); } catch { continue; }
+              if (record.level !== 'error' || record.name !== 'pnpm') continue;
+              if (record.code === 'ERR_PNPM_NO_MATCHING_VERSION') return ['M18 stage=resolution reason=version'];
+              if (record.code === 'ERR_PNPM_PEER_DEP_ISSUES') return report(record);
+            }
+            return ['M18 stage=resolution reason=unknown'];
+          }
+          if (process.argv[2] === 'check') {
+            const item = {parents:[{name:'@heroui/react',version:'3.2.9'}],wantedRange:'^3.54.0',optional:false};
+            const hostile = 'PRIVATE\n::warning::PRIVATE';
+            const bad = {...item,foundVersion:'3.54.0',wantedRange:hostile,parents:[{name:hostile,version:'1'}]};
+            const sample = {missing:{'react-aria':[item,{...item,optional:true}],[hostile]:[item]},
+              bad:{'react-aria':[bad,...Array(18).fill({...bad,foundVersion:hostile})]},conflicts:[hostile]};
+            const event = JSON.stringify({level:'error',name:'pnpm',code:'ERR_PNPM_PEER_DEP_ISSUES',
+              issuesByProjects:{[hostile]:sample},message:hostile});
+            const rows = scan(hostile + '\n' + event + '\n{broken\n',true);
+            assert.deepEqual(scan(event,true),['M18 stage=resolution reason=unknown']);
+            assert.deepEqual(scan('{broken\n',false),['M18 stage=resolution reason=unknown']);
+            assert.equal(rows.length,17);
+            assert.equal(rows[1],'M18 missing peer=react-aria required=^3.54.0 observed=absent requester=@heroui/react@3.2.9');
+            assert.equal(rows[2],'M18 bad peer=react-aria required=redacted observed=3.54.0 requester=redacted');
+            assert(!rows.join('').includes('PRIVATE'));
+            assert(rows[0].includes('issues=21 missing=2 bad=19 optionalMissing=1 conflicts=1 redacted=20 omitted=4'));
+          } else {
+            process.stdout.write(diagnose().join('\n') + '\n');
+          }
+          NODE
+          "${clean[@]}" "$node_bin" diagnostics.mjs check >private 2>&1
+          stage=relay
           # Trust the pinned CLI. The namespace is an egress restriction,
           # not a filesystem sandbox. A byte relay fixes the destination and
           # the package manager verifies TLS. The relay cannot inspect content.
@@ -230,7 +376,7 @@ jobs:
             const args = ['install','--lockfile-only','--ignore-scripts','--strict-peer-dependencies',
               '--config.ignore-pnpmfile=true','--config.manage-package-manager-versions=false',
               '--config.auto-install-peers=false','--config.registry=https://registry.npmjs.org/',
-              '--no-frozen-lockfile'];
+              '--no-frozen-lockfile','--reporter=ndjson'];
             const child = spawn(process.execPath,[tool,...args],{
               cwd:'project',stdio:['ignore','inherit','inherit'],
               env:{...process.env,CI:'true',HTTPS_PROXY:endpoint,HTTP_PROXY:endpoint,
@@ -246,6 +392,7 @@ jobs:
           process.exit(0);
           NODE
 
+          stage=resolution
           # Isolate the network and PID view. Drop privileges before node.
           if ! sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- /bin/bash -euc '
             /usr/sbin/ip link set lo up
@@ -254,20 +401,16 @@ jobs:
             exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
               /usr/bin/env -i PATH="$3" HOME="$4/home" TMPDIR="$4/tmp" LANG=C.UTF-8 "$5" resolve.mjs
           ' bash "$(id -u)" "$(id -g)" "$(dirname "$node_bin"):/usr/bin:/bin" "$temp" "$node_bin" >private 2>&1; then
-            # Report only fixed categories, never raw package or registry diagnostics.
-            if grep -Fq 'ERR_PNPM_PEER_DEP_ISSUES' private; then
-              echo 'Resolution blocked by peer constraints'
-            elif grep -Fq 'ERR_PNPM_NO_MATCHING_VERSION' private; then
-              echo 'A required version could not be resolved'
-            else
-              echo 'Registry isolation or strict dependency resolution failed'
-            fi
+            "${clean[@]}" "$node_bin" diagnostics.mjs 2>/dev/null || echo 'M18 stage=resolution reason=unavailable'
             exit 1
           fi
+          echo 'M18 stage=resolution strict-peers=passed'
+          stage=output
           if ! "${clean[@]}" "$node_bin" inventory.mjs verify >private 2>&1; then
             echo 'Unexpected output inventory, importers or lock settings'
             exit 1
           fi
+          stage=measurement
           lock=project/pnpm-lock.yaml
           size=$(stat -c %s "$lock")
           digest=$(sha256sum "$lock" | cut -d' ' -f1)
@@ -278,14 +421,33 @@ jobs:
             printf 'M18 blocked by size limit. Bytes %s sha256 %s\n' "$size" "$digest"
             exit 1
           fi
-          cd "$GITHUB_WORKSPACE"
-          cleanup
-          trap - EXIT INT TERM
-          printf 'M18 measurement only. Bytes %s sha256 %s\n' "$size" "$digest"
+          stage=complete
+      - name: Confirm no resolver directory remains
+        if: always()
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          test -d "$RUNNER_TEMP" && test -r "$RUNNER_TEMP" && test -x "$RUNNER_TEMP" || exit 1
+          shopt -s nullglob
+          leftovers=("$RUNNER_TEMP"/fzlock."$GITHUB_RUN_ID"."$GITHUB_RUN_ATTEMPT".*)
+          if (( ${#leftovers[@]} )); then
+            echo 'M18 residue=detected'
+            exit 1
+          fi
+          echo 'M18 residue=absent'
       # Approval gates can skip the job. Require a successful measurement
       # step, this final check and actual job success before using the result.
       - name: Check the checkout was untouched
         if: always()
         run: |
-          status=$(git status --porcelain=v1 -uall)
+          set -euo pipefail
+          exec 2>/dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json pnpm-lock.yaml; do
+            test -f "$file" && test ! -L "$file" || exit 1
+            test "$(stat -c %h "$file")" = 1
+            git show "HEAD:$file" | cmp -s - "$file"
+          done
+          status=$(git status --porcelain=v1 -uall --ignored)
           test -z "$status"
+          echo 'M18 checkout=unchanged'
