@@ -60,6 +60,21 @@ describe('Local developer contract', () => {
     expect(await result).toBe(5);
     expect(errors).not.toContain('EPIPE');
   });
+  it('routes storage init independently of project init even with leading global flags', () => {
+    for (const args of [
+      ['storage', 'init', '--home', '/tmp/example'],
+      ['--home', '/tmp/example', 'storage', 'init'],
+    ]) {
+      const r = child([...args, '--json', '--dry-run']);
+      expect(r.status).toBe(0);
+      expect(Response.parse(JSON.parse(r.stdout))).toMatchObject({
+        command: 'storage init',
+        status: 'preview',
+        ok: true,
+        data: { home: '/tmp/example', initialized: false },
+      });
+    }
+  });
   it('rejects unsafe flags and args before reading any credentials', () => {
     for (const line of [
       'restore --apply --help',

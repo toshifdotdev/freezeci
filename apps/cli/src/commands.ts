@@ -14,9 +14,24 @@ import { options } from './setup.js';
 export const version = '0.1.0-m1.4';
 export async function command(argv: readonly string[]) {
   const [first, second, third] = argv.filter((x) => x !== '--json');
+  const rootVerb = argv.find(
+    (value, i) =>
+      !value.startsWith('-') &&
+      ![
+        '--root',
+        '--config',
+        '--profile',
+        '--selector',
+        '--export-ms',
+        '--capture-bytes',
+        '--days',
+        '--home',
+        '--provider',
+        '--request-id',
+      ].includes(argv[i - 1] ?? ''),
+  );
   const setup =
-    !argv.includes('help') &&
-    argv.some((x) => ['config', 'init', 'doctor', 'prepare', 'status'].includes(x)) &&
+    ['config', 'init', 'doctor', 'prepare', 'status'].includes(rootVerb ?? '') &&
     !argv.some((x) => ['--help', '-h'].includes(x));
   if (
     setup &&
