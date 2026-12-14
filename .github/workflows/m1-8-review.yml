@@ -1,0 +1,96 @@
+name: M1.8.1 review validation
+run-name: M1.8.1 offline rehearsal at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Independently verified tooling commit
+        type: string
+        required: true
+      workflow_digest:
+        description: Reviewed SHA-256 of this workflow
+        type: string
+        required: true
+      validate:
+        description: Approve one runner-only rehearsal with no transfer
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: m18-qualification
+  cancel-in-progress: false
+jobs:
+  validate:
+    if: >-
+      github.run_attempt == '1' && inputs.validate && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+      FREEZECI_APPROVED_LOCK: 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072
+      REVIEW_DIGEST: ${{ inputs.workflow_digest }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: tooling
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: afc9aed7715536b85686c59364095eaf8bc5fc30
+          persist-credentials: false
+          path: candidate
+      - name: Verify both revisions and review scope
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-review.yml@refs/heads/main'
+          test "$(git -C tooling rev-parse HEAD)" = "$GITHUB_SHA"
+          [[ "$REVIEW_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum tooling/.github/workflows/m1-8-review.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
+          test "$(git -C candidate rev-parse HEAD)" = afc9aed7715536b85686c59364095eaf8bc5fc30
+          test "$(git -C candidate rev-parse 'HEAD^{tree}')" = e6e91cf5f61ecb79e523407e4112d81016db2207
+          for repo in tooling candidate; do
+            test -z "$(git -C "$repo" status --porcelain=v1)"
+            test "$(wc -c < "$repo/pnpm-lock.yaml")" -eq 147227
+            test "$(sha256sum "$repo/pnpm-lock.yaml" | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
+          done
+          inventory() {
+            git -C "$1" ls-files -s -- . ':(exclude)ci/review18' ':(exclude).github/workflows/m1-8-review.yml' | sha256sum
+          }
+          left=$(inventory tooling)
+          right=$(inventory candidate)
+          test "$left" = "$right"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: candidate/.node-version
+          package-manager-cache: false
+      - name: Frozen install and runner-local validation
+        timeout-minutes: 16
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          bash tooling/ci/review18/validate.sh
+      - name: Verify cleanup and unchanged checkouts
+        if: always()
+        run: |
+          set -euo pipefail
+          for item in "$RUNNER_TEMP/preview-$GITHUB_RUN_ID" candidate/ci/review18 candidate/apps/local-ui/out candidate/apps/local-ui/.next; do
+            test ! -e "$item"
+            test ! -L "$item"
+          done
+          for repo in candidate tooling; do
+            git -C "$repo" diff --exit-code --quiet HEAD
+            test -z "$(git -C "$repo" status --porcelain=v1)"
+          done
