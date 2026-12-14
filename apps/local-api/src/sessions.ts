@@ -9,7 +9,7 @@ import {
 } from 'node:crypto';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { transcript, type reasons } from '@freezeci/contracts/local-web/v1/codec';
-import type { Dashboard } from '@freezeci/local/dashboard';
+import type { Dashboard, Gate } from '@freezeci/local/dashboard';
 
 export class Boundary extends Error {
   readonly status: keyof typeof reasons;
@@ -56,6 +56,26 @@ export type Tab = {
 const idle = 900000,
   absolute = 14400000;
 type Snapshot = Awaited<ReturnType<Dashboard['check']>>;
+
+export type Sessions = {
+  challenge: string;
+  issue: () => string;
+  beginExchange: (
+    value: Wire['Exchange'],
+    message: Message,
+  ) => (state: Snapshot) => Wire['Session'];
+  authorize: (message: Message) => Tab;
+  active: (tab: Tab) => number;
+  sweep: () => void;
+  all: () => void;
+  revoke: (id: string) => void;
+  valid: (tab: Tab) => boolean;
+  fence: (tab: Tab, state: Snapshot, refresh?: boolean) => number;
+  renew: (tab: Tab, state: Snapshot, views: string[]) => Wire['Capabilities'];
+  touch: (tab: Tab) => void;
+  ids: () => string[];
+  grant: (tab: Tab) => Gate;
+};
 
 function verifyTab(
   key: KeyObject,
@@ -112,7 +132,7 @@ export function sessions(
   origin: string,
   onDrop: (session: string) => void,
   clock = () => ({ elapsed: performance.now(), wall: Date.now() }),
-) {
+): Sessions {
   const challenge = token();
   const tabs = new Map<string, Tab>();
   const baseline = clock();
@@ -330,4 +350,3 @@ export function sessions(
     },
   };
 }
-export type Sessions = ReturnType<typeof sessions>;
