@@ -60,13 +60,17 @@ export function openInput(path: string, max: number) {
 }
 export function exact(fd: number, n: number) {
   const b = Buffer.alloc(n);
+  readExactInto(fd, b);
+  return b;
+}
+export function readExactInto(fd: number, b: Buffer) {
+  const n = b.length;
   let at = 0;
   while (at < n) {
     const count = readSync(fd, b, at, n - at, null);
     if (!count) fail('corrupt');
     at += count;
   }
-  return b;
 }
 export function bytes(path: string, max = 1048576) {
   const h = openInput(path, max);

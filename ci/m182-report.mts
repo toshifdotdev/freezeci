@@ -203,7 +203,7 @@ try {
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
       once(/^M182 coverage gates 110 0$/);
-      once(/^M182 coverage tests 330 0$/);
+      once(/^M182 coverage tests 331 0$/);
     }
   }
 } finally {

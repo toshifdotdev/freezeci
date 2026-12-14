@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { fsyncSync, closeSync, renameSync, fstatSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha } from './keys.js';
-import { create, stat, openInput, exact, sync, write } from './files.js';
+import { create, stat, openInput, readExactInto, sync, write } from './files.js';
 import { fail } from './errors.js';
 import { secret, seal, unseal, wrapping, type Ring } from './keys.js';
 
@@ -159,12 +159,15 @@ export function* plaintext(
   try {
     if (h.size !== total || obj.size > 200000000 || (obj.role === 'manifest' && obj.size > 262144))
       fail('corrupt');
+    // One private ciphertext buffer per reader. GCM output never aliases it.
+    const scratch = Buffer.alloc(Math.min(obj.size, block) + 28);
     let remain = obj.size,
       i = 0;
     for (;;) {
       const final = remain === 0,
         n = Math.min(remain, block);
-      const data = exact(h.fd, n + 28);
+      const data = scratch.subarray(0, n + 28);
+      readExactInto(h.fd, data);
       wire.update(data);
       const plain = unseal(key, data, frameContext(obj) + '/' + i++ + '/' + Number(final));
       digest.update(plain);

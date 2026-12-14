@@ -1,5 +1,10 @@
 import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fresh, sha } from '../../packages/storage-local/src/keys.ts';
+import { block, plaintext, store, verifyObject } from '../../packages/storage-local/src/objects.ts';
 import fc from 'fast-check';
 import { admission } from '../../packages/storage-local/src/developer/dispatch.ts';
 import { permission, reserveRows } from '../../packages/storage-local/src/developer/records.ts';
@@ -127,4 +132,70 @@ it('Q5 requires a unique, exact, unexpired native confirmation independently of 
       other.signal,
     ),
   ).rejects.toMatchObject({ reason: 'cancelled' });
+});
+
+it('Q6 authenticates each image block and the end marker without aliasing caller-visible data', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-frames-'));
+  try {
+    mkdirSync(join(root, 'staging'), { mode: 0o700 });
+    const ring = fresh();
+    const source = Buffer.concat([
+      Buffer.alloc(block, 17),
+      Buffer.alloc(block, 34),
+      Buffer.alloc(19, 51),
+    ]);
+    async function* chunks() {
+      for (let i = 0; i < source.length; i += block) yield source.subarray(i, i + block);
+    }
+    for (const streaming of [false, true]) {
+      const op = randomUUID();
+      const obj = await store(
+        root,
+        ring,
+        {
+          role: 'image',
+          component: randomUUID(),
+          scope: 'fixture',
+          hash: sha(source),
+          size: source.length,
+        },
+        chunks(),
+        op,
+        streaming,
+      );
+      const file = join(root, 'staging', op + '-' + obj.file);
+      const data = readFileSync(file);
+      const pieces = Array.from(plaintext(root, ring, obj, file));
+      expect(pieces.map((p) => p.length)).toEqual([block, block, 19]);
+      expect(Buffer.concat(pieces).equals(source)).toBe(true);
+      pieces[0]!.fill(0);
+      expect(pieces[1]!.equals(source.subarray(block, 2 * block))).toBe(true);
+      for (const [offset, visible] of [
+        [block + 27, 0],
+        [block + 28, 1],
+        [data.length - 1, 3],
+      ] as const) {
+        const changed = Buffer.from(data);
+        changed[offset] = changed[offset]! ^ 1;
+        writeFileSync(file, changed);
+        let calls = 0;
+        expect(() =>
+          verifyObject(root, ring, obj, file, () => {
+            calls++;
+          }),
+        ).toThrow(/^corrupt$/);
+        expect(calls).toBe(visible);
+      }
+      writeFileSync(file, data.subarray(0, -1));
+      expect(() => verifyObject(root, ring, obj, file)).toThrow(/^corrupt$/);
+      writeFileSync(file, data);
+      expect(() => verifyObject(root, ring, { ...obj, wire: '0'.repeat(64) }, file)).toThrow(
+        /^corrupt$/,
+      );
+      expect(verifyObject(root, ring, obj, file)).toHaveLength(0);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
 });

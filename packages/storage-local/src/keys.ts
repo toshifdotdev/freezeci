@@ -30,7 +30,22 @@ export function unseal(key: Buffer, data: Buffer, context: string) {
     const c = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12), { authTagLength: 16 });
     c.setAAD(Buffer.from(context));
     c.setAuthTag(data.subarray(-16));
-    return Buffer.concat([c.update(data.subarray(12, -16)), c.final()]);
+    // Retain one copy of the decrypted block. No plaintext may escape
+    // before GCM finalization, including on an invalid terminal frame.
+    const plain = c.update(data.subarray(12, -16));
+    try {
+      const tail = c.final();
+      if (!tail.length) return plain;
+      try {
+        return Buffer.concat([plain, tail]);
+      } finally {
+        plain.fill(0);
+        tail.fill(0);
+      }
+    } catch (error) {
+      plain.fill(0);
+      throw error;
+    }
   } catch {
     fail('corrupt');
   }
