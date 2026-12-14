@@ -141,7 +141,9 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
   const start = performance.now(),
     c = find(s, id);
   demand(
-    !c.fixture && c.producer && s.state.ops.get(c.producer.grant)?.status === 'committed',
+    !c.fixture &&
+      c.producer &&
+      (!!c.imported || s.state.ops.get(c.producer.grant)?.status === 'committed'),
     'provenance',
   );
   progress.getStore()?.('authentication');
@@ -173,7 +175,8 @@ export async function authenticate(s: Session, id: string, mode: Mode) {
     config = '',
     archive: Buffer | undefined;
   const layers: string[] = [];
-  if (b.state === 'verified') {
+  if (c.imported?.index.selection === 'database-only') demand(mode === 'database-only', 'mode');
+  else if (b.state === 'verified') {
     demand(b.inputs === sha(JSON.stringify([doc.profileDigest, recipe, b.context])), 'image');
     const reader = new ArchiveCheck();
     const obj = c.parts.find((x) => x.role === 'image')!;

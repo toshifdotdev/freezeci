@@ -1,3 +1,4 @@
+import { original, witness, bind, keyId } from './exchange/proof.js';
 import { join } from 'node:path';
 import { Id, parseDocument } from '@freezeci/contracts/v1';
 import { attemptKey } from '@freezeci/core';
@@ -74,7 +75,8 @@ export function find(s: Session, id: string) {
   return c;
 }
 export async function verifyCapture(s: Session, c: Capture) {
-  if (!c.fixture) {
+  const imported = c.imported?.index;
+  if (!c.fixture && !imported) {
     const p = c.producer;
     const op = p ? s.state.ops.get(p.grant) : undefined;
     if (
@@ -95,15 +97,33 @@ export async function verifyCapture(s: Session, c: Capture) {
     )
       fail('untrusted');
   }
-  const pub = s.ring.public[c.signer];
+  const pub = c.imported
+    ? original(s.state.trusted, c.imported, s.ring.exchange?.recipient ?? fail('missing-key'))
+    : s.ring.public[c.signer];
   if (!pub) fail('untrusted');
   if (s.ring.revoked.includes(c.signer)) fail('revoked');
   const manifest = c.parts.find((p) => p.role === 'manifest');
   if (!manifest) fail('incomplete');
   const bytes = verifyObject(s.root, s.ring, manifest);
+  if (imported) {
+    if (
+      c.fixture ||
+      keyId(pub) !== c.signer ||
+      imported.signature !== c.signature ||
+      imported.capture !== c.id ||
+      imported.project !== c.project ||
+      imported.investigation !== c.investigation ||
+      imported.witness.attempt !== c.attempt
+    )
+      fail('producer');
+    witness(imported, bytes);
+    bind(imported, c.parts);
+  }
   if (!authenticated(pub, signed(bytes, c.fixture), c.signature) || sha(bytes) !== c.manifest)
     fail('untrusted');
-  const { doc, specs, attempt } = await describe(bytes, c.fixture, s.id, c.signer);
+  const { doc, specs: all, attempt } = await describe(bytes, c.fixture, s.id, c.signer);
+  if (imported) bind(imported, all);
+  const specs = all.filter((p) => imported?.selection !== 'database-only' || p.role !== 'image');
   if (
     c.project !== doc.attempt.projectId ||
     attempt !== c.attempt ||
@@ -151,7 +171,9 @@ export async function inspect(s: Session, c: Capture) {
     investigation: c.investigation,
     manifest: c.manifest,
     signer: c.signer,
-    origin: c.fixture ? 'generated-fixture' : 'synthetic-application',
+    availability: c.imported?.index.selection ?? 'original',
+    adoption: c.imported?.receipt ?? null,
+    origin: c.imported ? 'imported' : c.fixture ? 'generated-fixture' : 'synthetic-application',
     completeness: c.completeness,
     status,
     executable: false,

@@ -78,6 +78,22 @@ function advance(state: State, e: Event, validate = false) {
     e.type === 'note'
   )
     return reduceStudy(state, e, validate);
+  if (e.type === 'exchange') {
+    if (e.closed && !state.transfers.has(e.closed)) fail('conflict');
+    if (validate) return;
+    if (e.directory) state.directory = e.directory;
+    if (e.trust) {
+      if (e.trust.allowed) state.trusted.add(e.trust.scope);
+      else state.trusted.delete(e.trust.scope);
+    }
+    if (e.transfer) state.transfers.set(e.transfer.id, e.transfer);
+    if (e.adopt) state.captures.set(e.adopt.id, e.adopt);
+    if (e.closed) {
+      state.transfers.delete(e.closed);
+      state.settled.set(e.closed, e.adopt?.manifest ?? e.published ?? 'aborted');
+    }
+    return;
+  }
   if (e.type === 'work') {
     const w = e.value,
       old = state.work.get(w.slot ?? w.copy);

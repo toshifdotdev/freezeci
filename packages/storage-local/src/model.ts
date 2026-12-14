@@ -2,7 +2,18 @@ import type { Work } from './restore/model.js';
 import type { Request } from '@freezeci/contracts/v1';
 import type { BlobRef } from './objects.js';
 
+import type { Adoption } from '@freezeci/contracts/v1';
+export type Transfer = {
+  id: string;
+  capture: string;
+  peak: number;
+  files: Record<string, string>;
+  out?: string;
+  published?: string;
+  direction: 'import' | 'export';
+};
 export type Capture = {
+  imported?: Adoption;
   browserVersion?: string;
   id: string;
   investigation: string;
@@ -68,6 +79,15 @@ export type Claim = {
 };
 import { studyState, type StudyEvent } from './lab/state.js';
 export type Event =
+  | {
+      type: 'exchange';
+      directory?: string;
+      trust?: { scope: string; allowed: boolean };
+      transfer?: Transfer;
+      closed?: string;
+      adopt?: Capture;
+      published?: string;
+    }
   | StudyEvent
   | { type: 'work'; value: Work }
   | { type: 'claim'; claim: Claim }
@@ -83,6 +103,10 @@ export function empty() {
     seq: 0,
     hash: '0'.repeat(64),
     ...studyState(),
+    directory: '',
+    trusted: new Set<string>(),
+    transfers: new Map<string, Transfer>(),
+    settled: new Map<string, string>(),
     work: new Map<string, Work>(),
     captures: new Map<string, Capture>(),
     pins: new Set<string>(),

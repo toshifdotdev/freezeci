@@ -61,6 +61,8 @@ async function describe(s: Session, c: Capture) {
     investigation: c.investigation,
     projectId: c.project,
     pinned: s.state.pins.has(c.id),
+    availability: c.imported?.index.selection ?? 'original',
+    adoption: c.imported?.receipt ?? null,
     capture: c.completeness,
     created: new Date(c.created).toISOString(),
     bytes: c.parts.reduce((n, p) => n + p.size, 0),
@@ -75,7 +77,7 @@ async function describe(s: Session, c: Capture) {
       status: d.outcome.status,
       comparisonOf: d.comparisonOf,
       integrity: 'verified',
-      origin: c.fixture ? 'fixture' : d.attempt.origin.kind,
+      origin: c.imported ? 'imported' : c.fixture ? 'fixture' : d.attempt.origin.kind,
     };
   } catch (error) {
     return {
