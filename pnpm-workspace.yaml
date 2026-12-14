@@ -2,6 +2,7 @@ packages:
   - apps/*
   - packages/*
   - examples/*
+  - tools/schema
 onlyBuiltDependencies:
   - esbuild
 strictPeerDependencies: true

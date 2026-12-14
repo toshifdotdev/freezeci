@@ -36,6 +36,9 @@
     },
     {
       "path": "examples/reservation"
+    },
+    {
+      "path": "apps/local-ui"
     }
   ]
 }

@@ -1,5 +1,7 @@
 # FreezeCI
 
+[M1.8.1 static compatibility](docs/m1-8-1.md) is a data-free qualification target. Run its checks only on an authorized, disposable standard hosted runner. The test page cannot read an investigation, approve work or start a service.
+
 [Local exchange and retention](docs/exchange.md) · [Developer CLI](docs/cli.md) · [Local TypeScript SDK](docs/sdk.md) · [Protected automation](docs/automation.md)
 
 M1.6 and [M1.7 working-copy operations](docs/workspaces.md) are accepted within scope. M1.9-A covers private, same-host exchange between separate libraries. The [one-pair experiment](ci/m19b.md) is separate from ordinary offline use. Changes preview by default. Encrypted originals and plaintext PostgreSQL working volumes require protected private storage. `env stop` retains the volume. Review `env remove` to delete an exact working generation.

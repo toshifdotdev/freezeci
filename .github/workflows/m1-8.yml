@@ -1,0 +1,172 @@
+name: M1.8.1 static compatibility
+run-name: M1.8.1 at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main revision
+        type: string
+        required: true
+      lock:
+        description: Independently reviewed SHA-256 of the resolved lock
+        type: string
+        required: true
+      approve:
+        description: Approve workspace, installed consumer, static build and browser qualification
+        type: boolean
+        required: true
+        default: false
+      live:
+        description: Additionally authorize both isolated synthetic capture, restore, rerun and cleanup journeys
+        type: boolean
+        required: true
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: m18-qualification
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+      FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          set -euo pipefail
+          test "$(node --version)" = v22.23.2
+          tools="$RUNNER_TEMP/m1-tools"
+          mkdir -m 700 "$tools"
+          curl -q --proto '=https' --silent --fail --max-time 90 --max-filesize 4913888 \
+            --output "$tools/pnpm.tgz" https://registry.npmjs.org/pnpm/-/pnpm-10.34.10.tgz
+          test "$(stat -c %s "$tools/pnpm.tgz")" = 4913888
+          printf '%s  %s\n' d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a "$tools/pnpm.tgz" | sha512sum -c --status
+          tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
+          chmod 700 "$tools/package/bin/pnpm.cjs"
+          ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
+          echo "$tools" >> "$GITHUB_PATH"
+      - name: Guard reviewed inputs before installing
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          [[ "$FREEZECI_APPROVED_LOCK" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
+          test "$(wc -c < pnpm-lock.yaml)" -le 150000
+          umask 077
+          test "$FREEZECI_APPROVED_LOCK" = 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072
+          test "$(pnpm --version)" = 10.34.10
+          test "$(wc -c < pnpm-lock.yaml)" -eq 147227
+          log=$(mktemp)
+          trap 'rm -f -- "$log"' EXIT
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies --lockfile-only >"$log" 2>&1 || {
+            echo 'M18 failed frozen-lock'
+            grep -Eo 'ERR_PNPM_[A-Z_]{1,60}' "$log" | head -n 3 || true
+            exit 1
+          }
+          git diff --exit-code --quiet -- pnpm-lock.yaml
+          echo 'M18 complete frozen-lock'
+          pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies >"$log" 2>&1 || {
+            echo 'M18 failed frozen-install'
+            grep -Eo 'ERR_PNPM_[A-Z_]{1,60}' "$log" | head -n 3 || true
+            exit 1
+          }
+          echo 'M18 complete frozen-install'
+          if ! pnpm m18:intake >"$log" 2>&1; then
+            grep -Ex 'M18 phase intake-(closure|direct|runtimes)' "$log" || true
+            grep -Eo 'scripts/m18/intake\.ts:[0-9]{1,5}' "$log" | head -n 3 | sed 's/^/M18 diagnostic /;s/:/ /' || true
+            echo 'M18 failed intake'
+            exit 1
+          fi
+          grep -Ex 'M18 dependency inventory [0-9a-f]{64}' "$log"
+          grep -Ex 'M18 installed [0-9]+ licensed [0-9]+ notices [0-9]+' "$log"
+          echo 'M18 lock bytes 147227 headroom 2773'
+      - name: Prepare browser and disposable local services
+        run: |
+          config=$(sudo mktemp /etc/apt/apt.conf.d/99freezeciXXXXXX)
+          trap 'sudo unlink "$config"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' 'Acquire::Retries "3";' | sudo tee "$config" >/dev/null
+          sudo apt-get -qq update
+          sudo apt-get install -y --no-install-recommends age libsecret-tools gnome-keyring dbus-x11
+          pnpm exec playwright install-deps chromium
+          pnpm exec playwright install chromium --only-shell
+      - name: Fast contracts and offline installed consumer
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          bash ci/m18.sh fast
+      - name: Isolated export and Chromium compatibility
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          bash ci/m18.sh browser
+      - name: Prepare the disposable runner's Docker image store
+        id: docker
+        if: ${{ inputs.live }}
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          containers=$(docker ps -aq)
+          volumes=$(docker volume ls -q)
+          networks=$(docker network ls -q --filter type=custom)
+          test -z "$containers$volumes$networks"
+          if ! docker info --format '{{json .DriverStatus}}' | grep -q io.containerd.snapshotter.v1; then
+            file=/etc/docker/daemon.json
+            if sudo test -f "$file"; then sudo cat "$file"; else echo '{}'; fi |
+              jq '.features["containerd-snapshotter"] = true' > "$RUNNER_TEMP/daemon.json"
+            sudo dockerd --validate --config-file="$RUNNER_TEMP/daemon.json"
+            sudo install -m 0644 "$RUNNER_TEMP/daemon.json" "$file"
+            sudo systemctl restart docker
+          fi
+          docker info --format '{{json .DriverStatus}}' | grep io.containerd.snapshotter.v1
+          docker version --format '{{.Server.Os}}/{{.Server.Arch}} {{.Server.Version}}'
+          docker compose version
+          docker buildx version
+          docker pull --platform linux/amd64 node@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+          docker pull --platform linux/amd64 postgres@sha256:18cfe3ef5e6815560c98237d6216d1e5119702fb0f3894c8785dd58b8bbe5d73
+          docker image ls -aq --no-trunc | LC_ALL=C sort -u > "$RUNNER_TEMP/m18-base"
+      - name: Installed-consumer local-origin regressions
+        if: ${{ inputs.live }}
+        env:
+          FREEZECI_M18_LIVE: 'true'
+        run: |
+          unset GITHUB_STEP_SUMMARY
+          umask 077
+          bash ci/m18.sh live
+      - name: Confirm no retained runtime resources
+        if: ${{ always() && inputs.live && steps.docker.outcome != 'skipped' }}
+        run: |
+          containers=$(docker ps -aq)
+          volumes=$(docker volume ls -q)
+          networks=$(docker network ls -q --filter type=custom)
+          test -z "$containers$volumes$networks"
+          docker image ls -aq --no-trunc | LC_ALL=C sort -u > "$RUNNER_TEMP/m18-after"
+          cmp -s "$RUNNER_TEMP/m18-base" "$RUNNER_TEMP/m18-after"
+      - name: Verify repository unchanged
+        if: always()
+        run: |
+          git diff --quiet
+          status=$(git status --porcelain=v1)
+          test -z "$status"

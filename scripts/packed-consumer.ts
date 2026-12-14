@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
 import { join, isAbsolute, dirname, resolve } from 'node:path';
 import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
@@ -20,6 +20,7 @@ const run = (file: string, args: string[]) =>
 const write = (name: string, content: string) =>
   writeFileSync(join(dir, name), content, { flag: 'wx' });
 try {
+  assert(!process.env.NODE_PATH);
   const local: Record<string, string> = {};
   // A frozen workspace install populates the content store but can omit
   // registry metadata. Repack exactly the four lock-resolved external inputs.
@@ -102,10 +103,16 @@ try {
     }),
   );
   write('pnpm-workspace.yaml', stringify({ packages: [], overrides: { ...local, ...external } }));
+  console.log('M18 phase consumer-install');
   run('pnpm', ['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
+  for (const key of Object.keys(local)) {
+    const root = realpathSync(join(dir, 'node_modules', key));
+    assert(root.startsWith(realpathSync(dir) + '/'));
+  }
   const installedContracts = realpathSync(
     join(dir, 'node_modules', '@freezeci', 'contracts', 'package.json'),
   );
+  assert(installedContracts.startsWith(realpathSync(dir) + '/'));
   const installedZod = dirname(createRequire(installedContracts).resolve('zod/package.json'));
   for (const path of [
     'v4/core/standard-schema.d.cts',
@@ -177,6 +184,7 @@ try {
  assert.throws(()=>import.meta.resolve('@freezeci/engine'));
  `,
   );
+  console.log('M18 phase consumer-types');
   run(resolve('node_modules/.bin/tsc'), [
     '--ignoreConfig',
     '--module',
@@ -194,6 +202,11 @@ try {
     'browser.ts',
     `import {parseDocument} from '@freezeci/contracts/browser';
  import {discover} from '@freezeci/core';
+ import {negotiate, type Version} from '@freezeci/contracts/local-web/v1';
+ // @ts-expect-error -- native approval types do not belong to the web contract.
+ import type {Envelope} from '@freezeci/contracts/local-web/v1';
+ const compatible = (version:Version, data:Uint8Array) => negotiate(version.build, data);
+ void compatible;
  // @ts-expect-error -- the Node-only conditional export must stay unreachable.
  import type {inspectLegacy} from '@freezeci/contracts/node';
  void parseDocument;
@@ -215,12 +228,38 @@ try {
     }),
   );
   run(resolve('node_modules/.bin/tsc'), ['--project', 'tsconfig.browser.json']);
+  console.log('M18 phase consumer-runtime');
   run(process.execPath, ['consumer.ts']);
   run(process.execPath, ['independent.mts']);
+  run(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    `import assert from 'node:assert/strict';
+    import * as web from '@freezeci/contracts/local-web/v1';
+    assert.equal(web.versionLimit,1024);
+    assert.deepEqual(Object.keys(web).sort(),['AttemptSummary','Build','Problem','Version','negotiate','versionLimit']);
+    const build={revision:'1'.repeat(40),contract:'2'.repeat(64),major:1,minimumMinor:0,maximumMinor:0};
+    const value={schema:'freezeci.local-web.version/1',build,challenge:'3'.repeat(64)};
+    const payload=new TextEncoder().encode(JSON.stringify(value));
+    assert.deepEqual(web.negotiate(build,payload),value);
+    assert.equal(web.negotiate({...build,contract:'4'.repeat(64)},payload),null);
+    assert.throws(()=>import.meta.resolve('@freezeci/contracts/dist/local-web/v1/index.js'));
+    assert.throws(()=>import.meta.resolve('@freezeci/local-ui'));
+    assert.throws(()=>import.meta.resolve('next'));
+    assert.throws(()=>import.meta.resolve('@freezeci/local-api'));
+    assert.throws(()=>import.meta.resolve('@freezeci/local/dist/dashboard.js'));`,
+  ]);
   run(bin('freezeci'), ['--version']);
   run(bin('freezeci'), ['help', 'db', 'edit']);
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
+  if (process.argv[2] === '--m18-live') {
+    const target = join(dir, 'live.ts');
+    copyFileSync('tests/integration/m18.ts', target);
+    // Module resolution comes from the disposable install. The prepared
+    // working directory is only the enrolled Git fixture and its test tools.
+    execFileSync(process.execPath, [target], { stdio: 'inherit' });
+  }
   console.log(
     'Nine tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
   );

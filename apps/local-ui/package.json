@@ -1,0 +1,28 @@
+{
+  "name": "@freezeci/local-ui",
+  "version": "0.1.0-m1.8.1",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@freezeci/contracts": "workspace:*",
+    "@heroui/react": "3.2.9",
+    "@heroui/styles": "3.2.9",
+    "@internationalized/date": "3.12.4",
+    "geist": "1.9.2",
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-aria": "3.54.0",
+    "react-aria-components": "1.23.0",
+    "react-dom": "19.3.1",
+    "react-resizable-panels": "4.27.3"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "22.20.8",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "postcss": "8.5.35",
+    "tailwindcss": "4.3.5",
+    "typescript": "6.0.3"
+  }
+}

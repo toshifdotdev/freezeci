@@ -1,4 +1,8 @@
 pnpm-lock.yaml
+apps/local-ui/.next
+apps/local-ui/out
+apps/local-ui/next-env.d.ts
+.m18/
 dist
 **/dist
 .m0/

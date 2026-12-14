@@ -1,6 +1,8 @@
 # Verification workflows
 
-[M1.9-B](m19b.md) separates no-transfer rehearsal from a one-time protected checkout transfer. Only its live path may temporarily store the single approved encrypted file.
+The [M1.8.1 workflow](../.github/workflows/m1-8.yml) is for separately approved standard hosted verification only. See [qualification and holds](../docs/m1-8-1.md). The one-time lock resolver is retired. Stop before dispatch without an independently reviewed lock, exact reader decision, workflow SHA, cost check, scope and owner approval. No transfers, external caches, hosted capture provenance or delegated keys. A skipped job or partial result cannot qualify the candidate.
+
+[M1.9-B](m19b.md) separates no-transfer rehearsal from a one-time protected checkout transfer. Its one-time live transfer authorization is consumed. No rerun or storage authority carries over.
 
 [M1.9-A](../.github/workflows/m1-9a.yml) requires a manual owner dispatch, first attempt, reviewed main SHA, public repository and explicit approval. The live input runs [same-host library isolation](m19.sh) and the M1.7–M1.3 regression sequence. The fast gate alone does not qualify exchange. Use standard Ubuntu only. Do not upload evidence, including encrypted data. No cache, cloud access or package publication. The public log contains filtered labels, timings, byte counts and masked terminal excerpts only for the handoff. Never remove the same-host restriction without a separate decision.
 

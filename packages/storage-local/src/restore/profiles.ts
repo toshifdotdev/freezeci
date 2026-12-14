@@ -101,29 +101,32 @@ export async function profile(doc: Manifest) {
         a.origin.workflowAttempt === 1,
       'provenance',
     );
+  const currentIntegration = [
+    ...integration.slice(0, 3),
+    '1dfbc9587799d9dacd04e8193d058ffdade9eb613a447414f22377c9c5c1c577',
+    'afc85ca47fd7f1063aa1c73801e038334b76fd5df8a5963cb5a47def90721eac',
+  ];
+  const approved = [
+    '47254cbd463e8f2e37408f54d9d488dc708df8aacfc29f8d68da3069ead71ab8',
+    'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a',
+  ].flatMap((lock) => [integration, currentIntegration].map((files) => ({ lock, files })));
+  // The UI qualification job uses reported-local capture. It grants no CI provenance.
+  if (a.origin.kind === 'local')
+    approved.push({
+      lock: '6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072',
+      files: currentIntegration,
+    });
   const expected = await Promise.all(
-    [
-      '47254cbd463e8f2e37408f54d9d488dc708df8aacfc29f8d68da3069ead71ab8',
-      'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a',
-    ].flatMap((lock) =>
-      [
-        integration,
-        [
-          ...integration.slice(0, 3),
-          '1dfbc9587799d9dacd04e8193d058ffdade9eb613a447414f22377c9c5c1c577',
-          'afc85ca47fd7f1063aa1c73801e038334b76fd5df8a5963cb5a47def90721eac',
-        ],
-      ].flatMap((version) =>
-        [0, 1, 2].map((initialFailures) =>
-          fingerprint({
-            profile: d.definition,
-            initialFailures,
-            source: d.source,
-            lock,
-            integration: version,
-            revision: a.origin.checkout,
-          }),
-        ),
+    approved.flatMap(({ lock, files }) =>
+      [0, 1, 2].map((initialFailures) =>
+        fingerprint({
+          profile: d.definition,
+          initialFailures,
+          source: d.source,
+          lock,
+          integration: files,
+          revision: a.origin.checkout,
+        }),
       ),
     ),
   );

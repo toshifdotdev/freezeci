@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isBuiltin } from 'node:module';
 import ts from 'typescript';
+import { inspectShell, checkGenerator } from './m18/edges.ts';
 
 export function acyclic(graph: Map<string, string[]>) {
   const done = new Set<string>(),
@@ -16,8 +17,24 @@ export function acyclic(graph: Map<string, string[]>) {
   }
   for (const name of graph.keys()) visit(name);
 }
+// Install HeroUI's peers without allowing the shell to import them directly.
+const uiPeers = {
+  '@internationalized/date': '3.12.4',
+  'react-aria': '3.54.0',
+  'react-aria-components': '1.23.0',
+};
 const edges: Record<string, string[]> = {
   contracts: ['zod'],
+  'local-ui': [
+    '@freezeci/contracts',
+    '@heroui/react',
+    '@heroui/styles',
+    'geist',
+    'next',
+    'react',
+    'react-dom',
+    'react-resizable-panels',
+  ],
   'storage-local': [
     '@freezeci/config',
     '@freezeci/contracts',
@@ -53,6 +70,8 @@ export function allowed(owner: string, specifier: string) {
       ['runtime', 'local', 'cli', 'node', 'storage-local'].includes(owner) &&
       specifier.startsWith('node:')
     );
+  if (specifier === '@freezeci/contracts/local-web/v1')
+    return owner === 'local-ui' || owner === 'local';
   if (specifier === '@freezeci/contracts/m0') return owner === 'config';
   if (specifier === '@freezeci/contracts/v1')
     return ['storage-local', 'config', 'trust', 'core', 'local', 'runtime', 'cli', 'sdk'].includes(
@@ -71,6 +90,13 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
     const imports: string[] = [];
     graph.set(path, imports);
     function check(spec: string) {
+      if (
+        name === 'contracts' &&
+        file.startsWith('local-web' + sep) &&
+        spec !== 'zod' &&
+        spec !== '../../v1/json.js'
+      )
+        throw new Error('Unexpected web schema import');
       if (!spec.startsWith('.')) {
         if (!allowed(owner, spec)) throw new Error('Blocked import ' + spec + ' in ' + file);
         return;
@@ -110,6 +136,7 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
   }
 }
 export function verifyGraph() {
+  checkGenerator();
   const packages = new Map<string, string[]>(),
     files = new Map<string, string[]>();
   const folders = ['apps', 'packages', 'examples'].flatMap((base) =>
@@ -143,8 +170,28 @@ export function verifyGraph() {
       p.optionalDependencies
     )
       throw new Error('Unapproved package ' + name);
-    exact(Object.keys(p.dependencies), edges[name]!);
+    if (name === 'local-ui') {
+      exact(Object.keys(p.dependencies), [...edges[name]!, ...Object.keys(uiPeers)]);
+      for (const [pkg, pin] of Object.entries({
+        ...uiPeers,
+        '@heroui/react': '3.2.9',
+        '@heroui/styles': '3.2.9',
+        react: '19.3.1',
+        'react-dom': '19.3.1',
+      })) {
+        if (p.dependencies[pkg] !== pin) throw new Error('Unexpected UI pin for ' + pkg);
+      }
+    } else exact(Object.keys(p.dependencies), edges[name]!);
     const dev: Record<string, string[]> = {
+      'local-ui': [
+        '@tailwindcss/postcss',
+        '@types/node',
+        '@types/react',
+        '@types/react-dom',
+        'postcss',
+        'tailwindcss',
+        'typescript',
+      ],
       engine: ['@types/tar-stream', '@types/yauzl'],
       reservation: ['@types/express', '@types/pg', 'esbuild'],
       checkout: ['@types/express', '@types/pg', 'esbuild'],
@@ -167,7 +214,8 @@ export function verifyGraph() {
       references(join(folder, 'tsconfig.json')),
       children.map((d) => resolve('packages', d.split('/')[1]!)),
     );
-    if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
+    if (name === 'local-ui') inspectShell(folder, files);
+    else if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
   }
   exact([...packages.keys()], Object.keys(edges));
   acyclic(packages);

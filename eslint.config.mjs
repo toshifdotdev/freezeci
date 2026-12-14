@@ -4,6 +4,10 @@ export default [
   {
     ignores: [
       '**/dist/**',
+      'apps/local-ui/.next/**',
+      'apps/local-ui/out/**',
+      'apps/local-ui/next-env.d.ts',
+      '.m18/**',
       '**/node_modules/**',
       '.m0/**',
       '.local/**',
@@ -14,7 +18,7 @@ export default [
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['**/*.ts'],
+    files: ['**/*.ts', '**/*.tsx'],
     languageOptions: { parserOptions: { projectService: { allowDefaultProject: ['*.ts'] } } },
     rules: {
       '@typescript-eslint/no-floating-promises': 'error',

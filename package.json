@@ -24,7 +24,15 @@
     "m0": "node apps/cli/dist/index.js",
     "browser:install": "playwright install chromium --only-shell",
     "check:boundaries": "node scripts/boundaries.ts",
-    "test:consumer": "node scripts/packed-consumer.ts"
+    "test:consumer": "node scripts/packed-consumer.ts",
+    "m18:contracts": "node scripts/m18/generate.ts",
+    "m18:graph": "node scripts/boundaries.ts",
+    "m18:unit": "vitest run tests/m18 --maxWorkers=1 --no-file-parallelism",
+    "m18:export": "node scripts/m18/export.ts",
+    "m18:browser": "node tests/browser/m18.ts",
+    "m18:pack": "node scripts/packed-consumer.ts",
+    "m18:intake": "node scripts/m18/check-intake.ts",
+    "m18:integration": "node scripts/packed-consumer.ts --m18-live"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -51,6 +59,10 @@
     "esbuild": "0.28.2",
     "@freezeci/config": "workspace:*",
     "@freezeci/trust": "workspace:*",
-    "@freezeci/storage-local": "workspace:*"
+    "@freezeci/storage-local": "workspace:*",
+    "parse5": "8.0.0",
+    "fast-check": "4.11.0",
+    "axe-core": "4.14.1",
+    "openapi-fetch": "0.17.0"
   }
 }

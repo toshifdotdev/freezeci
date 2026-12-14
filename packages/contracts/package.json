@@ -10,7 +10,8 @@
     "./browser": "./dist/v1/index.js",
     "./node": {
       "node": "./dist/node.js"
-    }
+    },
+    "./local-web/v1": "./dist/local-web/v1/index.js"
   },
   "types": "./dist/index.d.ts",
   "files": [
