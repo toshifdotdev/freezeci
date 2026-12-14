@@ -173,6 +173,7 @@ export function library(options: Options) {
           provider,
           accounting,
           repair,
+          transfers: [...s.state.transfers.keys()],
           quarantine,
           checkpointHealth,
           head: s.state.seq,
@@ -182,6 +183,7 @@ export function library(options: Options) {
             catalog === 'ok' &&
             !quarantine.length &&
             !repair.length &&
+            !s.state.transfers.size &&
             !accounting.residualFiles,
           next:
             catalog === 'unsupported'

@@ -49,7 +49,7 @@ export async function outgoing(s: Session, a: Outgoing) {
     c.parts.some((x) => !['manifest', 'database', 'image'].includes(x.role))
   )
     fail('unsupported');
-  const { exporter } = identity(s);
+  const { exporter } = identity(s.ring);
   const details = {
     capture: c.id,
     investigation: c.investigation,
@@ -117,7 +117,8 @@ export async function outgoing(s: Session, a: Outgoing) {
     const x = c.parts.find((y) => y.role === role) ?? fail('archive-component');
     return { role, component: x.component, hash: x.hash, size: x.size };
   });
-  const { grant: _, ...attestation } = p;
+  const { grant, ...attestation } = p;
+  if (grant !== op.nonce) fail('producer');
   if (c.signer !== s.ring.signer.id) fail('producer');
   const proof = certificate({
     capture: c.id,

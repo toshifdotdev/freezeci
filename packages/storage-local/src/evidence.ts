@@ -205,10 +205,16 @@ export function deduplicated(s: Session, item: ObjectSpec) {
         )
     : undefined;
 }
-export function unique(s: Session, doc: Awaited<ReturnType<typeof describe>>) {
-  const ids = new Set([doc.doc.attempt.investigationId, ...doc.specs.map((x) => x.component)]);
-  if (ids.size !== doc.specs.length + 1) fail('conflict');
+export function unique(s: Session, doc: Awaited<ReturnType<typeof describe>>, same?: string) {
+  const ids = new Set([
+    doc.doc.attempt.investigationId,
+    doc.doc.attempt.captureId,
+    ...doc.doc.components.map((x) => x.id),
+  ]);
+  if (ids.size !== doc.doc.components.length + 2) fail('conflict');
   for (const prior of s.state.captures.values()) {
+    if (same === prior.id) continue;
+    if (prior.componentIds?.some((id) => ids.has(id))) fail('conflict');
     if (
       prior.attempt === doc.attempt ||
       ids.has(prior.investigation) ||
@@ -239,6 +245,7 @@ export async function publish(s: Session, publication: Publication, op: string, 
   for (const prior of s.state.captures.values()) {
     if (prior.attempt === attempt) fail('conflict');
     used.add(prior.investigation);
+    for (const id of prior.componentIds ?? []) used.add(id);
     for (const part of prior.parts) used.add(part.component);
   }
   if (used.has(investigation) || specs.some((x) => used.has(x.component))) fail('conflict');

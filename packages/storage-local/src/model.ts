@@ -14,6 +14,7 @@ export type Transfer = {
 };
 export type Capture = {
   imported?: Adoption;
+  componentIds?: string[];
   browserVersion?: string;
   id: string;
   investigation: string;

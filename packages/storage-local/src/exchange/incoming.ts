@@ -27,7 +27,8 @@ async function candidates(s: Session, v: Decoded) {
     await verifyCapture(s, prior);
     if (prior.imported && canonical(prior.imported.index.witness) !== canonical(index.witness))
       fail('conflict');
-  } else unique(s, info);
+  }
+  unique(s, info, prior?.id);
   const retained = new Map<string, BlobRef>();
   const missing: Decoded['selected'] = [];
   let peak = 0;
@@ -69,6 +70,7 @@ export async function incoming(
   apply: boolean,
   expected?: string,
 ) {
+  if (!s.ring.exchange) fail('missing-key');
   const path = join(outbox(s), file);
   let plan: Awaited<ReturnType<typeof candidates>> | undefined;
   const staged: BlobRef[] = [];
@@ -139,7 +141,8 @@ export async function incoming(
   if (apply && canonical(preview) !== expected) fail('conflict');
   if (!apply || action === 'existing') return preview;
   check();
-  const { digest: _, ...producer } = index.witness;
+  const { digest, ...producer } = index.witness;
+  if (!digest) fail('producer');
   const c: Capture = {
     id: index.capture,
     project: index.project,
@@ -154,6 +157,7 @@ export async function incoming(
     producer: { ...producer, grant: id },
     created: prior?.created ?? Date.now(),
     days: prior?.days ?? Math.min(s.state.limits.days, info.doc.policy.storage.unpinnedDays),
+    componentIds: info.doc.components.map((p) => p.id),
     imported: { index, signature: v.signature, receipt, first: prior?.imported?.first ?? receipt },
     completeness: info.doc.completeness,
     parts: v.selected.map(
