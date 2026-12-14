@@ -576,10 +576,32 @@ try {
   await dropAccepted(b.page, b.t.origin, retained);
   await expect(b.page.getByLabel('Selected operation')).toContainText('Queued');
   await expect
-    .poll(async () => (await reads.read(retained)).status.state, {
-      timeout: 25000,
-      intervals: [2000, 500],
-    })
+    .poll(
+      async () => {
+        try {
+          return (await reads.read(retained)).status.state;
+        } catch (e) {
+          const reason = e && typeof e === 'object' && 'reason' in e ? e.reason : undefined;
+          const category = [
+            'untrusted',
+            'corrupt',
+            'conflict',
+            'revoked',
+            'denied',
+            'busy',
+            'unavailable',
+            'locked',
+            'backup-stale',
+          ].find((value) => value === reason);
+          console.log('M182 phase status-' + (category ?? 'other'));
+          throw e;
+        }
+      },
+      {
+        timeout: 25000,
+        intervals: [2000, 500],
+      },
+    )
     .toBe('complete');
   await expect(b.page.locator('li button').filter({ hasText: retained })).toContainText(
     'Complete',

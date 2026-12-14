@@ -17,6 +17,10 @@ export function sql(path: string, mode: 'create' | 'read' | 'write') {
     db.exec(
       'PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA temp_store=MEMORY; PRAGMA busy_timeout=0;',
     );
+    // A reader may be authenticating a short, consistent receipt snapshot
+    // while a different process finishes a write. Let SQLite wait within
+    // this statement. Do not reissue application requests or mutations.
+    if (path.endsWith('/receipts.sqlite')) db.exec('PRAGMA busy_timeout=500;');
     if (mode !== 'read') db.exec('PRAGMA synchronous=EXTRA;');
     if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'delete') fail('unsupported');
     return db;

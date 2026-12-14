@@ -3,7 +3,13 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { bootstrap, session, type Session } from '../../packages/storage-local/dist/ledger.js';
+import {
+  bootstrap,
+  session,
+  projectSnapshot,
+  append,
+  type Session,
+} from '../../packages/storage-local/dist/ledger.js';
 import { unlock, signature, sha } from '../../packages/storage-local/dist/keys.js';
 import { transaction } from '../../packages/storage-local/dist/database.js';
 import {
@@ -229,5 +235,72 @@ it('Q6 rolls back at the signed row size boundary and fails closed on committed 
       }),
     ).rejects.toMatchObject({ reason: 'untrusted' });
     expect(admitted).toBe(false);
+  });
+});
+it('Q6 keeps the activity witness and ledger head stable until a status projection returns', async () => {
+  await vault(async (open) => {
+    await open(async (writer) => {
+      const row = sample(writer);
+      transaction(writer.db, () => put(writer, row));
+      writer.db.exec('PRAGMA busy_timeout=0');
+      const next = { ...row, dispatch: { ...row.dispatch, phase: 'started' as const } };
+      const root = writer.root;
+      const old = writer.state.hash;
+      const read = () =>
+        projectSnapshot(root, 'disposable', (reader) => ({
+          head: reader.state.hash,
+          items: history(reader),
+        }));
+      await projectSnapshot(root, 'disposable', (reader) => {
+        expect(reader.db.isTransaction).toBe(true);
+        expect(reader.db.prepare('PRAGMA query_only').get()?.query_only).toBe(1);
+        writer.db.exec('BEGIN IMMEDIATE');
+        put(writer, next);
+        let failure: unknown;
+        try {
+          writer.db.exec('COMMIT');
+        } catch (e) {
+          failure = e;
+        }
+        expect(failure).toMatchObject({ errcode: 5 });
+        expect(writer.db.isTransaction).toBe(true);
+        expect(history(reader)).toEqual([row]);
+        expect(reader.state.hash).toBe(old);
+      });
+      // SQLITE_BUSY above leaves the exact open SQLite transaction intact.
+      // Finish only that transaction, never issue a second put or native request.
+      expect(writer.db.isTransaction).toBe(true);
+      writer.db.exec('COMMIT');
+      expect(await read()).toEqual({ head: old, items: [next] });
+      const effect = {
+        type: 'exchange' as const,
+        trust: { scope: sha('isolated-scope'), allowed: true },
+      };
+      await projectSnapshot(root, 'disposable', (reader) => {
+        let failure: unknown;
+        try {
+          append(writer, effect);
+        } catch (e) {
+          failure = e;
+        }
+        expect(failure).toMatchObject({ errcode: 5 });
+        expect(writer.db.isTransaction).toBe(false);
+        expect(writer.state.hash).toBe(old);
+        expect(reader.state.hash).toBe(old);
+        expect(reader.state.trusted.size).toBe(0);
+      });
+      expect(await read()).toEqual({ head: old, items: [next] });
+      // The earlier transaction rolled back. A distinct event now advances
+      // the authenticated head. No browser submission or evidence is involved.
+      const scope = sha('second-scope');
+      append(writer, { type: 'exchange', trust: { scope, allowed: true } });
+      expect(writer.state.hash).not.toBe(old);
+      expect(await read()).toEqual({ head: writer.state.hash, items: [next] });
+      expect(writer.state.seq).toBe(1);
+      expect([...writer.state.trusted]).toEqual([scope]);
+      transaction(writer.db, () => writer.db.exec("UPDATE ledger SET sig='invalid' WHERE seq=1"));
+      await expect(read()).rejects.toMatchObject({ reason: 'untrusted' });
+      expect(writer.state.pins.size).toBe(0);
+    });
   });
 });

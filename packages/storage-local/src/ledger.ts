@@ -254,35 +254,64 @@ export async function session<T>(
   getMaster: (id: string) => Buffer,
   restore?: string,
 ) {
+  return authenticatedView(root, provider, write, { work: fn }, getMaster, restore);
+}
+
+// Dispatch status is a synchronous projection of the same authenticated
+// snapshot. Never hold the reader across a secret service call or a promise.
+export function projectSnapshot<T>(root: string, provider: Provider, project: (s: Session) => T) {
+  return authenticatedView(root, provider, false, { project }, (id) => unlock(provider, id));
+}
+async function authenticatedView<T>(
+  root: string,
+  provider: Provider,
+  write: boolean,
+  action: { work: (s: Session) => Promise<T> } | { project: (s: Session) => T },
+  getMaster: (id: string) => Buffer,
+  restore?: string,
+) {
   const path = join(root, 'receipts.sqlite');
   // Opening a hot journal permits only SQLite's own rollback before a read.
   const db = sql(path, write || stat(path + '-journal') ? 'write' : 'read');
   let master: Buffer | undefined;
   try {
+    // Only identity discovery precedes unlocking. Re-read and verify the
+    // vault inside the transaction, including the identity we just used.
+    if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) fail('unsupported');
+    const prior = db.prepare('SELECT id,owner,provider,expected FROM vault').get();
+    if (!prior || prior.owner !== uid() || prior.provider !== provider) fail('denied');
+    const expectedId = Id.parse(prior.id);
+    let restored: Ring | undefined;
+    if (restore) {
+      if (!write || provider === 'disposable') fail('denied');
+      const secret = descriptor(4);
+      try {
+        restored = recoverRing(root, expectedId, Hash.parse(prior.expected), restore, secret);
+        if (provider !== 'secret-service') {
+          master = getMaster(expectedId);
+          if (timingSafeEqual(secret, master)) fail('denied');
+        }
+      } finally {
+        secret.fill(0);
+      }
+    } else master = getMaster(expectedId);
+    if ('project' in action) db.exec('PRAGMA query_only=ON');
+    db.exec('BEGIN DEFERRED');
     healthy(db);
     if (db.prepare('PRAGMA user_version').get()?.user_version !== 1) fail('unsupported');
     const v = db.prepare('SELECT * FROM vault').get();
     const id = Id.parse(v?.id),
       principal = Id.parse(v?.principal);
-    if (!v || v.owner !== uid() || v.provider !== provider || !(v.sealed instanceof Uint8Array))
+    if (
+      !v ||
+      id !== expectedId ||
+      v.owner !== uid() ||
+      v.provider !== provider ||
+      !(v.sealed instanceof Uint8Array)
+    )
       fail('denied');
     const expected = Hash.parse(v.expected);
-    const restoreSecret = restore ? descriptor(4) : undefined;
-    let ring: Ring;
-    try {
-      ring =
-        restore && restoreSecret
-          ? recoverRing(root, id, expected, restore, restoreSecret)
-          : decodeRing((master = getMaster(id)), Buffer.from(v.sealed), id);
-      if (
-        restoreSecret &&
-        provider !== 'secret-service' &&
-        timingSafeEqual(restoreSecret, (master = getMaster(id)))
-      )
-        fail('denied');
-    } finally {
-      restoreSecret?.fill(0);
-    }
+    const ring = restored ?? decodeRing(master!, Buffer.from(v.sealed), id);
     if (sha(JSON.stringify(ring)) !== expected) fail('backup-stale');
     if (
       !authenticated(
@@ -293,18 +322,30 @@ export async function session<T>(
     )
       fail('untrusted');
     const state = replay(db, ring, id, Hash.parse(v.head));
+    if ('project' in action) {
+      if (!master || write || restore) fail('denied');
+      const value = action.project({ root, db, id, principal, provider, master, ring, state });
+      if (value instanceof Promise) fail('denied');
+      db.exec('COMMIT');
+      return value;
+    }
+    db.exec('COMMIT');
     if (restore) {
-      if (!write || provider === 'disposable') fail('denied');
-      master = provider === 'secret-service' ? unlock(provider, id, true) : getMaster(id);
+      if (provider === 'secret-service') master = unlock(provider, id, true);
+      if (!master) fail('locked');
       const sealed = encodeRing(master, ring, id);
       decodeRing(master, sealed, id);
       transaction(db, () => db.prepare('UPDATE vault SET sealed=? WHERE id=?').run(sealed, id));
     }
     if (!master) fail('locked');
-    return await fn({ root, db, id, principal, provider, master, ring, state });
+    return await action.work({ root, db, id, principal, provider, master, ring, state });
   } finally {
     master?.fill(0);
-    db.close();
+    try {
+      if (db.isTransaction) db.exec('ROLLBACK');
+    } finally {
+      db.close();
+    }
   }
 }
 function backupFile(root: string, name: string) {

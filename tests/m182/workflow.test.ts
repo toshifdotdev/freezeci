@@ -72,6 +72,25 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(jobs).toContain(
     'pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies',
   );
+  const docker = read('ci/m182-docker.sh');
+  for (const marker of [
+    'check after-live resources',
+    'check live-images compare base after',
+    'check pre-pull compare before end',
+    'check service-health docker info',
+    'check final-resources resources',
+    'check original-images compare original restored',
+    'check backup-removed discard',
+    'sha256sum -c --status',
+    'docker image rm --no-prune "$ref"',
+  ])
+    expect(docker).toContain(marker);
+  expect(docker).not.toMatch(
+    /docker (?:system|image|volume|network|container) prune|docker image rm (?:-f|--force)/,
+  );
+  const release = docker.slice(docker.indexOf('release() {'), docker.indexOf('restore() {'));
+  expect(release).toMatch(/new_id "\$id" \|\| return 1[\s\S]+docker image rm --no-prune "\$ref"/);
+  expect(docker).toContain('new_id "$(cat "$work/$slot.state")"');
   const lock = readFileSync('pnpm-lock.yaml');
   expect(lock.length).toBe(147679);
   const digest = createHash('sha256').update(lock).digest('hex');

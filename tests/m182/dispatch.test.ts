@@ -1,0 +1,372 @@
+import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
+import type * as Evidence from '../../packages/storage-local/src/evidence.ts';
+import { afterEach, it, expect, vi } from 'vitest';
+import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { activity, events, recovery } from '../../packages/storage-local/src/developer/views.ts';
+import { initialize } from '../../packages/storage-local/src/index.ts';
+import { openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
+import { access } from '../../packages/storage-local/src/developer/plans.ts';
+import type { Session } from '../../packages/storage-local/src/ledger.ts';
+import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
+
+// Test-only capture metadata. No import, producer, browser grant or real pin.
+// The installed journeys separately use authenticated evidence with no doubles.
+// Exercise the real plan, SQLite journal, owner checks, locks and cancellation.
+const input = vi.hoisted(() => ({
+  fixture: false,
+  imported: false,
+  unknownSigner: false,
+  project: 'checkout' as 'checkout' | 'reservation',
+  source: 'local',
+  definition: 'checkout' as 'checkout' | 'reservation',
+  manifest: 'a'.repeat(64),
+}));
+vi.mock('../../packages/storage-local/src/evidence.ts', async (original) => ({
+  ...(await original<typeof Evidence>()),
+  find: (s: Session, id: string) => ({
+    id,
+    fixture: input.fixture,
+    imported: input.imported,
+    project: projects.checkout.definition.projectId,
+    signer: input.unknownSigner ? '0'.repeat(64) : s.ring.signer.id,
+    manifest: input.manifest,
+    policy: 'b'.repeat(64),
+    parts: [],
+  }),
+  verifyCapture: async () => ({
+    attempt: { origin: { kind: input.source } },
+    policy: { project: input.project },
+  }),
+}));
+vi.mock('../../packages/storage-local/src/restore/profiles.ts', async (original) => {
+  const real = await original<typeof Profiles>();
+  return { ...real, profile: async () => real.projects[input.definition] };
+});
+
+const dirs: string[] = [];
+const original = { ...input };
+afterEach(() => {
+  vi.useRealTimers();
+  Object.assign(input, original);
+  for (const dir of dirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+    expect(existsSync(dir)).toBe(false);
+  }
+});
+const idle = () => {
+  throw Error('No native execution expected');
+};
+const outcome = { success: idle, failure: idle };
+const create = async (capture = randomUUID()) => {
+  const dir = mkdtempSync(join(tmpdir(), 'm182-dispatch-'));
+  dirs.push(dir);
+  const store = { home: join(dir, 'vault'), provider: 'disposable' as const };
+  await initialize(store, async () => true);
+  const pick = { project: 'checkout' as const, capture };
+  const open = () => openDispatch(store, pick, outcome);
+  const native = await open();
+  const session = randomUUID();
+  const pin = { action: 'pin' as const, subject: null, sequence: 0, session };
+  const audit = () =>
+    access(store, false, async (s) => ({
+      head: s.state.hash,
+      pins: s.state.pins.size,
+      original: s.state.captures.size,
+      claims: s.state.ops.size,
+      epoch: s.ring.epoch,
+    }));
+  const before = await audit();
+  expect(before).toMatchObject({ pins: 0, original: 0, claims: 0 });
+  return { store, pick, open, native, pin, audit, before };
+};
+it('Q4 denies foreign metadata at open, invalidates changed trust at read, and retains the original fence', async () => {
+  const { pick, store, native, open, audit, before } = await create();
+  const checked = await native.check();
+  expect(checked).toMatchObject({ project: 'checkout', reason: 'ready' });
+  for (const override of [
+    { fixture: true },
+    { imported: true },
+    { unknownSigner: true },
+    { source: 'github-actions' },
+    { project: 'reservation' },
+    { definition: 'reservation' },
+  ]) {
+    Object.assign(input, override);
+    await expect(open()).rejects.toMatchObject({ reason: 'denied' });
+    Object.assign(input, original);
+  }
+  await expect(openDispatch(store, { ...pick, capture: 'bad' }, outcome)).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  await expect(
+    openDispatch(store, { ...pick, project: 'reservation' }, outcome),
+  ).rejects.toMatchObject({ reason: 'denied' });
+  input.manifest = 'f'.repeat(64);
+  for (const query of [native.check, native.list, () => native.read(randomUUID())]) {
+    await expect(query()).rejects.toMatchObject({ reason: 'revoked' });
+  }
+  Object.assign(input, original);
+  expect(await native.check()).toEqual(checked);
+  expect(await native.list()).toEqual([]);
+  expect(await audit()).toEqual(before);
+});
+it('Q4 and Q6 isolate identical names and targets in two libraries, reject substituted keys and consume only one queue position', async () => {
+  const { native, pick, store, pin, audit, before } = await create();
+  const other = await create(pick.capture);
+  const sibling = await openDispatch(store, { ...pick, capture: randomUUID() }, outcome);
+  const ticket = await native.prepare(pin);
+  const { request } = ticket;
+  const guard = vi.fn();
+  expect(await native.lookup(request, pin.session)).toBeUndefined();
+  await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'denied' });
+  const queued = await ticket.claim(true, guard);
+  expect(queued).toMatchObject({
+    state: 'queued',
+    receipt: null,
+    cancellable: true,
+    operation: request.operation,
+  });
+  await expect(ticket.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+  expect(guard).toHaveBeenCalledOnce();
+  expect(await native.lookup(request, pin.session)).toEqual(queued);
+  for (const key of ['plan', 'submission', 'reference'] as const) {
+    const changed = { ...request, [key]: key === 'reference' ? 'not-matching' : randomUUID() };
+    await expect(native.lookup(changed, pin.session)).rejects.toMatchObject({ reason: 'conflict' });
+  }
+  await expect(native.lookup(request, randomUUID())).rejects.toMatchObject({ reason: 'conflict' });
+  for (const outsider of [other.native, sibling]) {
+    expect(await outsider.list()).toEqual([]);
+    expect(await outsider.lookup(request, pin.session)).toBeUndefined();
+    for (const id of [request.operation, randomUUID()])
+      await expect(outsider.read(id)).rejects.toMatchObject({ reason: 'unavailable' });
+  }
+  expect(await native.list()).toEqual([queued]);
+  expect((await native.check()).reason).toBe('pending');
+  await expect(native.prepare(pin)).rejects.toMatchObject({ reason: 'conflict' });
+  await ticket.withdraw();
+  await ticket.withdraw();
+  const row = await native.read(request.operation);
+  expect(row.status).toMatchObject({
+    state: 'abandoned',
+    receipt: { id: request.operation, result: 'cancelled', exit: 130 },
+  });
+  expect(row.events).toHaveLength(1);
+  expect(await native.list()).toEqual([row.status]);
+  expect(await other.audit()).toEqual(other.before);
+  expect(await audit()).toEqual(before);
+});
+it('Q5 retains distinct signed negative decisions without allowing either to authorize a native start', async () => {
+  const { native, pin, audit, before } = await create();
+  const guard = vi.fn();
+  await expect(native.prepare({ ...pin, session: 'invalid' })).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  await expect(native.prepare({ ...pin, subject: randomUUID() })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  await expect(native.prepare({ ...pin, sequence: 1 })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  for (const answer of [false, 'expired'] as const) {
+    const ticket = await native.prepare(pin);
+    const id = ticket.request.operation;
+    const phase = answer === 'expired' ? 'expired' : 'denied';
+    const status = await ticket.claim(answer, guard);
+    expect(status).toMatchObject({
+      state: phase,
+      receipt: { id, reason: phase, result: 'failed', exit: answer === 'expired' ? 6 : 3 },
+    });
+    expect((await native.read(id)).status).toEqual(status);
+    await expect(native.lookup(ticket.request, pin.session)).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'denied' });
+    await expect(ticket.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+  }
+  expect(guard).not.toHaveBeenCalled();
+  expect(await native.list()).toHaveLength(2);
+  expect(await audit()).toEqual(before);
+});
+it('Q8 requires a separate cancellation, rejects stale and delayed claims, and preserves both receipts', async () => {
+  const { native, pin, open, audit, before } = await create();
+  const queued = await native.prepare(pin);
+  const guard = vi.fn();
+  const subject = queued.request.operation;
+  await queued.claim(true, guard);
+  const cancel = { ...pin, action: 'cancel' as const, subject };
+  await expect(native.prepare({ ...cancel, subject: null })).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  await expect(native.prepare({ ...cancel, subject: randomUUID() })).rejects.toMatchObject({
+    reason: 'unavailable',
+  });
+  await expect(native.prepare({ ...cancel, sequence: 1 })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  await expect(native.prepare({ ...cancel, action: 'reconcile' })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  const first = await native.prepare(cancel);
+  const late = await native.prepare(cancel);
+  const abort = vi.fn(() => {
+    throw new Error('stale-terminal');
+  });
+  await expect(first.claim(true, abort)).rejects.toThrow(/^stale-terminal$/);
+  expect(abort).toHaveBeenCalledOnce();
+  expect((await native.read(subject)).status.state).toBe('queued');
+  expect(await native.list()).toHaveLength(1);
+  const decision = await late.claim(true, guard);
+  expect(decision).toMatchObject({
+    state: 'complete',
+    action: 'cancel',
+    subject,
+    receipt: { id: late.request.operation, exit: 0 },
+  });
+  expect(guard).toHaveBeenCalledTimes(3);
+  await expect(first.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+  await expect(queued.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+  const after = await open();
+  const { status, events } = await after.read(subject);
+  expect(status).toMatchObject({
+    state: 'cancelled',
+    receipt: { id: subject, result: 'cancelled', exit: 130 },
+    cancellable: false,
+  });
+  expect(events).toEqual([
+    expect.objectContaining({ stage: 'finished', terminal: true, sequence: 1 }),
+  ]);
+  expect((await after.read(late.request.operation)).status).toEqual(decision);
+  expect(await after.list()).toEqual([decision, status]);
+  expect(guard).toHaveBeenCalledTimes(3);
+  expect(await audit()).toEqual(before);
+});
+it('Q6 expires a waiting claim and recovers an abandoned queue without executing a pin', async () => {
+  const { native, pin, audit, before } = await create();
+  const guard = vi.fn();
+  const waiting = await native.prepare(pin);
+  const queued = await native.prepare(pin);
+  await queued.claim(true, guard);
+  const subject = queued.request.operation;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Math.max(queued.challenge.expires, waiting.challenge.expires));
+  await expect(waiting.claim(true, guard)).rejects.toMatchObject({ reason: 'expired' });
+  expect((await native.check()).reason).toBe('hold');
+  expect((await native.read(subject)).status).toMatchObject({
+    state: 'uncertain',
+    recoverable: true,
+    receipt: null,
+    cancellable: false,
+  });
+  await expect(native.prepare({ ...pin, action: 'cancel', subject })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  const reconcile = await native.prepare({ ...pin, action: 'reconcile', subject });
+  expect(reconcile.challenge.subject).toMatchObject({ id: subject, disposition: 'absent' });
+  const done = await reconcile.claim(true, guard);
+  expect(done).toMatchObject({
+    action: 'reconcile',
+    subject,
+    state: 'complete',
+    receipt: { result: 'complete', exit: 0 },
+  });
+  expect((await native.read(subject)).status).toMatchObject({
+    state: 'abandoned',
+    receipt: { exit: 130, reason: 'cancelled' },
+  });
+  await expect(reconcile.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+  expect(await native.list()).toHaveLength(2);
+  expect(guard).toHaveBeenCalledTimes(2);
+  expect((await native.check()).reason).toBe('ready');
+  expect(await audit()).toEqual(before);
+});
+it('Q4 rejects changed filters, operation, principal and expired cursors before returning another record', async () => {
+  const { native, store, pin, pick, audit, before } = await create();
+  const independent = await create(pick.capture);
+  const guard = vi.fn();
+  for (let i = 0; i < 3; i++) await (await native.prepare(pin)).claim(false, guard);
+  const project = projects.checkout.definition.projectId;
+  const scoped = (cursor?: string) =>
+    activity(store, 'operation', {
+      project,
+      limit: 1,
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+  const first = await scoped();
+  const token = first.next!;
+  expect(first.total).toBe(3);
+  expect(first.items).toHaveLength(1);
+  expect(typeof token).toBe('string');
+  const second = await scoped(token);
+  expect(second.items[0]!.id).not.toBe(first.items[0]!.id);
+  expect((await scoped(second.next!)).next).toBeNull();
+  expect(await activity(store, 'grant')).toEqual({ items: [], next: null, total: 0 });
+  expect(
+    await activity(store, 'operation', { project: projects.reservation.definition.projectId }),
+  ).toEqual({ items: [], next: null, total: 0 });
+  for (const limit of [0, 51, 1.5])
+    await expect(activity(store, 'operation', { limit })).rejects.toMatchObject({
+      reason: 'unsupported',
+    });
+  for (const cursor of [
+    'bad',
+    'x'.repeat(513),
+    token.slice(0, -1) + (token.endsWith('f') ? 'a' : 'f'),
+  ]) {
+    await expect(scoped(cursor)).rejects.toThrow(/^cursor$/);
+  }
+  await expect(activity(store, 'grant', { project, limit: 1, cursor: token })).rejects.toThrow(
+    /^cursor$/,
+  );
+  await expect(activity(store, 'operation', { project, limit: 2, cursor: token })).rejects.toThrow(
+    /^cursor$/,
+  );
+  await expect(activity(store, 'operation', { limit: 1, cursor: token })).rejects.toThrow(
+    /^cursor$/,
+  );
+  await expect(
+    activity(independent.store, 'operation', { project, limit: 1, cursor: token }),
+  ).rejects.toThrow(/^cursor$/);
+  const id = first.items[0]!.id;
+  const one = await events(store, id);
+  expect(one.events).toHaveLength(1);
+  expect(one.events[0]).toMatchObject({ terminal: true, operation: id, stream: id });
+  expect((await events(store, id, one.cursor)).events).toEqual([]);
+  await expect(events(store, second.items[0]!.id, one.cursor)).rejects.toThrow(/^cursor$/);
+  await expect(events(independent.store, id)).rejects.toMatchObject({ reason: 'unavailable' });
+  await expect(recovery(store, id)).rejects.toThrow(/^already-finished$/);
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.now() + 300001);
+  await expect(scoped(token)).rejects.toThrow(/^expired-cursor$/);
+  await expect(events(store, id, one.cursor)).rejects.toThrow(/^expired-cursor$/);
+  expect(guard).not.toHaveBeenCalled();
+  expect((await native.list()).length).toBe(3);
+  expect(await audit()).toEqual(before);
+  expect(await independent.audit()).toEqual(independent.before);
+});
+it('Q4 invalidates signed list cursors after a journal change without advancing the evidence head', async () => {
+  const { store, native, pin, audit, before } = await create();
+  const guard = vi.fn();
+  for (let i = 0; i < 2; i++) await (await native.prepare(pin)).claim(false, guard);
+  const load = () => activity(store, 'operation', { limit: 1 });
+  const page = await load();
+  const ticket = await native.prepare(pin);
+  await ticket.claim(true, guard);
+  await expect(activity(store, 'operation', { limit: 1, cursor: page.next! })).rejects.toThrow(
+    /^cursor$/,
+  );
+  await expect(recovery(store, ticket.request.operation)).rejects.toThrow(/^outcome-unknown$/);
+  const fresh = await load();
+  expect(fresh.total).toBe(3);
+  expect(fresh.items[0]).toMatchObject({ status: 'pending', id: ticket.request.operation });
+  await ticket.withdraw();
+  await expect(activity(store, 'operation', { limit: 1, cursor: fresh.next! })).rejects.toThrow(
+    /^cursor$/,
+  );
+  const ended = await load();
+  expect(ended.items[0]).toMatchObject({ status: 'cancelled', id: ticket.request.operation });
+  expect(guard).toHaveBeenCalledOnce();
+  expect(await audit()).toEqual(before);
+});

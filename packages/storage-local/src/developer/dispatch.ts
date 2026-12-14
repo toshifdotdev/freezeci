@@ -30,7 +30,8 @@ import {
   type Dispatch,
   type OwnerStamp,
 } from './records.js';
-import type { Session } from '../ledger.js';
+import { projectSnapshot, type Session } from '../ledger.js';
+import { homePath } from '../files.js';
 
 type Selection = { project: keyof typeof projects; capture: string };
 type Scoped = Activity & { owner: OwnerStamp; dispatch: Dispatch };
@@ -461,8 +462,10 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
     if (a.trust !== initial.trust) fail('revoked');
     return a;
   }
+  const snapshot = <T>(project: (s: Session) => T) =>
+    projectSnapshot(homePath(o.home), o.provider, project);
   function check() {
-    return access(o, false, async (s) => {
+    return snapshot((s) => {
       const a = current(s);
       return {
         trust: a.trust,
@@ -472,9 +475,9 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       };
     });
   }
-  const list = () => access(o, false, async (s) => inspect(s, current(s)).list);
+  const list = () => snapshot((s) => inspect(s, current(s)).list);
   const read = (id: string) =>
-    access(o, false, async (s) => {
+    snapshot((s) => {
       const r = byId(s, current(s), id);
       const status = expose(s, r);
       const events = r.events.map((n) => {
@@ -510,7 +513,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
     return expose(s, item);
   }
   const lookup = (request: DispatchRequest, session: string) =>
-    access(o, false, async (s) => existing(s, current(s), request, session));
+    snapshot((s) => existing(s, current(s), request, session));
   async function prepare(intent: Intent) {
     const i = structuredClone(intent);
     if (!Id.safeParse(i.session).success || !['pin', 'cancel', 'reconcile'].includes(i.action))
@@ -523,7 +526,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       i.action === 'pin'
         ? await proposeChange(o, { command: 'pin', target: pick.capture }, operation)
         : null;
-    const { a, subject } = await access(o, false, async (s) => {
+    const { a, subject } = await snapshot((s) => {
       const a = current(s);
       if (p) {
         validate(s, p);
