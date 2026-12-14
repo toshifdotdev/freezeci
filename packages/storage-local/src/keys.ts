@@ -75,7 +75,9 @@ export function fresh() {
     wrapping: { '1': secret().toString('hex') } as Record<string, string>,
   };
 }
-export type Ring = ReturnType<typeof fresh>;
+export type Ring = ReturnType<typeof fresh> & {
+  exchange?: { exporter: ReturnType<typeof pair>; identity: string; recipient: string };
+};
 export function rotate(r: Ring, kind: 'signing' | 'encryption') {
   if (kind === 'signing') {
     const signer = pair();
@@ -103,7 +105,7 @@ export function validateRing(r: Ring) {
       fail('untrusted');
   }
   if (r.public[r.signer.id] !== r.signer.pub) fail('untrusted');
-  for (const pair of [r.ledger, r.signer]) {
+  for (const pair of [r.ledger, r.signer, ...(r.exchange ? [r.exchange.exporter] : [])]) {
     const test = secret();
     if (
       sha(Buffer.from(pair.pub, 'hex')) !== pair.id ||

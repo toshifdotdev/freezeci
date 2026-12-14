@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { Exchange, exchangeCommands, exchangeQueries } from './exchange.js';
 import { Study, studyCommands, studyIndex } from './study.js';
 import { Id, Hash } from './identity.js';
 
@@ -29,6 +30,7 @@ export const sample = z.strictObject({
   shard: z.string().regex(/^[a-z0-9-]{1,24}$/),
 });
 export const Change = z.union([
+  Exchange,
   Study,
   sample,
   z.strictObject({
@@ -186,6 +188,8 @@ export type SetupReview = {
 export type Confirm = (review: SetupReview) => Promise<boolean>;
 
 export const inventoryCommands = [
+  ...exchangeCommands,
+  ...exchangeQueries,
   ...studyCommands,
   ...studyIndex,
   'help',

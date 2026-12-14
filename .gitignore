@@ -29,3 +29,7 @@ coverage/
 *.partial
 *.catalog
 *.building
+
+*.freezeci
+*.freezeci-report
+*.exchange/

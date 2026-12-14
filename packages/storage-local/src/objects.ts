@@ -51,6 +51,7 @@ export async function store(
   stream: Source,
   operation: string,
   streaming = false,
+  created?: (fd: number, file: string) => void,
 ) {
   const obj = {
     ...descriptor,
@@ -72,6 +73,7 @@ export async function store(
     wire.update(encrypted);
   }
   try {
+    created?.(fd, obj.file);
     for await (const chunk of stream) {
       if (
         !(chunk instanceof Uint8Array) ||
@@ -142,19 +144,18 @@ export function promote(root: string, entry: BlobRef, op: string) {
   sync(join(root, 'objects'));
   sync(join(root, 'staging'));
 }
-export function verifyObject(
+export function* plaintext(
   root: string,
   r: Ring,
   obj: BlobRef,
   path = join(root, 'objects', obj.file),
-  inspectBlock?: (plain: Buffer) => void,
 ) {
   const key = unseal(wrapping(r, obj.epoch), Buffer.from(obj.wrapped, 'hex'), context(obj));
   const total = sizeOnDisk(obj.size);
   const h = openInput(path, total);
   const digest = createHash('sha256'),
     wire = createHash('sha256');
-  const out: Buffer[] = [];
+
   try {
     if (h.size !== total || obj.size > 200000000 || (obj.role === 'manifest' && obj.size > 262144))
       fail('corrupt');
@@ -167,17 +168,29 @@ export function verifyObject(
       wire.update(data);
       const plain = unseal(key, data, frameContext(obj) + '/' + i++ + '/' + Number(final));
       digest.update(plain);
-      if (!final) inspectBlock?.(plain);
-      if (obj.role === 'manifest') out.push(plain);
-      else plain.fill(0);
+      if (!final) yield plain;
       if (final) break;
       remain -= n;
     }
     h.check();
     if (digest.digest('hex') !== obj.hash || wire.digest('hex') !== obj.wire) fail('corrupt');
-    return Buffer.concat(out);
   } finally {
     key.fill(0);
     closeSync(h.fd);
   }
+}
+export function verifyObject(
+  root: string,
+  r: Ring,
+  obj: BlobRef,
+  path?: string,
+  inspectBlock?: (plain: Buffer) => void,
+) {
+  const out: Buffer[] = [];
+  for (const bytes of plaintext(root, r, obj, path)) {
+    inspectBlock?.(bytes);
+    if (obj.role === 'manifest') out.push(bytes);
+    else bytes.fill(0);
+  }
+  return Buffer.concat(out);
 }

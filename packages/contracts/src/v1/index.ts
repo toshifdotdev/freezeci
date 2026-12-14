@@ -11,6 +11,7 @@ export * from './errors.js';
 export * from './events.js';
 export * from './developer.js';
 export * from './study.js';
+export * from './exchange.js';
 export * from './identity.js';
 export * from './manifest.js';
 export * from './operation.js';

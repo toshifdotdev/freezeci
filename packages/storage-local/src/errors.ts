@@ -1,4 +1,21 @@
 export const actions = {
+  'age-required':
+    'Install the supported Ubuntu age and age-keygen tools. Plaintext export is disabled.',
+  recipient:
+    'Check the selected age recipient and the intact encrypted header. Keep secret keys private.',
+  authentication: 'Check the complete encrypted file and recipient. Authentication failed.',
+  'archive-limit': 'Check the supported size, frame, depth and processing limits.',
+  'archive-format': 'Use a supported, canonical investigation archive. Reports cannot be adopted.',
+  'archive-truncated': 'Obtain the entire file. No partial adoption is allowed.',
+  'archive-trailing': 'Reject appended data and obtain the original encrypted file.',
+  'archive-duplicate': 'Reject repeated roles and component identifiers.',
+  'archive-component': 'Verify required components against the signed original.',
+  'archive-digest': 'Obtain unchanged manifest and component bytes from the approved producer.',
+  exporter: 'Independently confirm the export key, signature and project scope.',
+  producer: 'Check the original producer pin, signature and attempt attestation.',
+  destination: 'Select an unused private exchange file in the protected sibling directory.',
+  protected: 'Review retained references, working copies and pending operations before cleanup.',
+  ownership: 'Verify resource identity, owner and dependencies before recovery.',
   unsafe:
     'Use a private owner-only directory outside the checkout on a supported local Linux filesystem.',
   unavailable:
@@ -53,7 +70,18 @@ export function problem(error: unknown) {
       ? 130
       : ['busy', 'conflict', 'pinned', 'expired'].includes(reason)
         ? 6
-        : ['untrusted', 'unsafe', 'denied', 'locked', 'revoked'].includes(reason)
+        : [
+              'untrusted',
+              'unsafe',
+              'denied',
+              'locked',
+              'revoked',
+              'recipient',
+              'exporter',
+              'producer',
+              'ownership',
+              'authentication',
+            ].includes(reason)
           ? 3
           : reason === 'unsupported'
             ? 2
