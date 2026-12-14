@@ -10,6 +10,7 @@ import {
   fresh,
   signature,
   authenticated,
+  verifier,
   encodeRing,
   decodeRing,
   descriptor,
@@ -228,6 +229,7 @@ export function append(s: Session, event: Event, keysChanged = false, atomicChan
 }
 function replay(db: DatabaseSync, ring: Ring, id: string, head: string) {
   const state = empty();
+  const check = verifier(ring.ledger.pub);
   for (const row of db.prepare('SELECT seq, data, sig FROM ledger ORDER BY seq').iterate()) {
     if (
       row.seq !== state.seq + 1 ||
@@ -237,7 +239,7 @@ function replay(db: DatabaseSync, ring: Ring, id: string, head: string) {
     )
       fail('corrupt');
     const record = body(id, row.seq, state.hash, row.data);
-    if (!authenticated(ring.ledger.pub, record, String(row.sig))) fail('untrusted');
+    if (!check(record, String(row.sig))) fail('untrusted');
     const e: Event = JSON.parse(row.data);
     advance(state, e);
     state.seq++;

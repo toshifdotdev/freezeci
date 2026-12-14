@@ -66,17 +66,25 @@ export function signature(pk: string, data: Buffer) {
     createPrivateKey({ key: Buffer.from(pk, 'hex'), format: 'der', type: 'pkcs8' }),
   ).toString('hex');
 }
-export function authenticated(pub: string, bytes: Buffer, sig: string) {
+// A ledger replay or activity scan may reuse the parsed public key within
+// that traversal only. Always verify the signature of each individual row.
+export function verifier(pub: string): (bytes: Buffer, sig: string) => boolean {
   try {
     const key = createPublicKey({ key: Buffer.from(pub, 'hex'), format: 'der', type: 'spki' });
-    return (
-      key.asymmetricKeyType === 'ed25519' &&
-      /^[0-9a-f]{128}$/.test(sig) &&
-      verify(null, bytes, key, Buffer.from(sig, 'hex'))
-    );
+    if (key.asymmetricKeyType !== 'ed25519') return () => false;
+    return (bytes, sig) => {
+      try {
+        return /^[0-9a-f]{128}$/.test(sig) && verify(null, bytes, key, Buffer.from(sig, 'hex'));
+      } catch {
+        return false;
+      }
+    };
   } catch {
-    return false;
+    return () => false;
   }
+}
+export function authenticated(pub: string, bytes: Buffer, sig: string) {
+  return verifier(pub)(bytes, sig);
 }
 export function fresh() {
   const signer = pair();

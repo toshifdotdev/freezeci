@@ -159,6 +159,21 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('End session').click();
           await input.waitFor();
           assert.equal(fixture.tally().changes, 1);
+          // A different tab lifetime must not retain selection or approval.
+          // Exercise real events on the synthetic host, without a new write.
+          fixture.records.clear();
+          await input.fill(host.issue());
+          await input.press('Enter');
+          await expect(page.getByText(/No records on this page/)).toBeVisible();
+          await expect(review).toHaveCount(0);
+          await expect(outcome).toHaveCount(0);
+          await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
+          await expect(input).toBeVisible();
+          await expect(input).toHaveValue('');
+          await expect(button('Review pin')).toHaveCount(0);
+          assert.deepEqual(fixture.requests, [pending]);
+          host.all();
+          assert.deepEqual(host.ids(), []);
         } else {
           await button('Open details').click();
           const dialog = page.getByRole('dialog');

@@ -129,8 +129,8 @@ function tests() {
     assert.equal(fresh, manifest.added);
     assert.equal(data.numTotalTests, old + fresh);
     assert.equal(data.numPassedTests, old + fresh);
-    assert.equal(data.numTotalTestSuites, 53);
-    assert.equal(data.numPassedTestSuites, 53);
+    assert.equal(data.numTotalTestSuites, 54);
+    assert.equal(data.numPassedTestSuites, 54);
     for (const tag of [
       'numPendingTests',
       'numFailedTests',
@@ -203,7 +203,7 @@ try {
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
       once(/^M182 coverage gates 110 0$/);
-      once(/^M182 coverage tests 331 0$/);
+      once(/^M182 coverage tests 339 0$/);
     }
   }
 } finally {

@@ -10,12 +10,13 @@ import {
   append,
   type Session,
 } from '../../packages/storage-local/dist/ledger.js';
-import { unlock, signature, sha } from '../../packages/storage-local/dist/keys.js';
+import { unlock, signature, sha, verifier } from '../../packages/storage-local/dist/keys.js';
 import { transaction } from '../../packages/storage-local/dist/database.js';
 import {
   put,
   get,
   history,
+  scan,
   brief,
   mark,
   capacity,
@@ -301,6 +302,54 @@ it('Q6 keeps the activity witness and ledger head stable until a status projecti
       transaction(writer.db, () => writer.db.exec("UPDATE ledger SET sig='invalid' WHERE seq=1"));
       await expect(read()).rejects.toMatchObject({ reason: 'untrusted' });
       expect(writer.state.pins.size).toBe(0);
+    });
+  });
+});
+
+it('Q6 keeps verification specific to the ledger key, bytes and signature across rows', async () => {
+  await vault(async (open) => {
+    await open((s) => {
+      const a = sample(s),
+        b = sample(s);
+      transaction(s.db, () => put(s, a));
+      transaction(s.db, () => put(s, b));
+      const first = Buffer.from('first'),
+        second = Buffer.from('second');
+      const check = verifier(s.ring.ledger.pub);
+      const sig = signature(s.ring.ledger.private, first);
+      expect(check(first, sig)).toBe(true);
+      expect(check(first, sig.slice(1))).toBe(false);
+      expect(check(second, sig)).toBe(false);
+      expect(check(first, signature(s.ring.signer.private, first))).toBe(false);
+      expect(verifier('bad')(first, sig)).toBe(false);
+      expect(check(second, signature(s.ring.ledger.private, second))).toBe(true);
+      const saved = s.ring.ledger.pub;
+      const iterator = scan(s);
+      try {
+        expect(iterator.next().value).toEqual(b);
+        s.ring.ledger.pub = s.ring.signer.pub;
+        expect(() => iterator.next()).toThrow(/^untrusted$/);
+      } finally {
+        s.ring.ledger.pub = saved;
+        iterator.return(undefined);
+      }
+      // Keep the key fixed. A valid signature over other bytes cannot
+      // authorize the second row after the first row passed.
+      s.db.exec('BEGIN IMMEDIATE');
+      try {
+        const changed = s.db.prepare('UPDATE activity SET proof=? WHERE id=?').run(sig, a.id);
+        expect(changed.changes).toBe(1);
+        const corrupt = scan(s);
+        try {
+          expect(corrupt.next().value).toEqual(b);
+          expect(() => corrupt.next()).toThrow(/^untrusted$/);
+        } finally {
+          corrupt.return(undefined);
+        }
+      } finally {
+        s.db.exec('ROLLBACK');
+      }
+      expect(history(s)).toEqual([b, a]);
     });
   });
 });

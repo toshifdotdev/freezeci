@@ -9,7 +9,7 @@ import {
   type Response,
 } from '@freezeci/contracts/v1';
 import { transaction } from '../database.js';
-import { sha, authenticated, signature, descriptor } from '../keys.js';
+import { sha, verifier, signature, descriptor } from '../keys.js';
 import { protect, type Session } from '../ledger.js';
 import { fail } from '../errors.js';
 
@@ -98,11 +98,15 @@ function bytes(s: Session, data: string, dispatch = false) {
 function table(s: Session) {
   return !!s.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").get();
 }
-function decode(s: Session, id: string, row: Record<string, unknown>): RecordValue {
+function decode(
+  s: Session,
+  id: string,
+  row: Record<string, unknown>,
+  check = verifier(s.ring.ledger.pub),
+): RecordValue {
   if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 524288) fail('untrusted');
-  const paired = !authenticated(s.ring.ledger.pub, bytes(s, row.data), String(row.proof));
-  if (paired && !authenticated(s.ring.ledger.pub, bytes(s, row.data, true), String(row.proof)))
-    fail('untrusted');
+  const paired = !check(bytes(s, row.data), String(row.proof));
+  if (paired && !check(bytes(s, row.data, true), String(row.proof))) fail('untrusted');
   const value = JSON.parse(row.data) as RecordValue;
   if (
     paired !== (value.kind === 'operation' && !!value.dispatch) ||
@@ -124,11 +128,14 @@ export function get(s: Session, id: string) {
 export function* scan(s: Session) {
   if (!table(s)) return;
   let count = 0;
+  const pub = s.ring.ledger.pub;
+  const check = verifier(pub);
   for (const row of s.db
     .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 4097')
     .iterate()) {
     if (++count > 4096) fail('quota');
-    yield decode(s, String(row.id), row);
+    if (s.ring.ledger.pub !== pub) fail('untrusted');
+    yield decode(s, String(row.id), row, check);
   }
 }
 function active(r: RecordValue) {

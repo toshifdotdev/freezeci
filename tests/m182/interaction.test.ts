@@ -232,3 +232,88 @@ it('Q2 and Q4 close on malformed protected metadata during a write or stream wit
     vi.useRealTimers();
   }
 });
+
+it('Q4 distinguishes refreshable refusal from lost authority and erases the previous record on both paths', async () => {
+  const { ui, port, last, reset, received } = create();
+  const original = row();
+  port.status.mockResolvedValue(original);
+  await ui.pair('synthetic');
+  for (const [status, message] of [
+    [429, 'service is busy'],
+    [422, 'Check capacity'],
+    [409, 'record changed'],
+  ] as const) {
+    port.list.mockResolvedValueOnce({ items: [original], next: null });
+    await ui.refresh();
+    await ui.select(original.operation);
+    expect(last().selected).toEqual(original);
+    port.preview.mockRejectedValueOnce(new wire.Refused(status));
+    await ui.plan(null);
+    expect(last()).toMatchObject({
+      plan: null,
+      selected: null,
+      page: { items: [], next: null },
+      working: false,
+    });
+    expect(last().message).toContain(message);
+    expect(reset).not.toHaveBeenCalled();
+  }
+  port.list.mockRejectedValueOnce(new wire.Refused(503));
+  await ui.refresh();
+  expect(reset).toHaveBeenCalledExactlyOnceWith(
+    'Session closed. Pair again to check the latest records.',
+  );
+  const before = received.length;
+  await ui.plan(null);
+  await ui.submit();
+  expect(received).toHaveLength(before);
+  expect(port.preview).toHaveBeenCalledTimes(3);
+  expect(port.submit).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('Q7 rechecks an authenticated status after a terminal event and never infers success from that event', async () => {
+  const { ui, port, item, last } = create();
+  const unresolved: Wire['Status'] = {
+    ...item,
+    cancellable: false,
+    recoverable: true,
+    state: 'uncertain',
+    sequence: 1,
+  };
+  port.status.mockResolvedValueOnce(item).mockResolvedValueOnce(unresolved);
+  port.list
+    .mockResolvedValueOnce({ items: [item], next: null })
+    .mockResolvedValueOnce({ items: [unresolved], next: null });
+  const frame: Wire['Frame'] = {
+    v: 1,
+    operation: item.operation,
+    stream: item.operation,
+    sequence: 1,
+    elapsedMs: 1,
+    cursor: 'f'.repeat(64),
+    terminal: true,
+    stage: 'finished',
+    receiptId: item.operation,
+  };
+  const bytes = new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n');
+  const stream = new ReadableStream<Uint8Array>({
+    start(c) {
+      c.enqueue(bytes.subarray(0, 12));
+      c.enqueue(bytes.subarray(12));
+      c.close();
+    },
+  });
+  port.watch.mockResolvedValueOnce(stream);
+  await ui.pair('synthetic');
+  await ui.select(item.operation);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(port.status.mock.calls.map((v) => v[0])).toEqual([item.operation, item.operation]);
+  expect(last()).toMatchObject({ selected: unresolved, page: { items: [unresolved] } });
+  expect(last().message).toContain('Outcome unconfirmed');
+  expect(port.watch).toHaveBeenCalledOnce();
+  expect(stream.locked).toBe(false);
+  expect(port.submit).not.toHaveBeenCalled();
+  ui.stop();
+  expect(vi.getTimerCount()).toBe(0);
+});

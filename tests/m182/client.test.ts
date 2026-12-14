@@ -315,3 +315,89 @@ it('Q2 distinguishes an invalid or interrupted refusal from a genuinely interrup
   expect(t.requests.slice(2)).toEqual(Array(4).fill('POST /local/v1/operations'));
   t.life.abort();
 });
+
+it('Q4 refuses contradictory capabilities without replacing the last scoped lease or writing', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const deadline = t.api.deadline();
+  const view = randomUUID();
+  t.tick(10);
+  for (const mismatch of [
+    { views: [randomUUID()] },
+    { canPin: false },
+    { now: cap.expires },
+    { idleUntil: cap.now },
+    { idleUntil: cap.expires + 1 },
+    { nonces: [key(1), key(1)] },
+  ]) {
+    t.send({ ...cap, views: [view], epoch: key(19), ...mismatch });
+    await refused(t.api.renew([view]));
+    expect(t.api.epoch()).toBe(cap.epoch);
+    expect(t.api.deadline()).toBe(deadline);
+  }
+  const rotated = { ...cap, views: [view], epoch: key(10), idleUntil: cap.now + 3 };
+  t.send(rotated);
+  expect(await t.api.renew([view])).toEqual(rotated);
+  expect(t.api.deadline()).toBe(13);
+  t.tick(3);
+  await refused(t.api.list(), 401);
+  expect(t.writes).toEqual([]);
+  t.life.abort();
+});
+
+it('Q5 and Q8 bind decision changes and cancellations to the same subject and the same request', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const subject = randomUUID();
+  const plan: Wire['Plan'] = {
+    operation: randomUUID(),
+    plan: randomUUID(),
+    submission: randomUUID(),
+    subject,
+    decision: 'waiting',
+    reference: '0123456789ab',
+    expires: 300000,
+    action: 'cancel',
+  };
+  const body = { target: cap.target, epoch: cap.epoch, sequence: 1 };
+  t.send({ ...plan, action: 'reconcile' });
+  await refused(t.api.cancel(subject, body));
+  t.send({ ...plan, subject: randomUUID() });
+  await refused(t.api.cancel(subject, body));
+  t.send(plan);
+  expect(await t.api.cancel(subject, body)).toEqual(plan);
+  await refused(t.api.submit(plan));
+  const approved: Wire['Plan'] = { ...plan, decision: 'approved' };
+  for (const change of [
+    { plan: randomUUID() },
+    { operation: randomUUID() },
+    { submission: randomUUID() },
+    { subject: randomUUID() },
+    { action: 'reconcile' },
+    { expires: plan.expires + 1 },
+    { reference: '0123456789ac' },
+  ]) {
+    t.send({ ...approved, ...change });
+    await refused(t.api.decision(plan));
+  }
+  t.send(approved);
+  expect(await t.api.decision(plan)).toEqual(approved);
+  const receipt = row();
+  t.send(
+    {
+      ...receipt,
+      action: 'cancel',
+      subject: randomUUID(),
+      operation: plan.operation,
+      receipt: { ...receipt.receipt!, id: plan.operation },
+    },
+    202,
+  );
+  await refused(t.api.submit(approved));
+  const calls = t.requests.length;
+  await refused(t.api.cancel(subject, body));
+  expect(t.requests).toHaveLength(calls);
+  expect(t.writes).toEqual(cap.nonces);
+  expect(t.requests.filter((r) => r === 'POST /local/v1/operations')).toHaveLength(1);
+  t.life.abort();
+});
