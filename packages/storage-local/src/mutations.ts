@@ -1,3 +1,4 @@
+import { custody } from './retention.js';
 import { join } from 'node:path';
 import { fingerprint } from '@freezeci/contracts/v1';
 import { erase, free, stat } from './files.js';
@@ -12,16 +13,21 @@ import { effects, receipt, request, type Command, type Review } from './authoriz
 import { requestScope } from '@freezeci/core';
 
 function clear(s: Session, op: Operation) {
+  let reclaimed = 0;
   const c = s.state.captures.get(op.request.target);
   if (!c || !s.state.dead.has(c.id) || s.state.pins.has(c.id) || op.action !== 'remove')
     fail('conflict');
   for (const obj of releasable(s, c)) {
     if (!op.reclaim.includes(obj.file)) continue;
+    if (!op.custody || op.custody[obj.file] !== custody(s.root, obj.file)) fail('ownership');
     verifyObject(s.root, s.ring, obj);
+    if (op.custody[obj.file] !== custody(s.root, obj.file)) fail('ownership');
+    reclaimed += stat(join(s.root, 'objects', obj.file))!.size;
     erase(join(s.root, 'objects', obj.file));
   }
   if (op.reclaim.some((name) => stat(join(s.root, 'objects', name)))) fail('conflict');
   append(s, { type: 'released', nonce: op.nonce });
+  return reclaimed;
 }
 export function ensureBudget(seq: number, pendingCount: number, recovery: boolean) {
   if (seq + pendingCount + (recovery ? 2 : 8) > 20000) fail('quota');
@@ -47,6 +53,7 @@ export async function execute(
   const claim = authorize();
   const nonce = claim.nonce,
     action = claim.action;
+  let reclaimed = 0;
   const old = pending(s.state);
   if (
     action === 'publish' &&
@@ -81,11 +88,11 @@ export async function execute(
     const c = find(s, d.target);
     for (const b of releasable(s, c)) verifyObject(s.root, s.ring, b);
     append(s, { type: 'tombstone', nonce, id: c.id });
-    clear(s, s.state.ops.get(nonce)!);
+    reclaimed += clear(s, s.state.ops.get(nonce)!);
   } else {
     if (action === 'reconcile') {
       for (const o of old) {
-        if (o.status === 'deleting') clear(s, o);
+        if (o.status === 'deleting') reclaimed += clear(s, o);
         else append(s, { type: 'abort', nonce: o.nonce });
       }
     }
@@ -125,5 +132,15 @@ export async function execute(
   }
   update(s.root, s.state);
   if (drift(s.root, s.state) !== 'ok') fail('catalog');
-  return receipt(s.state.ops.get(nonce)!);
+  return {
+    ...receipt(s.state.ops.get(nonce)!),
+    ...(['remove', 'reconcile'].includes(action)
+      ? {
+          reclaimed,
+          estimated: d.cleanup?.reclaimable ?? null,
+          verifiedAbsent: true,
+          dockerLayersReclaimed: 'unknown',
+        }
+      : {}),
+  };
 }

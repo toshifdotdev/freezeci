@@ -63,7 +63,7 @@ export async function finalize(
   const shared =
     r.reuse ??
     live(s.state)
-      .filter((c) => !c.fixture && c.producer?.image === p.image.slice(7))
+      .filter((c) => !c.imported && !c.fixture && c.producer?.image === p.image.slice(7))
       .flatMap((c) => c.parts)
       .find((o) => o.role === 'image' && o.scope === r.image.scope && o.epoch === s.ring.epoch);
   if (e.target.omitImage) imageIssue = 'omitted';

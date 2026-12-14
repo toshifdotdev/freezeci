@@ -122,7 +122,7 @@ export async function overview(o: Store, id: string) {
       d.recipe.mode === 'absent' ||
       d.attempt.origin.kind === 'manual'
         ? 'blocked'
-        : d.recipe.mode === 'full'
+        : d.recipe.mode === 'full' && c.imported?.index.selection !== 'database-only'
           ? 'preview-full-or-database'
           : 'preview-database-only';
     return {
@@ -207,6 +207,8 @@ export function recovery(o: Store, id: string) {
   return access(o, false, async (s) => {
     const row = get(s, Id.parse(id));
     if (row?.kind !== 'operation') fail('unavailable');
+    if (s.state.transfers.has(id) || s.state.settled.has(id))
+      return { command: 'storage recover' as const, target: id };
     const w = s.state.work.get(row.scope);
     if (w?.pending?.id === id) return { command: 'db reconcile' as const, target: w.copy };
     const inactive = [...s.state.work.values()].find(

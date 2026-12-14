@@ -86,8 +86,10 @@ export async function reserve(
   const db = make('database', Math.min(e.policy.limits.captureBytes, 24000000)),
     image = make('image', Math.min(e.policy.limits.captureBytes, 200000000)),
     manifest = make('manifest', 262144, attempt.captureId);
+  if (s.state.transfers.size) fail('incomplete');
   const prior = live(s.state).find(
     (c) =>
+      !c.imported &&
       !c.fixture &&
       c.producer?.image === p.image.slice(7) &&
       c.parts.some((b) => b.role === 'image' && b.scope === scope && b.epoch === s.ring.epoch),

@@ -35,11 +35,24 @@ export function usage(root: string, state: State) {
       if (state.pins.has(c.id)) held.add(key);
     }
   let reserved = ops.reduce((n, o) => n + (o.status === 'claimed' ? o.peak : 0), 0);
+  const transfers = [...state.transfers.values()];
+  const remaining = new Map(transfers.map((t) => [t.id, t.peak]));
   for (const [key, size] of items) {
+    const transfer = transfers.find(
+      (t) =>
+        !t.out &&
+        Object.keys(t.files).some(
+          (f) => key === 'objects/' + f || key === 'staging/' + t.id + '-' + f,
+        ),
+    );
+    if (transfer) remaining.set(transfer.id, Math.max(0, remaining.get(transfer.id)! - size));
     total += size;
     if (expected.has(key)) {
       unique += size;
       if (held.has(key)) pinned += size;
+    } else if (transfer) {
+      staged += size;
+      residualFiles++;
     } else if (removing.has(key)) pendingDeletion += size;
     else if (
       key.startsWith('objects/') &&
@@ -68,7 +81,7 @@ export function usage(root: string, state: State) {
       residualFiles++;
     }
   }
-  reserved = Math.max(0, reserved);
+  reserved = Math.max(0, reserved) + [...remaining.values()].reduce((a, b) => a + b, 0);
   const diskFree = free(root);
   const checkpoints = [...state.snapshots.values()].reduce((n, v) => n + v.bytes, 0);
   const physical = unique + quarantined + staged + pendingDeletion + checkpoints;
@@ -76,6 +89,13 @@ export function usage(root: string, state: State) {
   return {
     unit: 'bytes',
     logical,
+    transferReservations: transfers.length,
+    workingVolumesLastObserved: [...state.work.values()]
+      .filter((w) => w.phase !== 'removed')
+      .reduce((n, w) => n + w.diskBytes, 0),
+    dockerLayers: 'shared and unattributed',
+    offlineExports: 'outside library',
+    recoveryHeadroom: 4194304,
     checkpoints,
     uniquePayload: payload,
     deduplicationSavings: logical - payload,

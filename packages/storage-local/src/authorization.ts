@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import { custody, retention } from './retention.js';
 import { free, stat } from './files.js';
 import { fingerprint, Request, Id, Hash } from '@freezeci/contracts/v1';
 import { discover, requestScope } from '@freezeci/core';
@@ -37,6 +38,7 @@ const Config = z
 export async function effects(s: Session, input: Command, nonce: string) {
   const { action } = input;
   if (!verbs.includes(action)) fail('unsupported');
+  if (s.state.transfers.size && !['reconcile', 'rebuild'].includes(action)) fail('incomplete');
   const isPublish = action === 'publish',
     hasCapture = ['remove', 'pin', 'unpin'].includes(action);
   const wantsTarget = hasCapture || action === 'revoke';
@@ -104,6 +106,10 @@ export async function effects(s: Session, input: Command, nonce: string) {
     fixture: input.fixture ?? null,
     limits: input.limits ?? null,
   });
+  const cleanup = c && action === 'remove' ? retention(s, c) : null;
+  if (cleanup?.protected.length) fail('incomplete');
+  const reclaim = c && cleanup ? releasable(s, c).map((p) => p.file) : [];
+  const owned = Object.fromEntries(reclaim.map((file) => [file, custody(s.root, file)]));
   const { risk, required } = discover(operation(action));
   return {
     action,
@@ -125,7 +131,9 @@ export async function effects(s: Session, input: Command, nonce: string) {
       : doc
         ? doc.specs.map((p) => p.component)
         : pending(s.state).map((o) => o.nonce),
-    reclaim: c && action === 'remove' ? releasable(s, c).map((p) => p.file) : [],
+    reclaim,
+    custody: owned,
+    cleanup,
     reference: c?.manifest ?? null,
     signer: s.ring.signer.id,
     epoch: s.ring.epoch,
@@ -215,6 +223,7 @@ export async function claimFor(
       selection: plan.details.selection,
       destinations: plan.details.destinations,
       reclaim: plan.details.reclaim,
+      custody: plan.details.custody,
     };
     return claim;
   };

@@ -75,6 +75,7 @@ export type Claim = {
   payload: string;
   selection: string;
   destinations: string[];
+  custody?: Record<string, string>;
   reclaim: string[];
 };
 import { studyState, type StudyEvent } from './lab/state.js';
