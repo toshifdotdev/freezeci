@@ -13,17 +13,35 @@ function interrupt() {
 // Process-local instrumentation in a disposable child. No production fault APIs.
 if (point && point !== 'rendezvous') {
   const original = DatabaseSync.prototype.exec;
+  // Read-only authentication snapshots also COMMIT. Only a successful
+  // BEGIN IMMEDIATE on this same handle can arm a write interruption.
+  const writing = new WeakSet<DatabaseSync>();
   let commits = 0;
   DatabaseSync.prototype.exec = function (sql) {
-    if (sql === 'COMMIT' && ++commits === 2 && point === 'before-commit') interrupt();
+    const writeCommit = sql === 'COMMIT' && writing.has(this);
+    let stop = false;
+    if (writeCommit) {
+      commits++;
+      const expected =
+        point === 'reservation' && commits === 1
+          ? 'claim'
+          : (point === 'before-commit' || point === 'after-commit') && commits === 2
+            ? 'commit'
+            : point === 'released' && commits === 3
+              ? 'released'
+              : null;
+      if (expected) {
+        const data = this.prepare('SELECT data FROM ledger ORDER BY seq DESC LIMIT 1').get()?.data;
+        if (typeof data !== 'string' || JSON.parse(data).type !== expected)
+          throw Error('Unexpected recovery boundary');
+        if (point === 'before-commit') interrupt();
+        stop = true;
+      }
+    }
     const result = original.call(this, sql);
-    if (
-      sql === 'COMMIT' &&
-      ((point === 'reservation' && commits === 1) ||
-        (point === 'after-commit' && commits === 2) ||
-        (point === 'released' && commits === 3))
-    )
-      interrupt();
+    if (sql === 'BEGIN IMMEDIATE') writing.add(this);
+    if (sql === 'ROLLBACK' || sql === 'COMMIT') writing.delete(this);
+    if (stop) interrupt();
     if (sql.includes('CREATE TABLE head') && point === 'migration') interrupt();
     return result;
   };

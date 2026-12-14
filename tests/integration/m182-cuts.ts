@@ -81,10 +81,14 @@ async function worker(name: string) {
   }
   let seen = false;
   const exec = DatabaseSync.prototype.exec;
+  // A read snapshot may show the same record as the preceding transition.
+  // It must never trigger a write fault or satisfy a crash boundary.
+  const writing = new WeakSet<DatabaseSync>();
   DatabaseSync.prototype.exec = function (sql) {
     let label = '';
     if (
       sql === 'COMMIT' &&
+      writing.has(this) &&
       this.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vault'").get()
     ) {
       const data = this.prepare('SELECT data FROM activity WHERE id=?').get(id)?.data;
@@ -113,6 +117,8 @@ async function worker(name: string) {
       }
     }
     exec.call(this, sql);
+    if (sql === 'BEGIN IMMEDIATE') writing.add(this);
+    if (sql === 'ROLLBACK' || sql === 'COMMIT') writing.delete(this);
     if (label === name) process.exit(74);
   };
   await ticket.claim(true, approve);
