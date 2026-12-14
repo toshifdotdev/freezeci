@@ -1,23 +1,27 @@
-name: M1.8.1 lock measurement
-run-name: M1.8.1 lock measurement at ${{ github.sha }}
+name: M1.8.1 controlled lock return
+run-name: M1.8.1 controlled lock return at ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
       revision:
-        description: Independently reviewed full main SHA of the two-file preparation
+        description: Independently reviewed full main SHA of the source-return commit
         required: true
         type: string
       workflow_digest:
-        description: Reviewed SHA-256 of the corrective workflow bytes
+        description: Reviewed SHA-256 of the source-return workflow bytes
+        required: true
+        type: string
+      public_return:
+        description: Type RETURN-PUBLIC-147227 to authorize one public lockfile and supervised deletion
         required: true
         type: string
       approve:
-        description: Authorize one measurement only after confirming zero incremental cost
+        description: Confirm separate owner approval, zero incremental cost and a present cleanup operator
         required: true
         type: boolean
         default: false
 
-# No source return. Emit only bounded diagnostics, checks, size and digest.
+# Manual, supervised and public. No Actions write token. Operator deletes by exact ID.
 permissions:
   contents: read
 concurrency:
@@ -28,7 +32,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && inputs.approve &&
       github.run_attempt == '1' && github.ref == 'refs/heads/main' &&
-      inputs.revision == github.sha &&
+      inputs.revision == github.sha && inputs.public_return == 'RETURN-PUBLIC-147227' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' && github.repository_owner_id == '222249489' &&
       github.event.repository.private == false &&
@@ -45,7 +49,10 @@ jobs:
       - name: Validate dispatch
         env:
           REVISION: ${{ inputs.revision }}
+          CONSENT: ${{ inputs.public_return }}
         run: |
+          test "$CONSENT" = RETURN-PUBLIC-147227
+          test "$GITHUB_RUN_ATTEMPT" = 1
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_REF" = refs/heads/main
           test "$GITHUB_REPOSITORY" = toshifdotdev/freezeci
@@ -60,29 +67,31 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /ci/m18-lock-inputs.json
+            /ci/m18-lock-validate.mts
             /pnpm-lock.yaml
             /.github/workflows/m1-8-lock.yml
-      - name: Bind the correction to the reviewed preparation
+      - name: Bind source return to the measured revision
         env:
           WORKFLOW_DIGEST: ${{ inputs.workflow_digest }}
         run: |
           set -euo pipefail
           exec 2>/dev/null
-          base=603034b7190143a4ef70dcba31175ab4f8b381e2
+          base=780fced37db72300d3d2a1f02367df35a14103bb
           [[ "$WORKFLOW_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  .github/workflows/m1-8-lock.yml\n' "$WORKFLOW_DIGEST" | sha256sum -c --status
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$base"
           files=$(git diff --no-renames --name-status "$base" HEAD)
-          test "$files" = $'M\t.github/workflows/m1-8-lock.yml\nM\tci/m18-lock-inputs.json'
-          test "$(git show "$base:.github/workflows/m1-8-lock.yml" | sha256sum | cut -d' ' -f1)" = 36cbbe1f91366b4ab75ba467e991fb97c787085dbf32fadfccfae1db903e5201
-          test "$(git show "$base:ci/m18-lock-inputs.json" | sha256sum | cut -d' ' -f1)" = 42c8d2cbfb49b10622029dd6aaec23f124c966e522e78a3befa22476c3a902ea
-          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json pnpm-lock.yaml; do
+          test "$files" = $'M\t.github/workflows/m1-8-lock.yml\nA\tci/m18-lock-receive.mts\nA\tci/m18-lock-return.md\nA\tci/m18-lock-validate.mts'
+          test "$(git show "$base:.github/workflows/m1-8-lock.yml" | sha256sum | cut -d' ' -f1)" = 222fc32389153fea1d3a64eeb3ab9af631f0a8bf6a93c76a6af82c404159a352
+          test "$(git show "$base:ci/m18-lock-inputs.json" | sha256sum | cut -d' ' -f1)" = 3edf7f14e2a9a5bca8857c1eefdf1f31e93aae8be8a883b894b19df706e15280
+          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json ci/m18-lock-validate.mts pnpm-lock.yaml; do
             test -f "$file" && test ! -L "$file" || exit 1
             test "$(git ls-tree HEAD -- "$file" | cut -d ' ' -f1)" = 100644
             test "$(stat -c %h "$file")" = 1
             git show "HEAD:$file" | cmp -s - "$file"
           done
+          echo '978c77ee2978a033764eda03077f3d022ccd5b8e8e9ad6a3c1c11a487f8188ff  ci/m18-lock-validate.mts' | sha256sum -c --status
           echo '3edf7f14e2a9a5bca8857c1eefdf1f31e93aae8be8a883b894b19df706e15280  ci/m18-lock-inputs.json' | sha256sum -c --status
           echo 'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a  pnpm-lock.yaml' | sha256sum -c --status
           test "$(stat -c %s pnpm-lock.yaml)" = 97914
@@ -90,7 +99,15 @@ jobs:
         with:
           node-version: '22.23.2'
           package-manager-cache: false
-      - name: Measure without installing project dependencies
+      - name: Reserve an empty stage for this attempt
+        id: reserve
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]+$ ]]
+          mkdir -m 700 -- "$RUNNER_TEMP/fzreturn.$GITHUB_RUN_ID.1"
+      - name: Regenerate and validate the exact lock
+        id: regenerate
         timeout-minutes: 11
         run: |
           set -euo pipefail
@@ -118,7 +135,7 @@ jobs:
               rc=1
             fi
             if (( rc == 0 )); then
-              printf 'M18 measurement only. Bytes %s sha256 %s\n' "$size" "$digest"
+              printf 'M18 validated. Bytes %s sha256 %s\n' "$size" "$digest"
             fi
             exit "$rc"
           }
@@ -130,6 +147,7 @@ jobs:
           mkdir "$temp/home" "$temp/tool" "$temp/project" "$temp/tmp"
           cp ci/m18-lock-inputs.json "$temp/inputs.json"
           cp pnpm-lock.yaml "$temp/project/pnpm-lock.yaml"
+          cp pnpm-lock.yaml "$temp/baseline.yaml"
           cd "$temp"
           clean=(/usr/bin/env -i PATH="$(dirname "$node_bin"):/usr/bin:/bin" HOME="$temp/home" TMPDIR="$temp/tmp" LANG=C.UTF-8)
           stage=tool
@@ -421,6 +439,27 @@ jobs:
             printf 'M18 blocked by size limit. Bytes %s sha256 %s\n' "$size" "$digest"
             exit 1
           fi
+          stage=reference
+          if [[ "$size" != 147227 || "$digest" != 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072 ]]; then
+            printf 'M18 reference mismatch. Bytes %s sha256 %s\n' "$size" "$digest"
+            exit 1
+          fi
+
+          # Only after resolution. Fetch the baseline YAML parser as a pinned
+          # standalone tool, never through a project install or lifecycle hook.
+          stage=parser
+          mkdir parser
+          "${clean[@]}" /usr/bin/curl -q --proto '=https' --silent --fail --max-time 45 \
+            --max-filesize 1048576 --output yaml.tgz https://registry.npmjs.org/yaml/-/yaml-2.9.1.tgz
+          test "$(openssl dgst -sha512 -binary yaml.tgz | openssl base64 -A)" = '3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw=='
+          tar -xzf yaml.tgz --strip-components=1 --no-same-owner --no-same-permissions -C parser
+          cp "$GITHUB_WORKSPACE/ci/m18-lock-validate.mts" verify.mts
+          echo '978c77ee2978a033764eda03077f3d022ccd5b8e8e9ad6a3c1c11a487f8188ff  verify.mts' | sha256sum -c --status
+          stage=validation
+          sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            "${clean[@]}" "$node_bin" --experimental-strip-types verify.mts \
+            "$RUNNER_TEMP/fzreturn.$GITHUB_RUN_ID.1" >private 2>&1
           stage=complete
       - name: Confirm no resolver directory remains
         if: always()
@@ -435,15 +474,14 @@ jobs:
             exit 1
           fi
           echo 'M18 residue=absent'
-      # Approval gates can skip the job. Require a successful measurement
-      # step, this final check and actual job success before using the result.
+      # Cleanup and checkout checks must pass before the upload boundary.
       - name: Check the checkout was untouched
         if: always()
         run: |
           set -euo pipefail
           exec 2>/dev/null
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json pnpm-lock.yaml; do
+          for file in .github/workflows/m1-8-lock.yml ci/m18-lock-inputs.json ci/m18-lock-validate.mts pnpm-lock.yaml; do
             test -f "$file" && test ! -L "$file" || exit 1
             test "$(stat -c %h "$file")" = 1
             git show "HEAD:$file" | cmp -s - "$file"
@@ -451,3 +489,72 @@ jobs:
           status=$(git status --porcelain=v1 -uall --ignored)
           test -z "$status"
           echo 'M18 checkout=unchanged'
+      - name: Confirm unchanged public main and empty artifact inventory
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          # Public metadata only. No token, credentials or provider response bodies in logs.
+          api=https://api.github.com/repos/toshifdotdev/freezeci
+          metadata() {
+            /usr/bin/curl -q --silent --fail --proto '=https' --max-time 15 \
+              --max-filesize 1048576 -H 'Cache-Control: no-cache' "$api$1"
+          }
+          metadata '' | jq -e '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"' >/dev/null
+          metadata '/git/ref/heads/main' | jq -e --arg rev "$GITHUB_SHA" '.object.sha==$rev' >/dev/null
+          metadata '/actions/artifacts?per_page=1' | jq -e '.total_count==0 and .artifacts==[]' >/dev/null
+      - name: Check the single-file stage
+        id: gate
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          dir="$RUNNER_TEMP/fzreturn.$GITHUB_RUN_ID.1"
+          test -d "$dir" && test ! -L "$dir" || exit 1
+          test "$(realpath -e -- "$dir")" = "$dir"
+          test "$(stat -c '%u:%a' "$dir")" = "$(id -u):700"
+          shopt -s nullglob dotglob
+          files=("$dir"/*)
+          test "${#files[@]}" = 1
+          file="$dir/pnpm-lock.yaml"
+          test "${files[0]}" = "$file"
+          test -f "$file" && test ! -L "$file" || exit 1
+          test "$(stat -c '%u:%a:%h:%s' "$file")" = "$(id -u):400:1:147227"
+          test "$(sha256sum "$file" | cut -d' ' -f1)" = 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072
+          chmod 500 "$dir"
+          echo 'M18 stage=sealed files=1'
+      - name: Return one validated public lock
+        if: success() && steps.regenerate.outcome == 'success' && steps.gate.outcome == 'success'
+        id: send
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          path: ${{ runner.temp }}/fzreturn.${{ github.run_id }}.1/pnpm-lock.yaml
+          archive: false
+          if-no-files-found: error
+          include-hidden-files: false
+          retention-days: 1
+          overwrite: false
+      - name: Bind raw receipt
+        env:
+          ARTIFACT_ID: ${{ steps.send.outputs.artifact-id }}
+          DIGEST: ${{ steps.send.outputs.artifact-digest }}
+        run: |
+          set -euo pipefail
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
+          test "${DIGEST#sha256:}" = 6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072
+          printf 'M18 run=%s revision=%s artifact=%s sha256=%s deletion=pending\n' "$GITHUB_RUN_ID" "$GITHUB_SHA" "$ARTIFACT_ID" "${DIGEST#sha256:}"
+      - name: Remove the single-file stage
+        if: always()
+        env:
+          RESERVED: ${{ steps.reserve.outcome }}
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          dir="$RUNNER_TEMP/fzreturn.$GITHUB_RUN_ID.1"
+          if [[ "$RESERVED" == success ]]; then
+            test -d "$dir" && test ! -L "$dir" || exit 1
+            test "$(realpath -e -- "$dir")" = "$dir"
+            test "$(stat -c %u "$dir")" = "$(id -u)"
+            chmod 700 "$dir"
+            rm -rf -- "$dir"
+          fi
+          [[ ! -e "$dir" && ! -L "$dir" ]]
+          echo 'M18 local-stage=absent'
