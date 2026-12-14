@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { it, expect, vi, afterEach } from 'vitest';
 import { openDispatch, StorageError } from '@freezeci/storage-local';
+import type * as Storage from '@freezeci/storage-local';
 import {
   openDashboard,
   type Gate,
@@ -9,7 +10,7 @@ import {
 import { row, state } from './fixture.ts';
 
 vi.mock('@freezeci/storage-local', async (original) => ({
-  ...(await original<typeof import('@freezeci/storage-local')>()),
+  ...(await original<typeof Storage>()),
   openDispatch: vi.fn(),
 }));
 

@@ -51,11 +51,13 @@ it('Q7 rejects unexpected stream, event, cursor, order, encoding, payload and ov
     { stream: randomUUID() },
     { receiptId: id },
     { terminal: true },
-    { stage: 'finished' },
+    { stage: 'finished' as const },
     { sequence: 2 },
   ]) {
     const event = { ...frame(), ...change };
-    expect(() => replay([event], 0, id)).toThrow();
+    expect(() => replay([event], 0, id)).toThrow(
+      expect.objectContaining({ status: 409, code: 'gap' }),
+    );
     expect(() => frames(id, 0, () => {}).push(packet(event))).toThrow(Gap);
   }
   for (const bytes of [

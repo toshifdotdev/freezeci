@@ -226,6 +226,8 @@ const count = () => probes.length;
 const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
 const runner = resolve('node_modules/.bin/vitest');
 let complete = false;
+let componentsComplete = false;
+let componentFailure: unknown;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
@@ -295,11 +297,17 @@ try {
       ) === JSON.stringify(manifest.files);
   }
   if (process.env.FREEZECI_M182_TIER !== 'fast') {
-    const { exercise } = await import('./m182-components.mts');
-    const hits = await exercise(browser, counter);
-    for (const id of hits) {
-      assert(Number.isInteger(id) && id >= 0 && id < count());
-      browserHits.add(id);
+    try {
+      const { exercise } = await import('./m182-components.mts');
+      const hits = await exercise(browser, counter);
+      for (const id of hits) {
+        assert(Number.isInteger(id) && id >= 0 && id < count());
+        browserHits.add(id);
+      }
+      componentsComplete = true;
+    } catch (error) {
+      browserHits.clear();
+      componentFailure = error;
     }
   }
 } finally {
@@ -315,6 +323,7 @@ for (const id of readFileSync(recording, 'utf8').trim().split('\n')) {
   hits.add(Number(id));
 }
 const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
+console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
 let shortfalls = 0;
 function measure(name: string, scope: string[], minimum?: number) {
   const paths = new Set(scope);
@@ -347,5 +356,19 @@ for (const id of packageIds)
 for (const [tag, min] of Object.entries(totals))
   measure(tag, tag === 'all' ? files : input[tag]!, min);
 console.log('M182 coverage gates', files.length, shortfalls);
+if (shortfalls) {
+  // 1-based ordinal in the sorted, tracked manifest. Bounded per-file
+  // counts make gaps actionable without returning source or coverage files.
+  for (const [i, file] of files.entries()) {
+    if (
+      /^(?:apps\/(?:local-api\/src|local-ui\/src|cli\/src\/(?:companion|ui)\.ts)|packages\/(?:local\/src\/dashboard\/|contracts\/src\/local-web\/|storage-local\/src\/developer\/))/.test(
+        file,
+      )
+    )
+      measure('file ' + (i + 1), [file]);
+  }
+}
+if (componentFailure) throw componentFailure;
+if (process.env.FREEZECI_M182_TIER !== 'fast') assert(componentsComplete);
 assert(complete);
 assert.equal(shortfalls, 0);

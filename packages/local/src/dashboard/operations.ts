@@ -112,7 +112,7 @@ export async function openDashboard(
     pending.delete(session);
   }
   async function ask(p: Pending) {
-    let ok = false;
+    let ok: boolean;
     try {
       ok = (await terminal(p.record.challenge, p.abort.signal)) === true;
     } catch {

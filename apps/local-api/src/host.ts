@@ -13,7 +13,7 @@ import {
   problem,
   type Route,
 } from './routes.js';
-import { sessions, deny, Boundary, type Sessions } from './sessions.js';
+import { sessions, deny, Boundary } from './sessions.js';
 import { handle } from './controller.js';
 
 type Asset = { data: string; sha: string; type: string };
@@ -41,8 +41,7 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
   app.enable('strict routing');
   app.enable('case sensitive routing');
   const routing = new WeakMap<IncomingMessage, { name: Route; id: string }>();
-  let auth: Sessions,
-    origin = '',
+  let origin = '',
     stopping = false;
   for (const [name, method, path] of endpoints) {
     const router = app.route(prefix + path);
@@ -124,7 +123,7 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
     deny(503, 'address');
   }
   origin = 'http://127.0.0.1:' + address.port;
-  auth = sessions(build, origin, api.revoke);
+  const auth = sessions(build, origin, api.revoke);
   const timer = setInterval(() => {
     try {
       auth.sweep();

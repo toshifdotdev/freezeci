@@ -1,7 +1,7 @@
 import { it, expect, afterEach, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
-import { request } from 'node:http';
+import { request, type IncomingHttpHeaders } from 'node:http';
 import supertest from 'supertest';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
@@ -73,7 +73,7 @@ async function host(port: 0 | 4747 = 0) {
     return new Promise<{
       status: number;
       raw: string;
-      headers: import('node:http').IncomingHttpHeaders;
+      headers: IncomingHttpHeaders;
     }>((resolve, reject) => {
       const req = request(origin + m.path, { headers, method: m.method, agent: false }, (res) => {
         const chunks: Buffer[] = [];

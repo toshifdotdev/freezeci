@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { build as bundle } from 'esbuild';
-import { chromium, expect } from '@playwright/test';
+import { chromium, expect, type BrowserContext } from '@playwright/test';
 
 export async function exercise(sources: Map<string, string>, counter: string) {
   assert(
@@ -87,8 +87,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
         },
         0,
       );
-      const tab = await browser.newContext({ serviceWorkers: 'block', bypassCSP: false });
+      let tab: BrowserContext | undefined;
       try {
+        tab = await browser.newContext({ serviceWorkers: 'block', bypassCSP: false });
         const page = await tab.newPage();
         const errors: string[] = [];
         page.setDefaultTimeout(7000);
@@ -145,7 +146,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
         assert.deepEqual(errors, []);
       } finally {
         try {
-          await tab.close();
+          await tab?.close();
         } finally {
           await host.close();
         }

@@ -11,6 +11,7 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { library, openDispatch } from '@freezeci/storage-local';
 import { failure, success } from '@freezeci/local';
+import type * as InstalledSdk from '@freezeci/sdk';
 import { projects } from '../../packages/storage-local/dist/restore/profiles.js';
 
 const env = process.env;
@@ -38,9 +39,7 @@ const librarySdk = realpathSync(
   createRequire(join(install, 'package.json')).resolve('@freezeci/sdk'),
 );
 assert(librarySdk.startsWith(install + '/node_modules/@freezeci/sdk/dist/'));
-const { openLocal, unwrap }: typeof import('@freezeci/sdk') = await import(
-  pathToFileURL(librarySdk).href
-);
+const { openLocal, unwrap }: typeof InstalledSdk = await import(pathToFileURL(librarySdk).href);
 const options = { home, provider: 'secret-service' as const };
 const id = target;
 const profile = project as 'checkout' | 'reservation';
