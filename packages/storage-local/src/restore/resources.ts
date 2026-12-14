@@ -191,6 +191,8 @@ export async function allocate(s: Session, w: Work) {
     'create',
     ...flags,
     ...tags(w),
+    // Reap orphaned watchdog processes between repeated PostgreSQL inspections.
+    '--init',
     '--name',
     names(w) + '-db',
     '--network',

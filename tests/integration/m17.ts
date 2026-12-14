@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { current, sentinel } from './m15-controls.ts';
+import { docker } from '../../packages/storage-local/dist/capture/process.js';
 import { query } from '../../packages/storage-local/dist/capture/postgres.js';
 import { inventory } from '../../packages/storage-local/dist/restore/resources.js';
 import { code } from '../../packages/storage-local/dist/restore/types.js';
@@ -339,6 +340,29 @@ async function journey(name: 'checkout' | 'reservation') {
   const cp = String(checkpoint.id);
   assert.equal((await run({ command: 'checkpoint verify', target: cp })).verified, true);
   assert(unwrap(await client.storage.usage()).checkpoints >= Number(checkpoint.bytes));
+  stage = 'reader process budget';
+  const census = async () => {
+    const states = (await docker(['top', baseline.db, '-eo', 'pid,stat'])).split('\n').slice(1);
+    return {
+      processes: states.length,
+      zombies: states.filter((x) => /^\s*\d+\s+Z/.test(x)).length,
+    };
+  };
+  const beforeBurst = await census();
+  for (let i = 0; i < 48; i++)
+    assert.equal(await query(baseline.db, 'SELECT 1', 'sample_reader'), '1');
+  const afterBurst = await census();
+  console.log(
+    'M17 verified',
+    name,
+    'reader process count',
+    beforeBurst.processes,
+    afterBurst.processes,
+    'zombies',
+    beforeBurst.zombies,
+    afterBurst.zombies,
+  );
+  assert(afterBurst.processes > 0 && afterBurst.processes < 48 && afterBurst.zombies <= 1);
   const duplicate = await run({ command: 'env duplicate', target: a });
   const branch = await run({ command: 'checkpoint branch', target: cp });
   const d = String(duplicate.copy),
