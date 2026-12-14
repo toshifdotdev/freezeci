@@ -31,7 +31,7 @@ function reject(): never {
   throw new Error('Unsafe static export');
 }
 
-function inlinePolicy(html: Buffer) {
+function inlinePolicy(html: Buffer, assets?: Set<string>) {
   const scripts = new Set<string>();
   const styles = new Set<string>();
   const code: string[] = [];
@@ -39,6 +39,14 @@ function inlinePolicy(html: Buffer) {
     if ('tagName' in node) {
       if (['base', 'object', 'embed', 'iframe', 'form'].includes(node.tagName)) reject();
       for (const attr of node.attrs) {
+        if (
+          assets &&
+          ((node.tagName === 'script' && attr.name === 'src') ||
+            (node.tagName === 'link' && attr.name === 'href'))
+        ) {
+          if (!/^\/_next\/static\/[a-z0-9_./~-]+\.(?:js|css|woff2?)$/i.test(attr.value)) reject();
+          assets.add(attr.value);
+        }
         if (/^(on|style$|srcdoc$)/i.test(attr.name)) reject();
         if (
           ['src', 'href', 'action'].includes(attr.name) &&
@@ -93,7 +101,7 @@ function inlinePolicy(html: Buffer) {
 
 // No request value is ever resolved on disk. The harness snapshots verified
 // bytes in memory and serves only the explicit application surface.
-export function snapshot(root: string, build: Build, expectedDigest?: string) {
+export function snapshot(root: string, build: Build, expectedDigest?: string, paired = false) {
   if (realpathSync(root) !== resolve(root)) reject();
   const files = new Map<string, Buffer>();
   const entries: Record<string, Entry> = {};
@@ -141,10 +149,37 @@ export function snapshot(root: string, build: Build, expectedDigest?: string) {
       }
     }
   }
-  add('/', join(root, 'index.html'), 'html');
+  add('/', join(root, paired ? 'pair' : '', 'index.html'), 'html');
   if (!lstatSync(join(root, '_next')).isDirectory()) reject();
   visit('_next/static', 0);
-  const manifest: Manifest = { build, entries, ...inlinePolicy(files.get('/')!) };
+  // The pairing route has no lazy imports. Only its initial references,
+  // including preloaded fonts, may cross into the installed companion.
+  const required = new Set(['/']);
+  const policy = inlinePolicy(files.get('/')!, paired ? required : undefined);
+  if (paired) {
+    if (
+      ![...required].some((r) => r.endsWith('.js')) ||
+      ![...required].some((r) => r.endsWith('.css'))
+    )
+      reject();
+    for (const path of required) {
+      const bytes = files.get(path);
+      if (
+        !bytes ||
+        /(?:Local interface check|Resize the panels|Compatibility details|\/chunks\/app\/page-)/.test(
+          bytes.toString(),
+        )
+      )
+        reject();
+    }
+    for (const path of files.keys())
+      if (!required.has(path)) {
+        files.delete(path);
+        delete entries[path];
+      }
+  }
+  const manifest: Manifest = { build, entries, ...policy };
+  if (paired) manifest.csp = manifest.csp.replace("connect-src 'none'", "connect-src 'self'");
   const digest = sha(JSON.stringify(manifest));
   if (expectedDigest !== undefined && expectedDigest !== digest)
     throw new Error('Static asset integrity mismatch');

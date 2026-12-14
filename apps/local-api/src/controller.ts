@@ -1,0 +1,199 @@
+import { setTimeout as sleep } from 'node:timers/promises';
+import type { ServerResponse } from 'node:http';
+import type { Dashboard } from '@freezeci/local/dashboard';
+import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { deny, token, type Message, type Sessions, type Tab } from './sessions.js';
+import { payload, send, type Route } from './routes.js';
+
+async function snapshot(api: Dashboard, auth: Sessions) {
+  try {
+    return await api.check();
+  } catch (e) {
+    if (e instanceof Error && 'status' in e && e.status === 401) auth.all();
+    throw e;
+  }
+}
+function remember(t: Tab, operation: string, snapshot: string, offset: number, now: number) {
+  for (const [id, v] of t.cursors) if (v.until <= now) t.cursors.delete(id);
+  while (t.cursors.size >= 256) t.cursors.delete(t.cursors.keys().next().value!);
+  const key = token();
+  t.cursors.set(key, { operation, snapshot, offset, until: now + 300000 });
+  return key;
+}
+export function position(t: Tab, cursor: string, operation: string, snapshot: string, now: number) {
+  if (!cursor) return 0;
+  const v = t.cursors.get(cursor);
+  if (!v || v.operation !== operation || v.snapshot !== snapshot || v.until <= now)
+    deny(409, 'cursor');
+  return v.offset;
+}
+export function replay(frames: Wire['Frame'][], after: number, operation: string) {
+  if (frames.length > 128) deny(409, 'overflow');
+  let size = 0;
+  return frames.map((value, i) => {
+    const frame = dto.Frame.parse(value);
+    if (
+      frame.sequence !== after + i + 1 ||
+      frame.stream !== frame.operation ||
+      frame.operation !== operation ||
+      frame.terminal !== (frame.stage === 'finished') ||
+      frame.receiptId !== (frame.terminal ? frame.operation : null)
+    )
+      deny(409, 'gap');
+    const raw = 'data: ' + JSON.stringify(frame) + '\n\n';
+    const n = Buffer.byteLength(raw);
+    if (n > 8192 || (size += n) > 262144) deny(409, 'overflow');
+    return raw;
+  });
+}
+async function stream(
+  res: ServerResponse,
+  api: Dashboard,
+  auth: Sessions,
+  t: Tab,
+  id: string,
+  cursor: string,
+) {
+  const closed = new AbortController();
+  const abort = () => closed.abort();
+  res.once('close', abort);
+  const signal = AbortSignal.any([closed.signal, t.abort.signal]);
+  const epoch = t.epoch;
+  let offset = position(t, cursor, id, t.epoch, auth.active(t));
+  let heartbeat = performance.now() + 10000;
+  function write(value: string) {
+    auth.active(t);
+    if (epoch !== t.epoch) deny(409, 'epoch');
+    if (signal.aborted || res.destroyed || !res.write(value)) deny(429, 'backpressure');
+  }
+  try {
+    while (!signal.aborted && !res.destroyed) {
+      const { events, status } = await api.read(id);
+      const now = auth.fence(t, await snapshot(api, auth));
+      if (epoch !== t.epoch) deny(409, 'epoch');
+      if (offset > events.length || events.length - offset > 128) deny(409, 'gap');
+      const frames = replay(
+        events.slice(offset).map((n) => ({
+          ...n,
+          v: 1,
+          stream: id,
+          operation: id,
+          cursor: remember(t, id, t.epoch, n.sequence, now),
+          receiptId: n.terminal ? (status.receipt?.id ?? null) : null,
+        })),
+        offset,
+        id,
+      );
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no' });
+        res.flushHeaders();
+      }
+      for (const frame of frames) {
+        write(frame);
+        offset++;
+      }
+      if (status.receipt || status.state === 'uncertain' || status.state === 'denied') break;
+      if (performance.now() >= heartbeat) {
+        write(': live\n\n');
+        heartbeat = performance.now() + 10000;
+      }
+      await sleep(750, undefined, { signal });
+    }
+    if (!res.destroyed) res.end();
+  } finally {
+    res.off('close', abort);
+    closed.abort();
+  }
+}
+export async function handle(
+  api: Dashboard,
+  auth: Sessions,
+  build: Wire['Build'],
+  res: ServerResponse,
+  name: Route,
+  id: string,
+  m: Message,
+) {
+  if (name === 'version')
+    return send(res, 'Version', {
+      schema: 'freezeci.local-web.version/1',
+      build,
+      challenge: auth.challenge,
+    });
+  if (name === 'exchange') {
+    const input = payload(m, 'Exchange');
+    const issue = auth.beginExchange(input, m);
+    const state = await snapshot(api, auth);
+    if (res.destroyed) deny(401, 'disconnected');
+    return send(res, 'Session', issue(state));
+  }
+  const t = auth.authorize(m);
+  if (name === 'close') {
+    auth.revoke(t.id);
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+  const quota = name === 'watch' ? 'streams' : 'reads';
+  if (t[quota] >= (quota === 'streams' ? 2 : 4)) deny(429, 'quota');
+  t[quota]++;
+  try {
+    if (name === 'capabilities') {
+      const views = m.views ? m.views.split(',') : [];
+      for (const v of views) await api.latest(v);
+      const state = await snapshot(api, auth);
+      if (res.destroyed) deny(401, 'disconnected');
+      return send(res, 'Capabilities', auth.renew(t, state, views));
+    }
+    const epoch = t.epoch;
+    async function fence() {
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
+      return auth.fence(t, state);
+    }
+    await fence();
+    const gate = auth.grant(t);
+    if (name === 'preview' || name === 'cancel') {
+      const intent =
+        name === 'preview'
+          ? payload(m, 'Intent')
+          : { ...payload(m, 'Cancellation'), action: 'cancel' as const };
+      if (intent.epoch !== t.epoch || intent.target !== t.target) deny(409, 'target');
+      const preview = await api.preview(
+        gate,
+        intent.action,
+        intent.action === 'pin' ? null : intent.action === 'cancel' ? id : intent.operation,
+        intent.action === 'pin' ? 0 : intent.sequence,
+      );
+      await fence();
+      auth.touch(t);
+      return send(res, 'Plan', preview);
+    }
+    if (name === 'decision') return send(res, 'Plan', api.decision(gate, id));
+    if (name === 'submit') {
+      const { status, fresh } = await api.submit(gate, payload(m, 'Submit'));
+      await fence();
+      if (fresh) auth.touch(t);
+      return send(res, 'Status', status, 202);
+    }
+    if (name === 'list') {
+      const { items, snapshot } = await api.list();
+      const now = await fence();
+      const offset = position(t, m.cursor, 'list', snapshot, now);
+      const next =
+        offset + 50 < items.length ? remember(t, 'list', snapshot, offset + 50, now) : null;
+      return send(res, 'Page', { items: items.slice(offset, offset + 50), next });
+    }
+    if (name === 'status') {
+      const status = await api.latest(id);
+      await fence();
+      return send(res, 'Status', status);
+    }
+    return await stream(res, api, auth, t, id, m.cursor);
+  } catch (error) {
+    if (error instanceof Error && 'status' in error && error.status === 401) auth.revoke(t.id);
+    throw error;
+  } finally {
+    t[quota]--;
+  }
+}

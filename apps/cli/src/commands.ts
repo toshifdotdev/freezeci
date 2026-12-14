@@ -1,4 +1,5 @@
 import { developer } from './developer.js';
+import { ui } from './ui.js';
 import { display } from './display.js';
 import { parse } from './interface.js';
 import { randomUUID } from 'node:crypto';
@@ -13,6 +14,7 @@ import { preview, sanitized, projects, SetupError, advice, editorSchema } from '
 import { options } from './setup.js';
 export const version = '0.1.0-m1.4';
 export async function command(argv: readonly string[]) {
+  if (argv[0] === 'ui') return ui(argv.slice(1));
   const [first, second, third] = argv.filter((x) => x !== '--json');
   const rootVerb = argv.find(
     (value, i) =>

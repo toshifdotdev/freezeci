@@ -1,0 +1,235 @@
+import { randomUUID } from 'node:crypto';
+import { it, expect, vi, afterEach } from 'vitest';
+import { openDispatch, StorageError } from '@freezeci/storage-local';
+import {
+  openDashboard,
+  type Gate,
+  type Terminal,
+} from '../../packages/local/src/dashboard/operations.ts';
+import { row, state } from './fixture.ts';
+
+vi.mock('@freezeci/storage-local', async (original) => ({
+  ...(await original<typeof import('@freezeci/storage-local')>()),
+  openDispatch: vi.fn(),
+}));
+
+type Port = Awaited<ReturnType<typeof openDispatch>>;
+type Ticket = Awaited<ReturnType<Port['prepare']>>;
+const flush = () => new Promise<void>((done) => setImmediate(done));
+const selection = { project: 'checkout', home: 'private', capture: randomUUID() } as const;
+afterEach(() => {
+  vi.useRealTimers();
+  vi.resetAllMocks();
+});
+
+async function harness(answer: Terminal = async () => true) {
+  const op = randomUUID();
+  const request = {
+    operation: op,
+    submission: randomUUID(),
+    plan: randomUUID(),
+    reference: 'abc012345678',
+  };
+  const expected = {
+    ...row(),
+    operation: op,
+    receipt: null,
+    state: 'queued' as const,
+    cancellable: true,
+    sequence: 0,
+  };
+  let trusted = true;
+  const control = new AbortController();
+  const gate: Gate = { signal: control.signal, session: randomUUID(), valid: () => true };
+  const claim = vi.fn<Ticket['claim']>(async (ok, guard) => {
+    if (ok === true) guard();
+    return expected;
+  });
+  const start = vi.fn<Ticket['start']>(async (guard) => guard());
+  const withdraw = vi.fn<Ticket['withdraw']>(async () => {});
+  const ticket: Ticket = {
+    challenge: {
+      expires: Date.now() + 300000,
+      reference: request.reference,
+    } as Ticket['challenge'],
+    request,
+    claim,
+    start,
+    withdraw,
+  };
+  const port: Port = {
+    check: vi.fn(async () => state),
+    list: vi.fn(async () => [expected]),
+    lookup: vi.fn(async () => undefined),
+    read: vi.fn(async () => ({ status: expected, events: [] })),
+    prepare: vi.fn(async () => ticket),
+  };
+  vi.mocked(openDispatch).mockResolvedValueOnce(port);
+  const api = await openDashboard(selection, answer, () => trusted);
+  const plan = () => api.preview(gate, 'pin', null, 0);
+  const submit = () => api.submit(gate, request);
+  return {
+    trusted: (v: boolean) => {
+      trusted = v;
+    },
+    control,
+    api,
+    ticket,
+    request,
+    port,
+    gate,
+    plan,
+    submit,
+    start,
+    claim,
+    withdraw,
+    expected,
+  };
+}
+
+it('Q5 holds browser requests while waiting and prevents a second terminal decision or changed submit', async () => {
+  let release!: (ok: boolean) => void;
+  const h = await harness(
+    async () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const preview = await h.plan();
+  expect(preview.decision).toBe('waiting');
+  await expect(h.plan()).rejects.toMatchObject({ status: 429 });
+  await expect(h.submit()).rejects.toMatchObject({ status: 409 });
+  expect(() => h.api.decision({ ...h.gate, session: randomUUID() }, preview.plan)).toThrow();
+  release(true);
+  await flush();
+  expect(h.api.decision(h.gate, preview.plan).decision).toBe('approved');
+  for (const key of ['plan', 'operation', 'submission', 'reference']) {
+    await expect(h.api.submit(h.gate, { ...h.request, [key]: randomUUID() })).rejects.toMatchObject(
+      { status: key === 'plan' ? 404 : 409 },
+    );
+  }
+  expect(h.claim).not.toHaveBeenCalled();
+  h.api.revoke(h.gate.session);
+  await h.api.close();
+  expect(h.claim).toHaveBeenCalledWith('expired', expect.any(Function));
+  expect(h.start).not.toHaveBeenCalled();
+});
+it('Q5 distinguishes denial, disposal, deadline, terminal disconnect and lost foreground during preparation', async () => {
+  for (const mode of ['deny', 'throw', 'expire', 'abort', 'tty', 'replace']) {
+    const h = await harness(async () => {
+      if (mode === 'throw') throw Error('private');
+      return mode !== 'deny';
+    });
+    const preview = await h.plan();
+    await flush();
+    if (mode === 'expire') {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(preview.expires);
+    }
+    if (mode === 'abort') h.control.abort();
+    if (mode === 'tty') h.trusted(false);
+    if (mode === 'replace') h.api.revoke(h.gate.session);
+    h.api.tick();
+    if (mode === 'deny' || mode === 'throw')
+      expect(h.api.decision(h.gate, preview.plan).decision).toBe('denied');
+    if (mode === 'expire' || mode === 'tty')
+      expect(h.api.decision(h.gate, preview.plan).decision).toBe('expired');
+    await expect(h.submit()).rejects.toMatchObject({
+      status: mode === 'abort' ? 401 : mode === 'replace' ? 404 : 409,
+    });
+    await h.api.close();
+    expect(h.claim).toHaveBeenCalledExactlyOnceWith(
+      ['deny', 'throw'].includes(mode) ? false : 'expired',
+      expect.any(Function),
+    );
+    expect(h.start).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  }
+  const h = await harness();
+  vi.mocked(h.port.prepare).mockImplementation(async () => {
+    h.control.abort();
+    return h.ticket;
+  });
+  await expect(h.plan()).rejects.toMatchObject({ status: 401 });
+  expect(h.claim).not.toHaveBeenCalled();
+  await h.api.close();
+});
+it('Q5/Q6 freezes scope before native claim, consumes once, accepts only a matching status replay', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const h = await harness();
+  await h.plan();
+  await flush();
+  const race = await Promise.allSettled([h.submit(), h.submit()]);
+  expect(race.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+  expect(race.find((r) => r.status === 'rejected')).toMatchObject({ reason: { status: 409 } });
+  expect(h.claim).toHaveBeenCalledOnce();
+  vi.mocked(h.port.lookup).mockResolvedValue(h.expected);
+  expect(await h.submit()).toEqual({ status: h.expected, fresh: false });
+  expect(h.claim).toHaveBeenCalledOnce();
+  // A process shutdown aborts a queued reservation without repeating it.
+  h.control.abort();
+  await h.api.close();
+  expect(h.start).not.toHaveBeenCalled();
+  expect(h.withdraw).toHaveBeenCalledOnce();
+  expect(h.claim).toHaveBeenCalledOnce();
+});
+it('Q6 never retries a failed or ambiguous claim, detects a lost foreground inside the commit guard', async () => {
+  for (const point of ['lost', 'tty', 'signal']) {
+    const h = await harness();
+    await h.plan();
+    await flush();
+    h.claim.mockImplementationOnce(async (_, guard) => {
+      if (point === 'lost') throw Error('acknowledgement lost');
+      if (point === 'tty') h.trusted(false);
+      if (point === 'signal') h.control.abort();
+      guard();
+      return h.expected;
+    });
+    await expect(h.submit()).rejects.toMatchObject({ status: point === 'lost' ? 503 : 401 });
+    await expect(h.submit()).rejects.toMatchObject({ status: point === 'signal' ? 401 : 409 });
+    expect(h.claim).toHaveBeenCalledOnce();
+    expect(h.start).not.toHaveBeenCalled();
+    await h.api.close();
+  }
+});
+it('Q4/Q6 reports only native state, maps bounded reasons and fail-closes an interrupted denial receipt', async () => {
+  const h = await harness();
+  expect((await h.api.check()).reason).toBe('ready');
+  expect((await h.api.list()).snapshot).toMatch(/^[a-f0-9]{64}$/);
+  expect((await h.api.read(h.expected.operation)).status).toEqual(h.expected);
+  expect((await h.api.latest(h.expected.operation)).receipt).toBeNull();
+  for (const [reason, status] of [
+    ['unavailable', 404],
+    ['expired', 409],
+    ['conflict', 409],
+    ['protected', 409],
+    ['revoked', 401],
+    ['denied', 401],
+    ['ownership', 401],
+    ['untrusted', 401],
+    ['reserve', 422],
+    ['quota', 422],
+    ['busy', 429],
+    ['unsupported', 503],
+  ] as const) {
+    vi.mocked(h.port.check).mockRejectedValueOnce(new StorageError(reason));
+    await expect(h.api.check()).rejects.toMatchObject({ status });
+  }
+  vi.mocked(h.port.check).mockImplementationOnce(async () => {
+    h.trusted(false);
+    return state;
+  });
+  await expect(h.api.check()).rejects.toMatchObject({ status: 401 });
+  await expect(h.api.check()).rejects.toMatchObject({ status: 401 });
+  h.trusted(true);
+  await h.api.close();
+  await expect(h.api.check()).rejects.toMatchObject({ status: 401 });
+  const failed = await harness(async () => false);
+  failed.claim.mockRejectedValueOnce(new StorageError('quota'));
+  await failed.plan();
+  await flush();
+  expect((await failed.api.check()).reason).toBe('hold');
+  await expect(failed.plan()).rejects.toMatchObject({ status: 503 });
+  await expect(failed.api.close()).rejects.toMatchObject({ status: 503 });
+  expect(failed.start).not.toHaveBeenCalled();
+});

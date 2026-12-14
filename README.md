@@ -1,5 +1,7 @@
 # FreezeCI
 
+[M1.8.2 protected local pairing](docs/m1-8-2.md) is an unpublished synthetic qualification target. The optional companion can request a reviewed pin, cancellation or reconciliation for one eligible capture. The CLI retains foreground authority. The ordinary CLI and SDK remain usable separately.
+
 [M1.8.1 static compatibility](docs/m1-8-1.md) is a data-free qualification target. Run its checks only on an authorized, disposable standard hosted runner. The test page cannot read an investigation, approve work or start a service.
 
 [Local exchange and retention](docs/exchange.md) · [Developer CLI](docs/cli.md) · [Local TypeScript SDK](docs/sdk.md) · [Protected automation](docs/automation.md)

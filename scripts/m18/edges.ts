@@ -1,14 +1,44 @@
 import assert from 'node:assert/strict';
 import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import ts from 'typescript';
 
-// This phase exposes one page. New routes, lazy modules or integration
+// The probe and the paired route have separate static hosts. New routes, lazy modules or integration
 // points require an explicit inventory change and an impact review.
 const edges = new Map<string, string[]>([
   ['app/layout.tsx', ['react', 'geist/font/sans', 'geist/font/mono', './shell.css']],
   ['app/page.tsx', ['../src/compatibility', '@freezeci/contracts/local-web/v1']],
   ['src/assets.d.ts', []],
+  ['app/pair/page.tsx', ['../../src/paired']],
+  [
+    'src/paired.tsx',
+    [
+      'react',
+      '@heroui/react/button',
+      '@freezeci/contracts/local-web/v1/protected',
+      './client',
+      './session',
+    ],
+  ],
+  ['src/session.ts', ['@freezeci/contracts/local-web/v1/protected', './client', './events']],
+  [
+    'src/events.ts',
+    [
+      '@freezeci/contracts/local-web/v1/protected',
+      '@freezeci/contracts/local-web/v1/codec',
+      '../dist/descriptor.js',
+    ],
+  ],
+  [
+    'src/client.ts',
+    [
+      'openapi-fetch',
+      '../dist/protocol.js',
+      '../dist/descriptor.js',
+      '@freezeci/contracts/local-web/v1/protected',
+      '@freezeci/contracts/local-web/v1/codec',
+    ],
+  ],
   [
     'src/compatibility.tsx',
     ['react', '@heroui/react/button', 'react-resizable-panels', './detail'],
@@ -56,6 +86,7 @@ export function inspectModule(file: string, source: string) {
       ts.isImportEqualsDeclaration(node) ||
       ts.isMetaProperty(node) ||
       (ts.isIdentifier(node) &&
+        !(file === 'src/client.ts' && node.text === 'fetch') &&
         /^(require|process|Buffer|eval|Function|fetch|WebSocket|Worker|EventSource|XMLHttpRequest|localStorage|sessionStorage|dangerouslySetInnerHTML|innerHTML)$/.test(
           node.text,
         ))
@@ -88,6 +119,10 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
     for (const entry of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
       const file = sub + '/' + entry.replaceAll('\\', '/');
       const path = resolve(root, entry);
+      if (file === 'app/pair') {
+        assert(lstatSync(path).isDirectory());
+        continue;
+      }
       assert(lstatSync(path).isFile());
       const source = readFileSync(path, 'utf8');
       if (file === 'app/shell.css') {
@@ -98,7 +133,17 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
       const local = specs.filter((s) => s.startsWith('.') && !s.endsWith('.css'));
       graph.set(
         path,
-        local.map((s) => resolve(root, s + '.tsx')),
+        local.map((s) =>
+          resolve(
+            dirname(path),
+            s.replace(/\.js$/, '') +
+              (s.startsWith('../dist/')
+                ? '.d.ts'
+                : ['./events', './client', './session'].includes(s)
+                  ? '.ts'
+                  : '.tsx'),
+          ),
+        ),
       );
     }
   }
@@ -113,6 +158,7 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
     'postcss.config.mjs',
     'tsconfig.json',
     'next-env.d.ts',
+    'dist',
     'out',
     '.next',
     'node_modules',

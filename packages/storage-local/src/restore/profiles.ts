@@ -111,11 +111,17 @@ export async function profile(doc: Manifest) {
     'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a',
   ].flatMap((lock) => [integration, currentIntegration].map((files) => ({ lock, files })));
   // The UI qualification job uses reported-local capture. It grants no CI provenance.
-  if (a.origin.kind === 'local')
+  if (a.origin.kind === 'local') {
     approved.push({
       lock: '6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072',
       files: currentIntegration,
     });
+    if (a.origin.dirty === false && a.origin.checkout !== null && a.origin.branch === null)
+      approved.push({
+        lock: 'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
+        files: currentIntegration,
+      });
+  }
   const expected = await Promise.all(
     approved.flatMap(({ lock, files }) =>
       [0, 1, 2].map((initialFailures) =>

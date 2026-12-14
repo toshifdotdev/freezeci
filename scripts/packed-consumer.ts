@@ -1,3 +1,4 @@
+import { bare, paired } from './m182/consumer.ts';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
 import { join, isAbsolute, dirname, resolve } from 'node:path';
@@ -15,6 +16,8 @@ if (
 )
   throw new Error('Use a disposable GitHub runner');
 const dir = mkdtempSync(join(temp, 'freezeci-consumer-'));
+const pairedRun = process.argv[2] === '--m182-pair' || process.argv[2] === '--m182-live';
+let companion: string | undefined;
 const run = (file: string, args: string[]) =>
   execFileSync(file, args, { cwd: dir, stdio: 'inherit' });
 const write = (name: string, content: string) =>
@@ -87,6 +90,14 @@ try {
     );
     assert.equal(shipped.name, '@freezeci/' + pkg);
     assert.equal(shipped.private, true);
+    assert.deepEqual(
+      shipped.peerDependencies,
+      pkg === 'cli' ? { '@freezeci/local-api': '0.1.0-m1.8.2' } : undefined,
+    );
+    assert.deepEqual(
+      shipped.peerDependenciesMeta,
+      pkg === 'cli' ? { '@freezeci/local-api': { optional: true } } : undefined,
+    );
     assert.equal(shipped.version, '0.1.0-m1.4');
     for (const [name, version] of Object.entries(shipped.dependencies))
       assert.equal(version, name === 'yaml' ? '2.9.1' : name === 'zod' ? '4.6.7' : '0.1.0-m1.4');
@@ -102,7 +113,16 @@ try {
       devDependencies: { '@types/node': external['@types/node'] },
     }),
   );
-  write('pnpm-workspace.yaml', stringify({ packages: [], overrides: { ...local, ...external } }));
+  write(
+    'pnpm-workspace.yaml',
+    stringify({
+      packages: [],
+      autoInstallPeers: false,
+      strictPeerDependencies: true,
+      ignoreScripts: true,
+      overrides: { ...local, ...external },
+    }),
+  );
   console.log('M18 phase consumer-install');
   run('pnpm', ['install', '--offline', '--ignore-scripts', '--no-frozen-lockfile']);
   for (const key of Object.keys(local)) {
@@ -253,6 +273,23 @@ try {
   run(bin('freezeci'), ['help', 'db', 'edit']);
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
+  if (pairedRun) {
+    assert.equal(
+      process.env.GITHUB_WORKFLOW_REF,
+      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+    );
+    assert.equal(process.env.GITHUB_SHA, process.env.FREEZECI_APPROVED_SHA);
+    assert.equal(process.env.GITHUB_RUN_ATTEMPT, '1');
+    bare(dir);
+    companion = mkdtempSync(join(temp, 'freezeci-paired-'));
+    paired(companion, dir, local, external);
+    if (process.argv[2] === '--m182-live') {
+      assert.equal(process.env.FREEZECI_M182_LIVE, 'true');
+      const target = join(companion, 'live.ts');
+      copyFileSync('tests/integration/m18.ts', target);
+      execFileSync(process.execPath, [target], { stdio: 'inherit' });
+    }
+  }
   if (process.argv[2] === '--m18-live') {
     const target = join(dir, 'live.ts');
     copyFileSync('tests/integration/m18.ts', target);
@@ -264,6 +301,10 @@ try {
     'Nine tarballs installed offline. Public ESM, declarations, CLI bin and export restrictions passed.',
   );
 } finally {
+  if (companion) {
+    rmSync(companion, { recursive: true, force: true });
+    assert(!existsSync(companion));
+  }
   rmSync(dir, { recursive: true, force: true });
   assert(!existsSync(dir));
 }

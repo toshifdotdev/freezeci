@@ -1,0 +1,192 @@
+import { stripVTControlCharacters } from 'node:util';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, lstatSync, openSync, closeSync, readSync, existsSync } from 'node:fs';
+import { resolve, relative } from 'node:path';
+
+const [label, rc] = process.argv.slice(2);
+assert(
+  process.env.RUNNER_ENVIRONMENT === 'github-hosted' && /^\d+$/.test(process.env.GITHUB_RUN_ID!),
+);
+const tmp = '/tmp/freezeci-182-' + process.env.GITHUB_RUN_ID;
+assert(readFileSync(tmp + '/.owned', 'utf8') === process.env.GITHUB_SHA);
+const git = new Set(execFileSync('git', ['ls-files'], { encoding: 'utf8' }).trim().split('\n'));
+const source = tmp + '/log';
+const st = lstatSync(source);
+assert(st.isFile() && st.nlink === 1);
+const fd = openSync(source, 'r');
+const output = Buffer.alloc(Math.min(1048576, st.size));
+try {
+  assert.equal(readSync(fd, output, 0, output.length, st.size - output.length), output.length);
+} finally {
+  closeSync(fd);
+}
+const lines = output.toString().split('\n');
+const notes = new Set<string>();
+const counters: string[] = [];
+const coord = (tag: string, file: string, n: string) => {
+  if (git.has(file) && /^[a-zA-Z0-9_./-]{1,100}$/.test(file) && /^\d{1,6}$/.test(n))
+    notes.add(tag + ' ' + file + ' ' + n);
+};
+function inspect(line: string) {
+  for (const hit of line.matchAll(
+    /(?:^|[ /])((?:ci|scripts|tests|apps|packages)\/[a-zA-Z0-9._/-]+\.(?:[cm]?tsx?|js)):(\d{1,6})(?::\d+)?/g,
+  )) {
+    const path = hit[1]!;
+    coord(
+      'frame',
+      path.includes('/dist/') ? path.replace('/dist/', '/src/').replace(/\.js$/, '.ts') : path,
+      hit[2]!,
+    );
+  }
+  const copied = /\/freezeci-paired-[a-zA-Z0-9]{6}\/live\.ts:(\d{1,6}):/.exec(line);
+  if (copied) coord('frame', 'tests/integration/m18.ts', copied[1]!);
+}
+let current = '';
+const allowed = [
+  /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
+  /^M182 (?:advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
+  /^M182 (?:view|axe|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
+];
+for (const source of lines) {
+  const line = stripVTControlCharacters(source);
+  if (line.length > 1024) continue;
+  if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
+  if (
+    /^M182 (?:phase (?:browser-(?:pair|review)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed))$/.test(
+      line,
+    )
+  )
+    notes.add(line);
+  if (
+    /^M18 (?:phase (?:consumer-(?:install|types|runtime)|intake-(?:closure|direct|runtimes)|live-(?:capture|restore|study|cleanup)|browser-(?:navigation|shell|palette|dialog|recovery|axe))|status \d{3} (?:fetch|xhr|document|script|stylesheet|font)|axe (?:color-contrast|aria-[a-z-]{1,32}|label|link-name|button-name|target-size|nested-interactive|bypass|tabindex|role-img-alt)|issue (?:socket attempted|service worker|unexpected page|worker|script error|browser error|asset aborted|forbidden request|upgrade|asset failed)|policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other))$/.test(
+      line,
+    )
+  )
+    notes.add(line);
+  if (line.startsWith(process.cwd() + '/')) current = line.slice(process.cwd().length + 1);
+  const lint = /^\s+(\d+):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/.exec(line);
+  if (lint) coord('lint ' + lint[2], current, lint[1]!);
+  const ts = /^([a-zA-Z0-9._/-]+)\((\d+),\d+\): error (TS\d{3,6})/.exec(line);
+  if (ts) coord(ts[3]!, ts[1]!, ts[2]!);
+  const fmt = /^\[warn\] ([a-zA-Z0-9._/-]+)$/.exec(line);
+  if (fmt && git.has(fmt[1]!)) notes.add('format ' + fmt[1]);
+  const err =
+    /\b(TS\d{3,6}|ERR_PNPM_[A-Z_]{1,60}|ERR_MODULE_NOT_FOUND|ERR_INVALID_ARG_TYPE|ERR_ASSERTION|EACCES|ENOENT|ENOSPC|ECONNRESET|ERR_INVALID_URL|ERR_PACKAGE_PATH_NOT_EXPORTED)\b/.exec(
+      line,
+    );
+  if (err) notes.add(err[1]!);
+  inspect(line);
+}
+const once = (pattern: RegExp, count = 1) =>
+  assert.equal(counters.filter((k) => pattern.test(k)).length, count);
+function tests() {
+  const path = tmp + '/suites.json';
+  if (!existsSync(path)) {
+    assert(rc !== '0');
+    return;
+  }
+  const meta = lstatSync(path);
+  assert(meta.isFile() && meta.nlink === 1 && meta.size <= 8388608);
+  const data = JSON.parse(readFileSync(path, 'utf8'));
+  const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
+  const found = new Set<string>();
+  let old = 0,
+    fresh = 0,
+    failures = 0;
+  for (const file of data.testResults) {
+    const name = relative(process.cwd(), resolve(file.name));
+    assert(git.has(name) && !found.has(name));
+    found.add(name);
+    if (name.startsWith('tests/m182/')) fresh += file.assertionResults.length;
+    else old += file.assertionResults.length;
+    for (const [n, c] of file.assertionResults.entries()) {
+      if (c.status !== 'passed') {
+        coord('case', name, String(n + 1));
+        failures++;
+        for (const m of c.failureMessages ?? [])
+          for (const line of m.split('\n')) if (line.length <= 1024) inspect(line);
+      }
+    }
+    if (rc === '0') {
+      assert.equal(file.status, 'passed');
+      assert(file.assertionResults.length > 0);
+      if (manifest.exact[name]) assert.equal(file.assertionResults.length, manifest.exact[name]);
+    }
+  }
+  console.log('M182 tests', old, fresh, failures, found.size, Number(data.numPassedTestSuites));
+  if (rc === '0') {
+    assert.equal(old, 269);
+    assert.equal(fresh, manifest.added);
+    assert.equal(data.numTotalTests, old + fresh);
+    assert.equal(data.numPassedTests, old + fresh);
+    assert.equal(data.numTotalTestSuites, 48);
+    assert.equal(data.numPassedTestSuites, 48);
+    for (const tag of [
+      'numPendingTests',
+      'numFailedTests',
+      'numTodoTests',
+      'numPendingTestSuites',
+      'numFailedTestSuites',
+    ])
+      assert.equal(data[tag], 0);
+    assert(data.success && !failures);
+    assert.deepEqual([...found].sort(), manifest.files);
+  }
+}
+try {
+  if (label === 'tests') tests();
+  for (const value of counters.slice(0, 65)) console.log(value);
+  if (rc === '0') {
+    assert(counters.length < 66);
+    if (label === 'inventory') {
+      once(/^M18 dependency inventory /);
+      once(/^M18 installed /);
+    }
+    if (label === 'advisory') once(/^M182 advisory packages 458 hits 0$/);
+    if (label === 'pack') once(/^M182 pack packages /);
+    if (label === 'consumer' || label === 'live') {
+      once(/^M182 consumer bare verified$/);
+      once(/^M182 consumer pair verified$/);
+    }
+    if (label === 'compatibility' || label === 'paired')
+      for (const width of [1440, 768, 390, 320]) {
+        once(
+          new RegExp((label === 'compatibility' ? '^M18 browser ' : '^M182 view ') + width + ' '),
+        );
+        if (label === 'paired') once(new RegExp('^M182 axe ' + width + ' 8 '));
+      }
+    if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
+    if (label === 'live') {
+      once(/^M182 isolated principals 2 projects 1 foreign reads 0$/);
+      for (const project of ['checkout', 'reservation']) {
+        once(new RegExp('^M182 live ' + project + ' '));
+        once(new RegExp('^M18 verified ' + project + '$'));
+      }
+      once(/^M182 recovery cuts 9 writers 2 races 2 cleanup 1$/, 2);
+    }
+    if (label === 'mutation') once(/^M182 mutation killed 6 total 6$/);
+    if (label === 'coverage') {
+      for (const tag of [
+        'cli',
+        'contracts',
+        'local',
+        'storage-local',
+        'local-api',
+        'local-ui',
+        'authority',
+        'business',
+        'hooks',
+        'ui',
+        'all',
+      ])
+        once(new RegExp('^M182 coverage ' + tag + ' '));
+      once(/^M182 coverage gates 109 0$/);
+      once(/^M182 coverage tests 304 0$/);
+    }
+  }
+} finally {
+  if (rc !== '0')
+    for (const v of [...notes].slice(-75))
+      if (/^[a-zA-Z0-9 ./_@-]{1,180}$/.test(v)) console.log('M182 diagnostic ' + v);
+}

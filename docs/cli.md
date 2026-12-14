@@ -4,6 +4,10 @@
 
 This is an unpublished Linux development build. `freezeci` below is the bin in a prepared installation. In a built workspace use `pnpm freezeci` for human use and `node apps/cli/dist/main.js` for scripts. Package scripts can print extra text. Live execution is limited to the two approved synthetic profiles. Use the approved disposable hosted workflow for resource-intensive checks. Never use production records or a shared Docker host.
 
+## Optional local pairing
+
+[The protected session guide](m1-8-2.md) covers `freezeci ui --help`, installation boundaries, terminal commands, pairing and safe recovery. The installed, matched bin target with a trusted Node executable is required. A missing companion never triggers installation. Always check a missing submission reply by the preassigned operation ID before taking another action.
+
 ## First investigation
 
 1. Run `freezeci` for a numbered menu or `freezeci help` for a conventional index. `help restore` shows a specific example. Use a number and Enter to select. Empty input cancels a picker. Ctrl+C requests cancellation. Piped, CI, JSON and event invocations never offer an interactive picker.

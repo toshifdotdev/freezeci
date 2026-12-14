@@ -33,7 +33,18 @@ import { homePath } from '../files.js';
 import { session, type Session } from '../ledger.js';
 import { locked } from '../database.js';
 import { fail } from '../errors.js';
-import { get, permission, register, mark, brief, start, push, valid, eligible } from './records.js';
+import {
+  get,
+  permission,
+  register,
+  mark,
+  brief,
+  start,
+  push,
+  valid,
+  eligible,
+  type Permit,
+} from './records.js';
 export type Store = { home: string; provider: Provider };
 export type Run = { decide?: Decision; grant?: string; onEvent?: Observer; signal: AbortSignal };
 type Seed = Pick<Envelope, 'id' | 'scope' | 'created' | 'owner'>;
@@ -41,7 +52,7 @@ export function access<T>(o: Store, write: boolean, fn: (s: Session) => Promise<
   const root = homePath(o.home);
   return session(root, o.provider, write, fn, (id) => unlock(o.provider, id));
 }
-const machine = () => sha(readFileSync('/etc/machine-id'));
+export const machine = () => sha(readFileSync('/etc/machine-id'));
 const proof = (digest: string) => Buffer.from('freezeci.local-plan/1/' + digest);
 const admin = (a: Change): Command['action'] =>
   a.command === 'cleanup' || a.command === 'storage sweep'
@@ -116,7 +127,14 @@ export const storageHealth = (o: Store) =>
               : 'Review protected objects and capacity. No automatic deletion.',
     };
   });
-async function prepare(o: Store, s: Session, a: Change, b: Seed, abort?: AbortSignal) {
+async function prepare(
+  o: Store,
+  s: Session,
+  a: Change,
+  b: Seed,
+  abort?: AbortSignal,
+  permit?: Permit,
+) {
   const { id, scope, owner, created } = b;
   if (isExchange(a) && a.command !== 'storage sweep') {
     const check = () => {
@@ -288,7 +306,12 @@ async function prepare(o: Store, s: Session, a: Change, b: Seed, abort?: AbortSi
     run: async (signal: AbortSignal) => {
       const authorize = await claimFor(plan, async () => true, signal);
       return locked(o.home, true, () =>
-        access(o, true, (current) => execute(current, plan, cmd, authorize)),
+        access(o, true, (current) =>
+          execute(current, plan, cmd, () => {
+            permit?.effect(current);
+            return authorize();
+          }),
+        ),
       );
     },
   };
@@ -298,7 +321,7 @@ export class Rejection extends Error {
     super(reason);
   }
 }
-function validate(s: Session, p: Envelope) {
+export function validate(s: Session, p: Envelope) {
   const { digest, signature: seal, ...body } = p;
   if (sha(canonical(body)) !== digest || !authenticated(s.ring.ledger.pub, proof(digest), seal))
     fail('untrusted');
@@ -362,7 +385,7 @@ export async function enroll(
   await access(o, false, async (s) => {
     validate(s, p);
   });
-  await permission(
+  const consume = await permission(
     confirm,
     'automation enroll',
     p.id,
@@ -374,6 +397,7 @@ export async function enroll(
     access(o, true, async (s) => {
       validate(s, p);
       if (signal.aborted) fail('cancelled');
+      consume({ plan: p, grant: id, uses: 1, handle: 'protected descriptor 5' });
       return register(s, p, id);
     }),
   );
@@ -385,13 +409,28 @@ export async function control(
   confirm: Confirm | undefined,
   signal: AbortSignal,
 ) {
-  return access(o, true, async (s) => {
+  const snapshot = (s: Session, item: NonNullable<ReturnType<typeof get>>) => ({
+    ...brief(item),
+    digest: item.digest,
+    principal: s.principal,
+    library: s.id,
+    epoch: s.ring.epoch,
+    machine: machine(),
+    revision: s.state.hash,
+    home: sha(s.root),
+    owner: item.kind === 'operation' ? (item.owner ?? null) : item.project,
+  });
+  const original = await access(o, false, async (s) => {
     const item = get(s, id);
     if (!item) fail('unavailable');
     if ((action === 'cancel') !== (item.kind === 'operation')) fail('denied');
-    await permission(confirm, action, id, { ...brief(item), digest: item.digest }, signal);
-    return mark(s, id, action, item.digest);
+    if (item.kind === 'operation' && item.dispatch) fail('denied');
+    return snapshot(s, item);
   });
+  const consume = await permission(confirm, action, id, original, signal);
+  return access(o, true, async (s) =>
+    mark(s, id, action, original.digest, (row) => consume(snapshot(s, row))),
+  );
 }
 export type LiveResult = Awaited<ReturnType<Awaited<ReturnType<typeof prepare>>['run']>>;
 export function notify(onEvent: Observer | undefined, event: Notice) {
@@ -407,6 +446,7 @@ export async function perform(
   options: Run,
   resolve: (v: LiveResult) => Response,
   reject: (error: unknown) => Response,
+  permit?: Permit,
 ) {
   const p = Envelope.parse(value);
   const run = { ...options };
@@ -417,7 +457,16 @@ export async function perform(
   }
   await access(o, false, async (s) => {
     const prev = get(s, p.id);
-    if (prev) {
+    if (permit) {
+      if (
+        run.grant !== undefined ||
+        prev?.kind !== 'operation' ||
+        prev.dispatch?.phase !== 'queued' ||
+        prev.digest !== p.digest ||
+        prev.dispatch.digest !== permit.digest
+      )
+        fail('conflict');
+    } else if (prev) {
       if (
         prev.kind !== 'operation' ||
         prev.digest !== p.digest ||
@@ -434,12 +483,12 @@ export async function perform(
   return access(o, true, async (s) => {
     validate(s, p);
     if (run.signal.aborted) fail('cancelled');
-    const prepared = await prepare(o, s, p.action, p, run.signal);
+    const prepared = await prepare(o, s, p.action, p, run.signal, permit);
     try {
       if (prepared.project !== p.project || canonical(prepared.details) !== canonical(p.details))
         fail('conflict');
       if (run.signal.aborted) fail('cancelled');
-      start(s, p, run.grant);
+      start(s, p, run.grant, permit);
       const stop = new AbortController(),
         signal = AbortSignal.any([stop.signal, run.signal]);
       const timer = setInterval(() => {

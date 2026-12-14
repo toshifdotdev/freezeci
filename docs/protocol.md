@@ -2,6 +2,8 @@
 
 **Predeclared December 13, 2026 · M0 only.** The unit of observation is one isolated checkout test with one retry. The support target is Linux AMD64, including the receiving host. A Windows controller with Linux containers is a separate local observation. The [manual CI job](../ci/README.md) runs on a GitHub-hosted Linux AMD64 VM. It keeps the capture and both receiving copies on that VM. No external evidence storage or FreezeCI service participates.
 
+For the separate protected local session protocol, use [pairing and recovery](m1-8-2.md) and the [dedicated qualification inventory](../ci/README.md). It grants no M0 transfer authority.
+
 ## Distinct acceptance gates
 
 M0-A measures automated correctness on one machine. [M0-B.1](../ci/m0b.md) tests retrieval of the same signed evidence on a fresh receiver after the producer job ends. A single observation cannot establish a distribution. [M0-B.2](../ci/m0b2.md) covered failure and recovery. [M0-B.3](../ci/m0b3.md) completed 20 fresh cross-runner pairs and awaits review. M0-C requires a separate authorized human, controlled comparison, findings and timing. Provider-level denial remains untested by public ciphertext.

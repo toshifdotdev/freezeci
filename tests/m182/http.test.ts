@@ -1,0 +1,491 @@
+import { it, expect, afterEach, vi } from 'vitest';
+import { createHash, randomUUID } from 'node:crypto';
+import { connect } from 'node:net';
+import { request } from 'node:http';
+import supertest from 'supertest';
+import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
+import { start } from '../../apps/local-api/src/host.ts';
+import { route, endpoints } from '../../apps/local-api/src/routes.ts';
+import { operations } from '../../scripts/m182/spec.ts';
+import { build, sample, signer, row } from './fixture.ts';
+import type { Message } from '../../apps/local-api/src/sessions.ts';
+
+const documentHeaders = {
+  'Sec-Fetch-Site': 'none',
+  'Sec-Fetch-Mode': 'navigate',
+  'Sec-Fetch-Dest': 'document',
+  'Upgrade-Insecure-Requests': '1',
+};
+const base = {
+  'Sec-Fetch-Site': 'same-origin',
+  'Sec-Fetch-Dest': 'empty',
+  'Sec-Fetch-Mode': 'cors',
+  'X-Freezeci-Contract': build.contract,
+  'X-Freezeci-Revision': build.revision,
+  'X-Freezeci-Request': randomUUID(),
+};
+const prefix = '/local/v1/';
+const hosts: Awaited<ReturnType<typeof start>>[] = [];
+afterEach(async () => {
+  while (hosts.length) await hosts.pop()!.close();
+  vi.restoreAllMocks();
+});
+async function host(port: 0 | 4747 = 0) {
+  const data = Buffer.from('local');
+  const assets = {
+    build,
+    csp: "default-src 'none'",
+    files: {
+      '/': {
+        type: 'text/html',
+        data: data.toString('base64'),
+        sha: createHash('sha256').update(data).digest('hex'),
+      },
+    },
+  };
+  const fixture = sample(Array.from({ length: 52 }, row));
+  const server = await start(fixture.api, assets, port);
+  hosts.push(server);
+  const origin = server.origin;
+  const http = supertest(origin);
+  const version = await http
+    .get(prefix + 'version')
+    .set(base)
+    .expect(200);
+  const { challenge } = dto.Version.parse(version.body);
+  const key = signer(origin, challenge);
+  function call(m: Message, extra: Record<string, string> = {}) {
+    const headers = {
+      ...base,
+      Origin: origin,
+      'X-Freezeci-Request': m.request,
+      'X-Freezeci-Proof': m.proof,
+      ...(m.nonce ? { 'X-Freezeci-Nonce': m.nonce } : {}),
+      ...(m.cursor ? { 'X-Freezeci-Cursor': m.cursor } : {}),
+      ...(m.views ? { 'X-Freezeci-Views': m.views } : {}),
+      ...(m.bearer ? { Authorization: 'Bearer ' + m.bearer } : {}),
+      ...(m.method === 'POST'
+        ? { 'Content-Length': String(m.bytes.length), 'Content-Type': 'application/json' }
+        : {}),
+      ...extra,
+    };
+    return new Promise<{
+      status: number;
+      raw: string;
+      headers: import('node:http').IncomingHttpHeaders;
+    }>((resolve, reject) => {
+      const req = request(origin + m.path, { headers, method: m.method, agent: false }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on('error', reject);
+        res.on('data', (bytes: Buffer) => chunks.push(bytes));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode!,
+            raw: Buffer.concat(chunks).toString(),
+            headers: res.headers,
+          }),
+        );
+      });
+      req.on('error', reject);
+      req.setTimeout(4000, () => req.destroy(new Error('timeout')));
+      req.end(m.bytes.length ? m.bytes : undefined);
+    });
+  }
+  const pair = async () => {
+    const { m } = key.exchange(server.issue());
+    const reply = await call(m);
+    expect(reply.status).toBe(200);
+    return dto.Session.parse(JSON.parse(reply.raw));
+  };
+  return { server, http, key, call, pair, fixture, origin, version, assets, challenge };
+}
+function raw(origin: string, input: string) {
+  return new Promise<string>((resolve, reject) => {
+    const socket = connect(Number(new URL(origin).port), '127.0.0.1');
+    const chunks: Buffer[] = [];
+    socket.on('data', (v: Buffer) => chunks.push(v));
+    socket.on('connect', () => {
+      socket.write(input);
+    });
+    socket.on('error', (err) => {
+      if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') reject(err);
+    });
+    socket.setTimeout(2500, () => socket.destroy(Error('timeout')));
+    socket.once('close', () => resolve(Buffer.concat(chunks).toString()));
+  });
+}
+function failure(text: string, status: keyof typeof reasons, read = true) {
+  const issue = dto.ResponseProblem.parse(JSON.parse(text));
+  expect(issue).toEqual({
+    requestId: expect.any(String),
+    schema: 'freezeci.local-web.problem/1',
+    ...instruction(status, read),
+  });
+  expect(text.length).toBeLessThan(256);
+  expect(text).not.toMatch(/CANARY|127\.0|Bearer|stack|freezeci-private/);
+}
+it('Q1/Q2 serves a verified public navigation and exact version without touching a vault', async () => {
+  const { server, origin, http, version, fixture, assets } = await host();
+  expect(origin).toMatch(/^http:\/\/127\.0\.0\.1:[0-9]+$/);
+  expect(Object.keys(version.body).sort()).toEqual(['build', 'challenge', 'schema']);
+  expect(version.text.length).toBeLessThanOrEqual(1024);
+  expect(version.body.build).toEqual(build);
+  expect(version.headers).toMatchObject({
+    'cache-control': 'no-store',
+    'x-frame-options': 'DENY',
+    'referrer-policy': 'no-referrer',
+    'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
+    'cross-origin-opener-policy': 'same-origin',
+  });
+  for (const key of [
+    'x-powered-by',
+    'etag',
+    'set-cookie',
+    'location',
+    'access-control-allow-origin',
+  ])
+    expect(version.headers[key]).toBeUndefined();
+  await http.get('/').set(documentHeaders).expect(200, 'local');
+  assets.files['/'].data = 'AAAA';
+  await http.get('/').set(documentHeaders).expect(503);
+  await http
+    .get('/')
+    .set({ ...documentHeaders, 'Sec-Fetch-Dest': 'iframe' })
+    .expect(403);
+  await http
+    .get('/')
+    .set({ ...documentHeaders, 'Sec-Fetch-Site': 'cross-site' })
+    .expect(403);
+  await http
+    .get('/')
+    .set({ ...documentHeaders, Authorization: 'Bearer CANARY' })
+    .expect(403);
+  await http
+    .get('/')
+    .set({ ...documentHeaders, 'Upgrade-Insecure-Requests': '0' })
+    .expect(403);
+  await http
+    .get('/unknown')
+    .set({ ...base, 'Sec-Fetch-Dest': 'script' })
+    .unset('X-Freezeci-Request')
+    .unset('X-Freezeci-Revision')
+    .unset('X-Freezeci-Contract')
+    .expect(404);
+  expect(fixture.tally()).toEqual({ checks: 0, changes: 0, closed: false });
+  expect(server.ids()).toEqual([]);
+});
+it('Q2 matches the exact method catalogue, with no implicit HEAD, approval or generic endpoint', async () => {
+  expect(endpoints).toEqual(
+    operations.map(([name, method, path]) => [
+      name,
+      method.toUpperCase(),
+      path.replace('{id}', ':id'),
+    ]),
+  );
+  for (const [name, verb, path] of endpoints) {
+    const id = randomUUID();
+    const url = prefix + path.replace(':id', id);
+    expect(route(url, verb)).toEqual({ name, id: path.includes(':id') ? id : '' });
+    for (const v of ['HEAD', 'OPTIONS', 'PUT', 'PATCH'])
+      expect(() => route(url, v)).toThrow('Request refused');
+  }
+  const { http, fixture } = await host();
+  for (const p of [
+    'approve',
+    'command',
+    'session',
+    'plans/' + randomUUID() + '/approve',
+    'Version',
+    'version/',
+    'operations/not-an-id',
+  ]) {
+    const res = await http.get(prefix + p).set(base);
+    const status = p === 'session' ? 405 : 404;
+    expect(res.status).toBe(status);
+    failure(res.text, status);
+  }
+  await http
+    .head(prefix + 'version')
+    .set(base)
+    .expect(405);
+  await http
+    .options(prefix + 'version')
+    .set(base)
+    .set('Access-Control-Request-Method', 'GET')
+    .expect(403);
+  expect(fixture.tally().checks).toBe(0);
+});
+it('Q2/Q3 rejects socket, alias, upgrade, forwarding, framing and navigation confusion', async () => {
+  const { origin, fixture, server } = await host();
+  const h = origin.slice(7);
+  const get = (path: string, extra: string, method = 'GET') =>
+    raw(
+      origin,
+      method +
+        ' ' +
+        path +
+        ' HTTP/1.1\r\nHost: ' +
+        h +
+        '\r\nConnection: close\r\n' +
+        extra +
+        '\r\n',
+    );
+  for (const [path, extra, status] of [
+    ['//local/v1/version', '', 400],
+    ['/local/%76%31/version', '', 400],
+    ['/a/../local/v1/version', '', 400],
+    [prefix + '%2fversion', '', 400],
+    [prefix + 'version?q=CANARY', '', 400],
+    [origin + prefix + 'version', '', 400],
+    [prefix + 'version', 'Host: ' + h + '\r\n', 400],
+    [prefix + 'version', 'Forwarded: CANARY\r\n', 403],
+    [prefix + 'version', 'Content-Length: 0\r\n', 400],
+    [prefix + 'version', 'Content-Type: application/json\r\n', 400],
+    [prefix + 'version', 'Content-Encoding: gzip\r\n', 403],
+    [prefix + 'version', 'Expect: 100-continue\r\n', 403],
+    [prefix + 'version', 'Expect: secret\r\n', 403],
+    [prefix + 'version', '', 403],
+  ] as const) {
+    const response = await get(path, extra);
+    expect(response.split(' ')[1]).toBe(String(status));
+    failure(response.split('\r\n\r\n')[1]!, status);
+  }
+  for (const input of [
+    'GET / HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nHost: ' + h + '\r\n\r\n',
+    'CONNECT ' + h + ' HTTP/1.1\r\nHost: ' + h + '\r\n\r\n',
+    'GET / HTTP/1.1\r\nHost: ' + h + '\r\nContent-Length: 0\r\nContent-Length: 1\r\n\r\n',
+    'GET / HTTP/1.1\r\nHost: ' + h + '\r\nX-Fill: ' + 'a'.repeat(8200) + '\r\n\r\n',
+  ])
+    expect(await raw(origin, input)).toBe('');
+  expect(fixture.tally().checks).toBe(0);
+  expect(server.ids()).toEqual([]);
+});
+it('Q2 rejects private metadata and origin mismatches without echoing offending input', async () => {
+  const { http, origin, fixture, server } = await host();
+  for (const [key, value, status] of [
+    ['Host', 'localhost:' + new URL(origin).port, 403],
+    ['Host', '127.0.0.2:4747', 403],
+    ['Origin', 'null', 403],
+    ['Origin', 'http://127.0.0.1:1', 403],
+    ['Origin', 'https://example.invalid', 403],
+    ['Cookie', 'CANARY', 403],
+    ['X-Forwarded-Host', 'CANARY', 403],
+    ['Via', 'CANARY', 403],
+    ['Sec-Fetch-Dest', 'document', 403],
+    ['Sec-Fetch-Mode', 'navigate', 403],
+    ['Sec-Fetch-Site', 'same-site', 403],
+    ['X-Freezeci-Revision', '1', 409],
+    ['X-Freezeci-Contract', 'a', 409],
+    ['X-Freezeci-Request', 'CANARY', 400],
+    ['Authorization', 'Bearer CANARY', 401],
+    ['X-Freezeci-Proof', 'a', 401],
+    ['X-Freezeci-Nonce', '1', 403],
+    ['X-Freezeci-Cursor', '1', 400],
+    ['X-Freezeci-Views', randomUUID(), 400],
+    ['X-Freezeci-Unknown', 'CANARY', 400],
+  ] as const) {
+    const reply = await http
+      .get(prefix + 'version')
+      .set(base)
+      .set(key, value);
+    expect(reply.status, key).toBe(status);
+    failure(reply.text, status);
+  }
+  expect(server.ids()).toEqual([]);
+  expect(fixture.tally().checks).toBe(0);
+});
+it('Q2 rejects malformed exchange with exact media, body and size failures, without consuming a valid code', async () => {
+  const { key, server, call, fixture } = await host();
+  const { m } = key.exchange(server.issue());
+  for (const [content, status] of [
+    ['', 400],
+    ['{}', 400],
+    ['{"code":"CANARY","code":"x"}', 400],
+    ['{invalid', 400],
+    ['x'.repeat(1023), 400],
+    ['x'.repeat(1024), 400],
+    ['x'.repeat(1025), 413],
+  ] as const) {
+    const denied = await call({ ...m, bytes: Buffer.from(content) });
+    expect(denied.status).toBe(status);
+    failure(denied.raw, status, false);
+  }
+  for (const meta of [
+    { 'Content-Type': 'text/plain' },
+    { 'Content-Type': 'application/json; charset=utf-8' },
+  ]) {
+    const reply = await call(m, meta);
+    expect(reply.status).toBe(415);
+    failure(reply.raw, 415, false);
+  }
+  expect(fixture.tally().checks).toBe(0);
+  expect(server.ids()).toEqual([]);
+  const results = await Promise.all([call(m), call(m)]);
+  expect(results.map((r) => r.status).sort()).toEqual([200, 401]);
+  expect(fixture.tally().checks).toBe(1);
+  expect(server.ids()).toHaveLength(1);
+});
+it('Q3 refuses a fixed port collision, releases the listener and tears down sessions once', async () => {
+  const { server, pair, fixture, assets } = await host(4747);
+  await pair();
+  await expect(start(fixture.api, assets, 4747)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+  await expect(start(fixture.api, assets, 1 as 0)).rejects.toMatchObject({ code: 'port' });
+  await Promise.all([server.close(), server.close()]);
+  expect(server.ids()).toEqual([]);
+  expect(fixture.dropped).toHaveLength(1);
+  expect(fixture.tally().closed).toBe(true);
+  const next = await host(4747);
+  expect(next.server.origin).toBe(server.origin);
+});
+it('Q4 filters opaque pages, cursors, operation details, stream resumes and view renewals by tab', async () => {
+  const { call, pair, key, fixture, challenge, server, origin } = await host();
+  const tab = await pair();
+  const get = (url: string, cursor = '', views = '') =>
+    call(key.message(prefix + url, { tab, cursor, views }));
+  const list = dto.Page.parse(JSON.parse((await get('operations')).raw));
+  expect(list.items).toHaveLength(50);
+  expect(dto.Page.parse(JSON.parse((await get('operations', list.next!)).raw)).items).toHaveLength(
+    2,
+  );
+  const id = list.items[0]!.operation;
+  const other = signer(origin, challenge),
+    ticket = other.exchange(server.issue());
+  const second = dto.Session.parse(JSON.parse((await call(ticket.m)).raw));
+  const stolen = await call(
+    other.message(prefix + 'operations', { tab: second, cursor: list.next! }),
+  );
+  expect(stolen.status).toBe(409);
+  expect((await call(other.message(prefix + 'operations', { tab }))).status).toBe(401);
+  expect((await get('operations/' + id, list.next!)).status).toBe(400);
+  const missing = randomUUID();
+  for (const route of ['operations/' + missing, 'operations/' + missing + '/events']) {
+    const bad = await get(route);
+    expect(bad.status).toBe(404);
+    failure(bad.raw, 404);
+  }
+  for (const [views, status] of [
+    [id, 200],
+    [id + ',' + id, 400],
+    [Array.from({ length: 9 }, () => randomUUID()).join(','), 400],
+    [missing, 404],
+  ] as const)
+    expect((await get('capabilities', '', views)).status).toBe(status);
+  const stream = await get('operations/' + id + '/events');
+  expect(stream.headers['content-type']).toBe('text/event-stream');
+  const frames = stream.raw
+    .trim()
+    .split('\n\n')
+    .map((line) => dto.Frame.parse(JSON.parse(line.slice(6))));
+  expect(frames.map((f) => [f.receiptId, f.sequence])).toEqual([
+    [null, 1],
+    [id, 2],
+  ]);
+  const resume = await get('operations/' + id + '/events', frames[0]!.cursor);
+  expect(resume.raw).toBe(
+    'data: ' +
+      JSON.stringify({ ...frames[1], cursor: JSON.parse(resume.raw.slice(6)).cursor }) +
+      '\n\n',
+  );
+  expect(
+    (await get('operations/' + list.items[1]!.operation + '/events', frames[0]!.cursor)).status,
+  ).toBe(409);
+  const msg = key.message(prefix + 'session', { tab, method: 'DELETE', nonce: tab.nonces[0]! });
+  expect((await call(msg)).status).toBe(204);
+  expect((await call(msg)).status).toBe(401);
+  expect(server.ids()).toEqual([second.session]);
+  expect(fixture.tally().changes).toBe(0);
+});
+it('Q4 revokes all on native trust loss, including during pending issuance and scoped reads', async () => {
+  const { call, pair, key, fixture, challenge, server, origin } = await host();
+  const tab = await pair();
+  const other = signer(origin, challenge);
+  fixture.deny();
+  expect((await call(other.exchange(server.issue()).m)).status).toBe(401);
+  fixture.allow();
+  expect(server.ids()).toEqual([]);
+  expect((await call(key.message(prefix + 'capabilities', { tab }))).status).toBe(401);
+  const newTab = await pair();
+  const read = fixture.api.latest;
+  vi.spyOn(fixture.api, 'latest').mockImplementationOnce(async (id) => {
+    const value = await read(id);
+    server.all();
+    return value;
+  });
+  const record = [...fixture.records.keys()][0]!;
+  const blocked = await call(key.message(prefix + 'operations/' + record, { tab: newTab }));
+  expect(blocked.status).toBe(401);
+  expect(blocked.raw).not.toContain(record);
+  expect(server.ids()).toEqual([]);
+});
+it('Q5/Q6 admits only typed intents, no browser approval, consumed nonces and idempotent submit', async () => {
+  const { key, call, fixture, pair } = await host();
+  const tab = await pair();
+  const read = (route: string) => call(key.message(prefix + route, { tab }));
+  const cap = async () => dto.Capabilities.parse(JSON.parse((await read('capabilities')).raw));
+  const { target, epoch } = await cap();
+  const post = async (route: string, body: unknown, nonce?: string) =>
+    call(
+      key.message(prefix + route, {
+        tab,
+        method: 'POST',
+        content: typeof body === 'string' ? body : JSON.stringify(body),
+        nonce: nonce ?? (await cap()).nonces[0]!,
+      }),
+    );
+  const intent = { target, epoch, action: 'pin' };
+  for (const bad of [
+    { ...intent, grant: randomUUID() },
+    { ...intent, approve: true },
+    { ...intent, project: 'reservation' },
+    { ...intent, action: 'shell' },
+  ]) {
+    expect((await post('plans', bad)).status).toBe(400);
+  }
+  for (const [route, limit] of [
+    ['plans', 16384],
+    ['operations', 2048],
+  ] as const) {
+    for (const delta of [-1, 0, 1])
+      expect((await post(route, 'x'.repeat(limit + delta))).status).toBe(delta === 1 ? 413 : 400);
+  }
+  expect((await post('plans', { ...intent, target: 'a'.repeat(64) })).status).toBe(409);
+  expect((await post('plans', { ...intent, epoch: 'a'.repeat(64) })).status).toBe(409);
+  const nonce = (await cap()).nonces[0]!;
+  const plan = dto.Plan.parse(JSON.parse((await post('plans', intent, nonce)).raw));
+  expect((await post('plans', intent, nonce)).status).toBe(409);
+  const claim = {
+    plan: plan.plan,
+    submission: plan.submission,
+    operation: plan.operation,
+    reference: plan.reference,
+  };
+  expect((await post('operations', claim)).status).toBe(409);
+  expect(fixture.tally().changes).toBe(0);
+  fixture.approve();
+  expect(dto.Plan.parse(JSON.parse((await read('plans/' + plan.plan)).raw)).decision).toBe(
+    'approved',
+  );
+  for (const name of ['operation', 'submission', 'plan'])
+    expect((await post('operations', { ...claim, [name]: randomUUID() })).status).toBe(409);
+  const keys = (await cap()).nonces;
+  const race = await Promise.all(keys.slice(0, 2).map((n) => post('operations', claim, n)));
+  expect(race.map((r) => r.status)).toEqual([202, 202]);
+  expect(fixture.tally().changes).toBe(1);
+  const { operation } = claim;
+  const status: Wire['Status'] = dto.Status.parse(
+    JSON.parse((await read('operations/' + operation)).raw),
+  );
+  expect(status.operation).toBe(operation);
+  expect(status.state).toBe('queued');
+  const cancel = { target, epoch, sequence: 0 };
+  expect(
+    (await post('operations/' + operation + '/cancel', { ...cancel, sequence: 1 })).status,
+  ).toBe(409);
+  const challenge = dto.Plan.parse(
+    JSON.parse((await post('operations/' + operation + '/cancel', cancel)).raw),
+  );
+  expect(challenge).toMatchObject({ action: 'cancel', subject: operation, decision: 'waiting' });
+  expect(fixture.tally().changes).toBe(1);
+});

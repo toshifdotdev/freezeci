@@ -245,6 +245,7 @@ export {
   type Filters,
 } from './developer/views.js';
 export { withProvider } from './keys.js';
+export { openDispatch, type DispatchRequest, type Exposure } from './developer/dispatch.js';
 export { CaptureError } from './capture/process.js';
 export { environments, type Approval, type RestorePlan } from './restore/api.js';
 export type { Status } from './model.js';

@@ -1,0 +1,675 @@
+import assert from 'node:assert/strict';
+import { spawn, execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createConnection } from 'node:net';
+import { chromium, expect, type Page } from '@playwright/test';
+import { Id, Response } from '@freezeci/contracts/v1';
+import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import { library, openDispatch } from '@freezeci/storage-local';
+import { failure, success } from '@freezeci/local';
+import { projects } from '../../packages/storage-local/dist/restore/profiles.js';
+
+const env = process.env;
+assert(
+  env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_SHA === env.FREEZECI_APPROVED_SHA &&
+    env.FREEZECI_M182_LIVE === 'true' &&
+    env.FREEZECI_M182_TIER === 'live' &&
+    env.GITHUB_REPOSITORY_ID === '1494777878' &&
+    env.GITHUB_WORKFLOW_REF ===
+      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+);
+const [home, project, target, install, other] = process.argv.slice(2);
+assert(
+  home &&
+    project &&
+    target &&
+    install &&
+    (project === 'checkout' || project === 'reservation') &&
+    Id.safeParse(target).success,
+);
+assert.equal(install, realpathSync(process.cwd()));
+const librarySdk = realpathSync(
+  createRequire(join(install, 'package.json')).resolve('@freezeci/sdk'),
+);
+assert(librarySdk.startsWith(install + '/node_modules/@freezeci/sdk/dist/'));
+const { openLocal, unwrap }: typeof import('@freezeci/sdk') = await import(
+  pathToFileURL(librarySdk).href
+);
+const options = { home, provider: 'secret-service' as const };
+const id = target;
+const profile = project as 'checkout' | 'reservation';
+const cli = join(install, 'node_modules/@freezeci/cli/dist/main.js');
+const bin = JSON.parse(
+  readFileSync(join(install, 'node_modules/@freezeci/cli/package.json'), 'utf8'),
+).bin.freezeci;
+assert.equal(realpathSync(join(install, 'node_modules/@freezeci/cli', bin)), cli);
+const command = [
+  process.execPath,
+  cli,
+  'ui',
+  '--home',
+  home,
+  '--capture',
+  id,
+  '--project',
+  profile,
+];
+assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
+const sdk = openLocal(options);
+const lib = library(options);
+const reads = await openDispatch(
+  options,
+  { project: profile, capture: id },
+  {
+    success: (request, data) => success('pin', request, data, 'complete'),
+    failure: (request, e) => failure('pin', request, e, true),
+  },
+);
+const fresh = async () => {
+  const item = (await lib.list()).find((i) => i.id === id);
+  assert(item);
+  return item;
+};
+const initial = await fresh();
+const baseline = await lib.list();
+const owner = (
+  await reads.prepare({ session: crypto.randomUUID(), subject: null, action: 'pin', sequence: 0 })
+).challenge.owner;
+const installRoot = realpathSync(process.cwd());
+assert(!initial.pinned);
+const approvedProject = projects[profile].definition.projectId;
+const safeEnvironment = {
+  LANG: 'C.UTF-8',
+  PATH: '/usr/bin:/bin',
+  HOME: env.HOME,
+  XDG_RUNTIME_DIR: env.XDG_RUNTIME_DIR,
+  XDG_DATA_HOME: env.XDG_DATA_HOME,
+  DBUS_SESSION_BUS_ADDRESS: env.DBUS_SESSION_BUS_ADDRESS,
+};
+const stats: number[][] = [];
+const boot: number[] = [],
+  pairTime: number[] = [],
+  accessTime: number[] = [];
+async function disposed(origin: string) {
+  const port = Number(new URL(origin).port);
+  const result = await new Promise<string | undefined>((resolve) => {
+    const s = createConnection(port, '127.0.0.1');
+    s.once('error', (e) => resolve((e as NodeJS.ErrnoException).code));
+    s.once('connect', () => {
+      s.destroy();
+      resolve('listening');
+    });
+    s.setTimeout(1000, () => s.destroy(Error('timeout')));
+  });
+  assert.equal(result, 'ECONNREFUSED');
+}
+async function terminal() {
+  const begin = performance.now();
+  const proc = spawn('/usr/bin/script', ['-qefc', 'exec ' + command.join(' '), '/dev/null'], {
+    stdio: 'pipe',
+    env: safeEnvironment,
+  });
+  let text = '',
+    closed = false,
+    overflow = false;
+  const exit = new Promise<number | null>((resolve, reject) => {
+    proc.once('error', reject);
+    proc.once('close', (v) => {
+      closed = true;
+      resolve(v);
+    });
+  });
+  proc.stdin.on('error', () => {});
+  proc.stderr.resume();
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (data: string) => {
+    if (overflow) return;
+    text += data;
+    if (text.length > 32768) {
+      overflow = true;
+      text = '';
+      proc.kill('SIGTERM');
+    }
+  });
+  async function take(expression: RegExp) {
+    const deadline = performance.now() + 15000;
+    while (!closed && !overflow && performance.now() < deadline) {
+      const found = text.match(expression);
+      if (found) {
+        text = text.slice(found.index! + found[0].length);
+        return found;
+      }
+      await delay(20);
+    }
+    throw Error('Expected terminal transition missing');
+  }
+  function write(s: string) {
+    assert(!closed && !overflow);
+    proc.stdin.write(s + '\n');
+  }
+  let origin = '';
+  try {
+    origin = (await take(/Local address (http:\/\/127\.0\.0\.1:[0-9]+)\r?\n/))[1]!;
+    const code = (await take(/Pairing code ([a-f0-9]{32}) /))[1]!;
+    boot.push(Math.ceil(performance.now() - begin));
+    const kids = readFileSync('/proc/' + proc.pid + '/task/' + proc.pid + '/children', 'utf8')
+      .trim()
+      .split(/\s+/);
+    assert.equal(kids.length, 1);
+    const pid = Number(kids[0]);
+    function identity() {
+      assert(Number.isSafeInteger(pid) && pid > 1 && !closed);
+      const actual = readFileSync('/proc/' + pid + '/cmdline', 'utf8')
+        .split('\0')
+        .slice(0, -1);
+      assert.deepEqual(actual, command);
+    }
+    identity();
+    async function sample() {
+      write('memory');
+      const fields = await take(/Memory (\d+) (\d+) (\d+) (\d+)\r?\n/);
+      const children = readFileSync('/proc/' + pid + '/task/' + pid + '/children', 'utf8').trim();
+      stats.push([...fields.slice(1).map(Number), children ? children.split(/\s+/).length : 0]);
+    }
+    return {
+      origin,
+      code,
+      write,
+      take,
+      sample,
+      async finish(kill = false) {
+        if (!closed) {
+          if (kill) {
+            identity();
+            process.kill(pid, 'SIGKILL');
+          } else write('stop');
+        }
+        const timeout = setTimeout(() => {
+          if (!closed) proc.kill('SIGTERM');
+        }, 12000);
+        try {
+          assert.equal(await exit, kill ? 137 : 0);
+        } finally {
+          clearTimeout(timeout);
+        }
+        assert(!overflow);
+        text = '';
+        await disposed(origin);
+      },
+    };
+  } catch (e) {
+    if (!closed) proc.kill('SIGTERM');
+    await exit;
+    throw e;
+  }
+}
+type Pty = Awaited<ReturnType<typeof terminal>>;
+const button = (p: Page, name: string) => p.getByRole('button', { name, exact: true });
+async function decision(
+  t: Pty,
+  p: Page,
+  click: string,
+  action: 'pin' | 'cancel' | 'reconcile',
+  answer: 'deny' | 'approve',
+  subject?: string,
+) {
+  t.write('sessions');
+  const session = Id.parse((await t.take(/Sessions ([0-9a-f-]{36})\r?\n/))[1]);
+  const revision = (await reads.check()).revision;
+  const issued = Date.now();
+  await button(p, click).click();
+  const panel = p.getByLabel('Terminal decision');
+  await expect(panel).toContainText('Reference');
+
+  const match = await t.take(
+    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
+  );
+  const operation = match[0].match(/Operation ([0-9a-f-]{36}) /)?.[1];
+  assert(operation && Id.safeParse(operation).success);
+  const ref = match[1];
+  await expect(panel.locator('.ref')).toHaveText(ref!);
+  const summary = match[0].replaceAll('\r', '');
+  assert(summary.includes('Operation ' + operation + ' · Session ' + session + '\n'));
+  assert(summary.includes('Principal ' + owner.principal + ' · Library ' + owner.library + '\n'));
+  assert(
+    summary.includes(
+      'Machine ' +
+        owner.machine +
+        ' · Trust ' +
+        owner.epoch +
+        ' · Generation ' +
+        owner.generation +
+        '\n',
+    ),
+  );
+  assert(summary.includes('Revision ' + revision + '\n'));
+  assert(
+    summary.includes(
+      action === 'pin'
+        ? 'Retain this synthetic original until explicitly unpinned.'
+        : action === 'cancel'
+          ? 'Stop only the queued pin ' + subject + ' before it starts.'
+          : 'Reconcile ' + subject + ' from the signed record without repeating the effect.',
+    ),
+  );
+  const expires = / · Expires ([0-9:.TZ-]+)\n/.exec(summary)?.[1];
+  assert(
+    expires &&
+      Date.parse(expires) > Date.now() &&
+      Date.parse(expires) <= Date.now() + 300000 &&
+      Date.parse(expires) > issued,
+  );
+  await expect(panel.locator('time')).toHaveAttribute('datetime', expires);
+  assert(
+    ref &&
+      match[1] === ref &&
+      match[4] === ref &&
+      match[5] === ref &&
+      match[2] === action &&
+      match[3] === profile,
+  );
+  assert(match[0].includes('Capture ' + id + ' · Project ' + approvedProject));
+  assert(match[0].includes('Destination selected local library only'));
+  const digest = match[0].match(/Digest ([a-f0-9]{64}) · Expires /)?.[1];
+  assert(digest && digest.startsWith(ref));
+  await expect(panel).toContainText(operation);
+  if (subject) {
+    assert(match[0].includes(subject));
+    await expect(panel).toContainText(subject);
+  }
+  // A reference mismatch must leave the true terminal question pending.
+  t.write('approve ' + (ref === '000000000000' ? '111111111111' : '000000000000'));
+  await t.take(/Check the exact decision reference/);
+  assert(!(await p.getByRole('button', { name: /^Submit approved/ }).count()));
+  assert(Date.parse(expires) > Date.now() && (await reads.check()).revision === revision);
+  t.write(answer + ' ' + ref);
+  if (answer === 'deny') await expect(panel).toContainText('Declined');
+  else await p.getByRole('button', { name: /^Submit approved/ }).waitFor();
+  return operation;
+}
+async function parity(operation: string, expected: Wire['Status']['state'], page?: Page) {
+  const before = performance.now();
+  const local = (await reads.read(operation)).status;
+  assert.equal(local.state, expected);
+  assert(local.receipt && local.receipt.id === operation);
+  if (page) {
+    await button(page, 'Refresh activity').click();
+    const item = page.locator('li button').filter({ hasText: operation });
+    await expect(item).toHaveCount(1);
+    const [reply] = await Promise.all([
+      page.waitForResponse(
+        (r) =>
+          r.url() === new URL('/local/v1/operations/' + operation, page.url()).href &&
+          r.request().method() === 'GET',
+      ),
+      item.click(),
+    ]);
+    assert.equal(reply.status(), 200);
+    assert.deepEqual(dto.Status.parse(await reply.json()), local);
+    const panel = page.getByLabel('Selected operation');
+    await expect(panel).toContainText(operation);
+    await expect(panel).toContainText('exit ' + local.receipt.exit + ' · ' + local.receipt.result);
+    if (local.subject) await expect(panel).toContainText(local.subject);
+  }
+  const pins = (await lib.operations()).filter(
+    (r) => r.action === 'pin' && r.request === operation,
+  );
+  assert.equal(pins.length, Number(expected === 'complete' && local.action === 'pin'));
+  const view = unwrap(await sdk.operations.show(operation));
+  const cliResult = Response.parse(
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [cli, 'operation', 'show', operation, '--home', options.home, '--json'],
+        { encoding: 'utf8' },
+      ),
+    ),
+  );
+  assert(cliResult.ok);
+  // Cursors can carry fresh issue times. Compare the authenticated facts.
+  const other = cliResult.data as typeof view;
+  assert.deepEqual(other.result, view.result);
+  assert.deepEqual(other.events, view.events);
+  assert.equal(view.result?.requestId, operation);
+  assert.equal(view.result?.exit, local.receipt.exit);
+  assert.equal(view.events.length, local.sequence);
+  assert.equal(view.events.at(-1)?.terminal, true);
+  assert.equal(view.result?.ok, expected === 'complete');
+  accessTime.push(Math.ceil(performance.now() - before));
+}
+
+// Another independent synthetic vault has the same project label but a
+// different principal, grant, journal, target and cryptographic identity.
+async function principals() {
+  if (profile !== 'checkout') return;
+  const next = { home: join(options.home, '..', 'peer-vault'), provider: options.provider };
+  const guest = openLocal(next);
+  const fixture = realpathSync(join(import.meta.dirname, '..', '..'));
+  try {
+    process.chdir(fixture);
+    unwrap(await guest.storage.initialize({ confirm: async (c) => c.action === 'storage init' }));
+    const request = {
+      project: 'checkout',
+      revision: env.GITHUB_SHA!,
+      retries: 1,
+      shard: 'compat',
+    } as const;
+    const plan = unwrap(await guest.captures.plan(request));
+    assert.deepEqual(plan.action, { command: 'capture run', ...request });
+    const run = await guest.operations.execute(plan, {
+      decide: async (p) => p.id === plan.id && p.digest === plan.digest,
+    });
+    assert(run.ok && run.exit === 0);
+    const report = run.data as {
+      attempts: { capture: string; cleanup: string; disposal: string }[];
+      issues: unknown[];
+    };
+    assert.deepEqual(report.issues, []);
+    assert.equal(report.attempts.length, 2);
+    assert(
+      report.attempts.every(
+        (a) => a.capture === 'complete' && a.cleanup === 'succeeded' && a.disposal === 'verified',
+      ),
+    );
+    process.chdir(installRoot);
+    const list = unwrap(await guest.investigations.list({ project: profile }));
+    const entry = list.items.find((v) => v.status === 'failed');
+    assert(entry && entry.id !== id && entry.integrity === 'verified');
+    const second = await openDispatch(
+      next,
+      { project: profile, capture: entry.id },
+      {
+        success: (request, data) => success('pin', request, data, 'complete'),
+        failure: (request, e) => failure('pin', request, e, true),
+      },
+    );
+    const peer = await second.prepare({
+      action: 'pin',
+      session: crypto.randomUUID(),
+      subject: null,
+      sequence: 0,
+    });
+    const own = await reads.prepare({
+      action: 'pin',
+      session: crypto.randomUUID(),
+      subject: null,
+      sequence: 0,
+    });
+    assert.equal(peer.challenge.owner.project, owner.project);
+    assert.notEqual(peer.challenge.owner.principal, owner.principal);
+    assert.notEqual(peer.challenge.owner.library, owner.library);
+    const before = [await reads.list(), await second.list()];
+    for (const t of [peer, own]) assert.equal((await t.claim(false, () => {})).state, 'denied');
+    for (const [api, foreign] of [
+      [reads, peer],
+      [second, own],
+    ] as const) {
+      const operation = foreign.request.operation;
+      assert.equal(await api.lookup(foreign.request, foreign.challenge.session), undefined);
+      await assert.rejects(api.read(operation), { reason: 'unavailable' });
+      for (const action of ['cancel', 'reconcile'] as const)
+        await assert.rejects(
+          api.prepare({ action, session: crypto.randomUUID(), sequence: 1, subject: operation }),
+          { reason: 'unavailable' },
+        );
+      assert.equal((await api.check()).reason, 'ready');
+    }
+    assert.deepEqual(
+      (await reads.list()).map((v) => v.operation),
+      [own.request.operation, ...before[0]!.map((v) => v.operation)],
+    );
+    assert.deepEqual(
+      (await second.list()).map((v) => v.operation),
+      [peer.request.operation, ...before[1]!.map((v) => v.operation)],
+    );
+    assert.deepEqual(unwrap(await guest.investigations.list({ project: profile })), list);
+    assert.equal(unwrap(await guest.investigations.verify(entry.id)).status, 'verified');
+    assert.deepEqual(await lib.list(), baseline);
+    console.log('M182 isolated principals 2 projects 1 foreign reads 0');
+  } finally {
+    process.chdir(installRoot);
+    guest.close();
+  }
+}
+async function cross() {
+  if (!other) return;
+  const otherSelection = { project: 'checkout', capture: Id.parse(other) } as const;
+  const otherApi = await openDispatch(options, otherSelection, {
+    success: (request, data) => success('pin', request, data, 'complete'),
+    failure: (request, e) => failure('pin', request, e, true),
+  });
+  // Rows on both sides of a page boundary interleave within one signed journal.
+  const localPrior = await reads.list();
+  const foreignPrior = await otherApi.list();
+  assert(foreignPrior.length > 0);
+  for (let index = 0; index < 52; index++) {
+    const api = index === 0 || index === 50 ? otherApi : reads;
+    const review = await api.prepare({
+      session: crypto.randomUUID(),
+      action: 'pin',
+      subject: null,
+      sequence: 0,
+    });
+    const answer = await review.claim(false, () => {});
+    assert.equal(answer.state, 'denied');
+  }
+  const page = await reads.list(),
+    foreign = await otherApi.list();
+  assert.equal(page.length, localPrior.length + 50);
+  assert.equal(foreign.length, foreignPrior.length + 2);
+  const ids = new Set(page.map((v) => v.operation));
+  assert(!foreign.some((v) => ids.has(v.operation)));
+  for (const op of [crypto.randomUUID(), foreign[0]!.operation, foreign.at(-1)!.operation]) {
+    await assert.rejects(reads.read(op), { reason: 'unavailable' });
+    for (const action of ['cancel', 'reconcile'] as const)
+      await assert.rejects(
+        reads.prepare({ action, session: crypto.randomUUID(), sequence: 0, subject: op }),
+        { reason: 'unavailable' },
+      );
+  }
+  assert.deepEqual(await lib.list(), baseline);
+}
+const instance = await chromium.launch({ headless: true });
+let pty: Pty | undefined;
+const started = performance.now();
+try {
+  console.log('M182 phase live-scope');
+  await principals();
+  await cross();
+  const open = async () => {
+    pty = await terminal();
+    const t = pty;
+    const context = await instance.newContext({ bypassCSP: false, serviceWorkers: 'block' });
+    const foreign: string[] = [];
+    await context.route('**/*', async (route) => {
+      const u = new URL(route.request().url());
+      if (u.origin !== t.origin || u.search || u.hash) {
+        foreign.push('origin');
+        await route.abort();
+        return;
+      }
+      await route.continue();
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(12000);
+    page.on('pageerror', () => foreign.push('script'));
+    page.on('websocket', () => foreign.push('socket'));
+    await page.goto(t.origin);
+    await page.getByText('Frost', { exact: true }).click();
+    await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
+    const begin = performance.now();
+    await page.getByLabel('Pairing code', { exact: true }).fill(t.code);
+    await button(page, 'Pair tab').click();
+    await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
+    pairTime.push(Math.ceil(performance.now() - begin));
+    assert(!foreign.length);
+    return {
+      t,
+      page,
+      close: async (kill = false) => {
+        await t.finish(kill);
+        pty = undefined;
+        await context.close();
+        assert(!foreign.length);
+      },
+    };
+  };
+  console.log('M182 phase live-tty');
+  const a = await open();
+  for (let i = 0; i < 3; i++) {
+    await delay(1000);
+    await a.t.sample();
+  }
+  const denied = await decision(a.t, a.page, 'Review pin', 'pin', 'deny');
+  await expect
+    .poll(async () =>
+      (await reads.list()).some((v) => v.operation === denied && v.state === 'denied'),
+    )
+    .toBe(true);
+  await parity(denied, 'denied', a.page);
+  assert.deepEqual(await lib.list(), baseline);
+  console.log('M182 phase live-cancel');
+  const waiting = await decision(a.t, a.page, 'Review pin', 'pin', 'approve');
+  await button(a.page, 'Submit approved pin').click();
+  const abort = await decision(a.t, a.page, 'Review cancellation', 'cancel', 'approve', waiting);
+  await button(a.page, 'Submit approved cancellation').click();
+  await expect(a.page.getByLabel('Selected operation')).toContainText('exit 0');
+  await parity(abort, 'complete', a.page);
+  await parity(waiting, 'cancelled', a.page);
+  assert.deepEqual(await lib.list(), baseline);
+  console.log('M182 phase live-kill');
+  const stopped = await decision(a.t, a.page, 'Review pin', 'pin', 'approve');
+  await button(a.page, 'Submit approved pin').click();
+  await expect(a.page.getByLabel('Selected operation')).toContainText('Queued');
+  await a.close(true);
+  assert((await reads.read(stopped)).status.recoverable);
+  const b = await open();
+  await b.page.locator('li button').filter({ hasText: stopped }).click();
+  const repair = await decision(
+    b.t,
+    b.page,
+    'Review reconciliation',
+    'reconcile',
+    'approve',
+    stopped,
+  );
+  await button(b.page, 'Submit approved reconciliation').click();
+  await expect(b.page.getByLabel('Selected operation')).toContainText('exit 0');
+  await parity(repair, 'complete', b.page);
+  await parity(stopped, 'abandoned', b.page);
+  assert.deepEqual(await lib.list(), baseline);
+  console.log('M182 phase live-lost');
+  const retained = await decision(b.t, b.page, 'Review pin', 'pin', 'approve');
+  let delivered = 0;
+  await b.page.route('**/local/v1/operations', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+    try {
+      assert.equal(response.status(), 202);
+      assert.equal(dto.Status.parse(await response.json()).operation, retained);
+      delivered++;
+    } finally {
+      try {
+        await response.dispose();
+      } finally {
+        await route.abort();
+      }
+    }
+  });
+  await button(b.page, 'Submit approved pin').click();
+  await expect(b.page.getByLabel('Selected operation')).toContainText('Queued');
+  await expect
+    .poll(async () => (await reads.read(retained)).status.state, {
+      timeout: 25000,
+      intervals: [2000, 500],
+    })
+    .toBe('complete');
+  await expect(b.page.locator('li button').filter({ hasText: retained })).toContainText(
+    'Complete',
+    { timeout: 12000 },
+  );
+  assert.equal(delivered, 1);
+  await parity(retained, 'complete', b.page);
+  const pins = (await lib.operations()).filter((r) => r.request === retained && r.action === 'pin');
+  assert.equal(pins.length, 1);
+  assert.equal(pins[0]?.status, 'committed');
+  assert.deepEqual(
+    await lib.list(),
+    baseline.map((item) => (item.id === id ? { ...item, pinned: true } : item)),
+  );
+  await expect(button(b.page, 'Review cancellation')).toHaveCount(0);
+  await assert.rejects(
+    reads.prepare({
+      action: 'cancel',
+      subject: retained,
+      sequence: 2,
+      session: crypto.randomUUID(),
+    }),
+    { reason: 'conflict' },
+  );
+  await b.close();
+  const c = await open();
+  await expect(c.page.locator('li button').filter({ hasText: retained })).toContainText('Complete');
+  await expect(button(c.page, 'Review pin')).toHaveCount(0);
+  for (let i = 0; i < 3; i++) {
+    await delay(1000);
+    await c.t.sample();
+  }
+  c.t.write('revoke all');
+  await c.t.take(/Sessions revoked/);
+  await c.page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
+  await c.close();
+  const unpin = unwrap(await sdk.operations.plan({ command: 'unpin', target: id }));
+  assert.deepEqual(unpin.action, { command: 'unpin', target: id });
+  assert(
+    (
+      await sdk.operations.execute(unpin, {
+        decide: async (plan) => plan.id === unpin.id && plan.digest === unpin.digest,
+      })
+    ).ok,
+  );
+  assert.deepEqual(await lib.list(), baseline);
+  await parity(retained, 'complete');
+  assert((await reads.list()).some((v) => v.operation === retained && v.state === 'complete'));
+  console.log('M182 phase live-cuts');
+  execFileSync(
+    process.execPath,
+    [join(import.meta.dirname, 'm182-cuts.ts'), options.home, profile, id],
+    { stdio: 'inherit', timeout: 180000 },
+  );
+  assert.deepEqual(await lib.list(), baseline);
+  const max = (list: number[]) => Math.max(...list);
+  const column = (i: number) => stats.map((a) => a[i]!);
+  const idle = column(0)
+    .slice(-3)
+    .sort((a, b) => a - b)[1]!;
+  console.log(
+    'M182 live',
+    profile,
+    max(boot),
+    max(pairTime),
+    max(accessTime),
+    idle,
+    max(column(0)),
+    max(column(1)),
+    max(column(2)),
+    max(column(3)),
+    max(column(4)),
+    Math.ceil(performance.now() - started),
+  );
+  assert(idle <= 150 * 1048576);
+} finally {
+  try {
+    if (pty) await pty.finish();
+  } finally {
+    await instance.close();
+    sdk.close();
+    lib.close();
+  }
+}

@@ -11,7 +11,9 @@
     "./node": {
       "node": "./dist/node.js"
     },
-    "./local-web/v1": "./dist/local-web/v1/index.js"
+    "./local-web/v1": "./dist/local-web/v1/index.js",
+    "./local-web/v1/protected": "./dist/local-web/v1/protected.js",
+    "./local-web/v1/codec": "./dist/local-web/v1/codec.js"
   },
   "types": "./dist/index.d.ts",
   "files": [

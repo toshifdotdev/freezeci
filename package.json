@@ -9,7 +9,7 @@
     "pnpm": "10.34.10"
   },
   "scripts": {
-    "build": "tsc -b && pnpm --filter @freezeci/checkout bundle",
+    "build": "tsc -b packages/contracts && node scripts/m182/generate.ts && tsc -b && pnpm --filter @freezeci/checkout bundle",
     "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",
     "test": "vitest run --maxWorkers=1 --no-file-parallelism",
     "proof": "node scripts/proof.ts",
@@ -32,6 +32,10 @@
     "m18:browser": "node tests/browser/m18.ts",
     "m18:pack": "node scripts/packed-consumer.ts",
     "m18:intake": "node scripts/m18/check-intake.ts",
+    "m182:pack": "node scripts/m182/pack.ts",
+    "m182:consumer": "node scripts/packed-consumer.ts --m182-pair",
+    "m182:browser": "node tests/browser/m182.ts",
+    "m182:integration": "node scripts/packed-consumer.ts --m182-live",
     "m18:integration": "node scripts/packed-consumer.ts --m18-live"
   },
   "devDependencies": {

@@ -23,6 +23,7 @@
   },
   "include": [
     "next-env.d.ts",
+    "dist/*.d.ts",
     "app/**/*.tsx",
     "src/**/*.tsx",
     "src/**/*.ts",

@@ -1,5 +1,5 @@
 import { Id, type Notice } from '@freezeci/contracts/v1';
-import { access, type Store, Rejection } from './plans.js';
+import { access, type Store, Rejection, machine } from './plans.js';
 import { get, history, brief } from './records.js';
 import { sha, signature, authenticated } from '../keys.js';
 import { find, verifyCapture, inspect } from '../evidence.js';
@@ -185,7 +185,18 @@ export function activity(o: Store, kind: 'operation' | 'grant', filters: Filters
     page(
       s,
       history(s)
-        .filter((x) => x.kind === kind)
+        .filter(
+          (x) =>
+            x.kind === kind &&
+            (filters.project === undefined ||
+              (x.kind === 'grant'
+                ? x.project === filters.project && x.principal === s.principal
+                : x.owner?.project === filters.project &&
+                  x.owner.machine === machine() &&
+                  x.owner.library === s.id &&
+                  x.owner.principal === s.principal &&
+                  x.owner.home === sha(s.root))),
+        )
         .map(brief),
       kind,
       filters,
@@ -196,7 +207,15 @@ export function events(o: Store, id: string, after?: string) {
   return access(o, false, async (s) => {
     const item = get(s, id);
     if (item?.kind !== 'operation') fail('unavailable');
-    const binding = 'watch/' + id + '/' + item.digest;
+    if (
+      item.owner &&
+      (item.owner.principal !== s.principal ||
+        item.owner.library !== s.id ||
+        item.owner.machine !== machine() ||
+        item.owner.home !== sha(s.root))
+    )
+      fail('unavailable');
+    const binding = 'watch/' + id + '/' + item.digest + '/' + (item.owner?.project ?? 'legacy');
     const offset = position(s, binding, after);
     if (offset > item.events.length) throw new Rejection('cursor');
     const events: Notice[] = item.events.slice(offset);

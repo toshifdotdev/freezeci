@@ -1,0 +1,169 @@
+import { strict as assert } from 'node:assert';
+import { build } from 'esbuild';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { dirname, resolve, join } from 'node:path';
+import { isBuiltin } from 'node:module';
+import {
+  existsSync,
+  lstatSync,
+  readFileSync,
+  realpathSync,
+  writeFileSync,
+  readdirSync,
+} from 'node:fs';
+import { parse } from 'yaml';
+import { hostDescriptor } from './spec.ts';
+import { snapshot, sha } from '../m18/assets.ts';
+
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
+assert.equal(process.platform, 'linux');
+assert.equal(process.arch, 'x64');
+assert.equal(process.version, 'v22.23.2');
+const { build: identity } = hostDescriptor(process.env.GITHUB_SHA ?? '');
+const root = resolve('apps/local-api');
+const dir = resolve('.m18');
+const result = await build({
+  entryPoints: [join(root, 'dist/host.js')],
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node22',
+  metafile: true,
+  write: false,
+  sourcemap: false,
+  legalComments: 'inline',
+  // esbuild can leave require() calls for Node builtins. No lookup on disk.
+  banner: {
+    js: "import {getBuiltinModule as builtIn} from 'node:process';const require=(name)=>{const v=builtIn(name);if(!v)throw Error('External module denied');return v;};",
+  },
+});
+const inventory = Object.values(result.metafile.outputs);
+assert.equal(inventory.length, 1);
+for (const edge of inventory[0]!.imports) assert(edge.external && isBuiltin(edge.path));
+const lock = parse(readFileSync('pnpm-lock.yaml', 'utf8'));
+const sources = new Set<string>();
+for (const path of Object.keys(result.metafile.inputs)) {
+  assert(
+    /^apps\/local-api\/dist\/[a-z-]+\.js$/.test(path) ||
+      /^packages\/contracts\/dist\/(local-web\/v1\/(codec|index|protected)|v1\/(errors|json))\.js$/.test(
+        path,
+      ) ||
+      path.startsWith('node_modules/.pnpm/'),
+  );
+  if (!path.startsWith('node_modules/')) continue;
+  const pkg = path.match(/^node_modules\/\.pnpm\/[^/]+\/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+  assert(pkg);
+  const at = realpathSync(pkg[0]);
+  const data = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
+  assert.equal(data.name, pkg[1]);
+  assert(lock.packages[data.name + '@' + data.version]?.resolution.integrity);
+  assert(
+    !/^(?:@playwright|next$|react$|vitest$|supertest$|axe-core$|msw$|esbuild$)/.test(data.name),
+  );
+  sources.add(at);
+}
+assert(sources.has(realpathSync(join(root, 'node_modules/express'))));
+// Preserve the host closure notices and the direct frontend runtime and
+// font notices. This is a review inventory, not redistribution clearance.
+const hostPackages = sources.size;
+const client = resolve('apps/local-ui');
+const clientPackage = JSON.parse(readFileSync(join(client, 'package.json'), 'utf8'));
+for (const [name, version] of Object.entries(clientPackage.dependencies)) {
+  if (name.startsWith('@freezeci/') || name === 'react-resizable-panels') continue;
+  const at = realpathSync(join(client, 'node_modules', name));
+  const p = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
+  assert.equal(p.name, name);
+  assert.equal(p.version, version);
+  assert(lock.packages[name + '@' + version]?.resolution.integrity);
+  sources.add(at);
+}
+const notices: string[] = [];
+for (const source of [...sources].sort()) {
+  const p = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
+  notices.push(p.name + '@' + p.version + ' ' + JSON.stringify(p.license));
+  for (const name of readdirSync(source)
+    .sort()
+    .filter((n) => /^(licen[cs]e|notice|copying|ofl)([._-]|$)/i.test(n))) {
+    const path = join(source, name),
+      info = lstatSync(path);
+    assert(info.isFile() && info.size < 2000000);
+    notices.push(readFileSync(path, 'utf8'));
+  }
+}
+assert(notices.some((x) => /SIL OPEN FONT LICENSE/i.test(x)));
+const bytes = result.outputFiles[0]!.contents;
+assert(bytes.byteLength < 8388608);
+const assets = snapshot('apps/local-ui/out', identity, undefined, true);
+assert(assets.manifest.csp.includes("connect-src 'self'"));
+assert(!/unsafe-|data:|blob:|\*/.test(assets.manifest.csp));
+const files = Object.fromEntries(
+  Object.keys(assets.manifest.entries)
+    .sort()
+    .map((path) => {
+      const item = assets.read(path)!;
+      if (path.endsWith('.js')) {
+        const file = join(client, 'out', path + '.LICENSE.txt');
+        if (existsSync(file)) {
+          const meta = lstatSync(file);
+          assert(
+            meta.isFile() && meta.nlink === 1 && meta.size < 2000000 && realpathSync(file) === file,
+          );
+          notices.push(path, readFileSync(file, 'utf8'));
+        }
+      }
+      const { size, sha256 } = assets.manifest.entries[path]!;
+      assert.equal(item.body.length, size);
+      assert.equal(sha(item.body), sha256);
+      return [path, { sha: sha256, type: item.type, data: item.body.toString('base64') }];
+    }),
+);
+for (const [name, content] of [
+  ['assets.json', JSON.stringify({ build: identity, csp: assets.manifest.csp, files })],
+  ['host.mjs', bytes],
+  ['NOTICES.txt', notices.join('\n\n')],
+] as const)
+  writeFileSync(join(root, name), content, { flag: 'wx', mode: 0o600 });
+execFileSync('pnpm', ['pack', '--pack-destination', dir], {
+  cwd: root,
+  stdio: 'pipe',
+  env: { ...process.env, npm_config_ignore_scripts: 'true' },
+});
+const tar = join(dir, 'freezeci-local-api-0.1.0-m1.8.2.tgz');
+const list = execFileSync('tar', ['-tzf', tar], { encoding: 'utf8' }).trim().split('\n').sort();
+assert.deepEqual(list, [
+  'package/NOTICES.txt',
+  'package/assets.json',
+  'package/host.mjs',
+  'package/package.json',
+]);
+const hash = createHash('sha256').update('freezeci.companion/1/linux-x64/node22.23.2\0');
+for (const member of list) {
+  const name = member.slice(8);
+  const data = execFileSync('tar', ['-xOf', tar, member], { maxBuffer: 48 * 1048576 });
+  if (name === 'package.json') {
+    const p = JSON.parse(data.toString());
+    assert.equal(p.name, '@freezeci/local-api');
+    assert.equal(p.version, '0.1.0-m1.8.2');
+    assert(
+      !p.scripts && !p.dependencies && !p.optionalDependencies && !p.bin && !p.peerDependencies,
+    );
+  } else assert(data.equals(readFileSync(join(root, name))));
+  hash.update(name + '\0' + data.length + '\0').update(data);
+}
+const pin = hash.digest('hex');
+const target = resolve('apps/cli/dist/anchor.js');
+const input = readFileSync(target, 'utf8');
+assert.equal(input.split('M182_UNPACKED').length, 2);
+writeFileSync(target, input.replace('M182_UNPACKED', pin));
+assert.equal(dirname(target), resolve('apps/cli/dist'));
+console.log(
+  'M182 pack packages',
+  hostPackages,
+  'files',
+  list.length,
+  'host',
+  bytes.byteLength,
+  'assets',
+  Object.keys(files).length,
+);

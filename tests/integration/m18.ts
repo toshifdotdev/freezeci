@@ -10,6 +10,7 @@ import { openLocal, unwrap, Response, type Envelope } from '@freezeci/sdk';
 // workflow as a native CI producer. Capture origin stays reported-local.
 const env = process.env;
 const revision = env.FREEZECI_APPROVED_SHA!;
+const paired = env.FREEZECI_M182_LIVE === 'true';
 assert(
   env.GITHUB_ACTIONS === 'true' &&
     env.RUNNER_ENVIRONMENT === 'github-hosted' &&
@@ -20,10 +21,14 @@ assert(
     env.GITHUB_RUN_ATTEMPT === '1' &&
     env.GITHUB_REF === 'refs/heads/main' &&
     env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8.yml@refs/heads/main' &&
+      (paired
+        ? 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
+        : 'toshifdotdev/freezeci/.github/workflows/m1-8.yml@refs/heads/main') &&
     env.GITHUB_SHA === revision &&
     /^[a-f0-9]{40}$/.test(revision) &&
-    env.FREEZECI_M18_LIVE === 'true',
+    (paired
+      ? env.FREEZECI_M182_TIER === 'live' && env.FREEZECI_M18_LIVE === undefined
+      : env.FREEZECI_M18_LIVE === 'true'),
 );
 const fixture = realpathSync(process.cwd());
 const install = realpathSync(import.meta.dirname);
@@ -48,6 +53,7 @@ async function execute(plan: Envelope) {
   return result;
 }
 
+let checkoutTarget: string | undefined;
 async function journey(project: 'checkout' | 'reservation') {
   console.log('M18 phase live-capture');
   const capture = unwrap(
@@ -200,6 +206,18 @@ async function journey(project: 'checkout' | 'reservation') {
   assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
   assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
   assert(owned);
+  if (paired) {
+    const driver = join(fixture, 'tests/integration/m182.ts');
+    assert.equal(realpathSync(driver), driver);
+    execFileSync(
+      process.execPath,
+      [driver, home, project, target, install, ...(checkoutTarget ? [checkoutTarget] : [])],
+      { stdio: 'inherit', timeout: 300000 },
+    );
+    if (project === 'checkout') checkoutTarget = target;
+    assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
+    assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+  }
   process.chdir(fixture);
   console.log('M18 verified', project);
 }

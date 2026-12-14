@@ -146,17 +146,6 @@ for (const name of ['checkout', 'reservation'] as const) {
             expect(Buffer.from(JSON.stringify(doc)).equals(bytes)).toBe(true);
           }
       const swapped = await vector(name, 'f'.repeat(64), variants[0]!, 1);
-      // Before enrollment even the exact candidate must be untrusted.
-      for (const count of [0, 1, 2]) {
-        const unapproved = await vector(
-          name,
-          'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
-          variants[1]!,
-          count,
-        );
-        expect(await matchesPolicy(unapproved)).toBe(true);
-        expect(await profile(unapproved).then(() => 'accepted', code)).toBe('profile');
-      }
       const altered = await vector(name, locks[0]!, [...common, '0'.repeat(64)], 1);
       for (const doc of [swapped, altered]) {
         expect(await matchesPolicy(doc)).toBe(true);
@@ -173,46 +162,89 @@ for (const name of ['checkout', 'reservation'] as const) {
       const integration = ['fixture', 'rpc', 'config', 'reporter', 'sample.spec'].map((file) =>
         sha(readFileSync('playwright/live/' + file + '.ts')),
       );
-      const digest = sha(lock);
-      expect(digest).toBe('6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072');
-      expect(integration).toEqual(variants[1]);
-      for (const count of [0, 1, 2]) {
-        const doc = await vector(name, digest, integration, count);
-        expect(await matchesPolicy(doc)).toBe(true);
-        expect(await profile(doc)).toBe(projects[name]);
-        const wrongOrigin = Manifest.parse({
-          ...doc,
-          attempt: {
-            ...doc.attempt,
-            origin: {
-              kind: 'github-actions',
-              authority: 'runner-reported',
-              branch: 'main',
-              checkout: revision,
-              dirty: false,
-              repositoryId: '1494777878',
-              runId: '12345678',
-              workflow: 'm1-9a.yml',
-              workflowAttempt: 1,
-              job: 'check',
-              matrix: null,
-              shard: 'one',
-              pullRequest: null,
+      const measured = sha(lock);
+      expect(lock.length).toBe(147679);
+      expect(measured).toBe('c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4');
+      for (const digest of [
+        '6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072',
+        measured,
+      ]) {
+        expect(integration).toEqual(variants[1]);
+        for (const count of [0, 1, 2]) {
+          const doc = await vector(name, digest, integration, count);
+          expect(await matchesPolicy(doc)).toBe(true);
+          expect(await profile(doc)).toBe(projects[name]);
+          if (digest === measured)
+            for (const patch of [
+              { kind: 'manual' },
+              { dirty: null },
+              { dirty: true },
+              { checkout: null },
+              { checkout: 'b'.repeat(40) },
+              { branch: 'main' },
+            ]) {
+              const changed = Manifest.parse({
+                ...doc,
+                attempt: { ...doc.attempt, origin: { ...doc.attempt.origin, ...patch } },
+              });
+              expect(await profile(changed).then(() => 'accepted', code)).toBe('profile');
+            }
+          const wrongOrigin = Manifest.parse({
+            ...doc,
+            attempt: {
+              ...doc.attempt,
+              origin: {
+                kind: 'github-actions',
+                authority: 'runner-reported',
+                branch: 'main',
+                checkout: revision,
+                dirty: false,
+                repositoryId: '1494777878',
+                runId: '12345678',
+                workflow: 'm1-9a.yml',
+                workflowAttempt: 1,
+                job: 'check',
+                matrix: null,
+                shard: 'one',
+                pullRequest: null,
+              },
             },
-          },
-        });
-        expect(await profile(wrongOrigin).then(() => 'accepted', code)).toBe('profile');
-        for (let i = 0; i < integration.length; i++) {
-          const changed = integration.map((pin, j) => (i === j ? '0'.repeat(64) : pin));
-          const mixed = await vector(name, digest, changed, count);
+          });
+          expect(await profile(wrongOrigin).then(() => 'accepted', code)).toBe('profile');
+          for (const workflow of ['m1-8-2.yml', 'm1-8.yml']) {
+            const foreign = Manifest.parse({
+              ...wrongOrigin,
+              attempt: {
+                ...wrongOrigin.attempt,
+                origin: { ...wrongOrigin.attempt.origin, workflow },
+              },
+            });
+            expect(await profile(foreign).then(() => 'accepted', code)).toBe('provenance');
+          }
+          const signer = pair();
+          const bytes = Buffer.from(JSON.stringify(doc));
+          const proof = signature(signer.private, signed(bytes, false));
+          expect(authenticated(signer.pub, signed(bytes, false), proof)).toBe(true);
+          expect(authenticated(pair().pub, signed(bytes, false), proof)).toBe(false);
+          expect(
+            authenticated(
+              signer.pub,
+              signed(Buffer.concat([bytes, Buffer.from(' ')]), false),
+              proof,
+            ),
+          ).toBe(false);
+          for (let i = 0; i < integration.length; i++) {
+            const changed = integration.map((pin, j) => (i === j ? '0'.repeat(64) : pin));
+            const mixed = await vector(name, digest, changed, count);
+            expect(await profile(mixed).then(() => 'accepted', code)).toBe('profile');
+          }
+        }
+        expect(locks).not.toContain(digest);
+        for (const historical of variants) {
+          if (historical.join() === integration.join()) continue;
+          const mixed = await vector(name, digest, historical, 1);
           expect(await profile(mixed).then(() => 'accepted', code)).toBe('profile');
         }
-      }
-      expect(locks).not.toContain(digest);
-      for (const historical of variants) {
-        if (historical.join() === integration.join()) continue;
-        const mixed = await vector(name, digest, historical, 1);
-        expect(await profile(mixed).then(() => 'accepted', code)).toBe('profile');
       }
     },
   );

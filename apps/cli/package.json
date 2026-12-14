@@ -9,6 +9,12 @@
   "types": "./dist/commands.d.ts",
   "files": [
     "dist/main.js",
+    "dist/ui.js",
+    "dist/ui.d.ts",
+    "dist/anchor.js",
+    "dist/anchor.d.ts",
+    "dist/companion.js",
+    "dist/companion.d.ts",
     "dist/commands.js",
     "dist/commands.d.ts",
     "dist/setup.js",
@@ -32,6 +38,14 @@
   },
   "bin": {
     "freezeci": "./dist/main.js"
+  },
+  "peerDependencies": {
+    "@freezeci/local-api": "0.1.0-m1.8.2"
+  },
+  "peerDependenciesMeta": {
+    "@freezeci/local-api": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@freezeci/engine": "workspace:*",

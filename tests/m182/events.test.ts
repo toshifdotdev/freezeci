@@ -1,0 +1,219 @@
+import { expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import type { ServerResponse } from 'node:http';
+import { frames, consume, Gap, jitter, reconnect } from '../../apps/local-ui/src/events.ts';
+import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
+import { position, replay, handle } from '../../apps/local-api/src/controller.ts';
+import { sessions, token } from '../../apps/local-api/src/sessions.ts';
+import { build, state, sample, signer, row } from './fixture.ts';
+
+const id = randomUUID();
+function frame(sequence = 1): Wire['Frame'] {
+  return {
+    operation: id,
+    stream: id,
+    sequence,
+    v: 1,
+    cursor: token(),
+    stage: 'authorized',
+    elapsedMs: 1,
+    receiptId: null,
+    terminal: false,
+  };
+}
+const packet = (f: object) => Buffer.from('data: ' + JSON.stringify(f) + '\n\n');
+const last = { ...frame(2), stage: 'finished', terminal: true, receiptId: id } as const;
+it('Q7 reassembles fragmented byte streams and deduplicates resumes before terminal lookup', () => {
+  const first = frame();
+  const bytes = Buffer.concat([
+    Buffer.from(': live\n\n'),
+    packet(first),
+    packet(first),
+    packet(last),
+  ]);
+  for (const step of [1, 2, 31, 97, bytes.length]) {
+    const events: Wire['Frame'][] = [];
+    const p = frames(id, 0, (f) => events.push(f));
+    for (let i = 0; i < bytes.length; i += step) p.push(bytes.subarray(i, i + step));
+    expect(p.finish()).toBe(true);
+    expect(events).toEqual([first, last]);
+    expect(() => p.push(packet(last))).toThrow(Gap);
+  }
+  const p = frames(id, 1, () => {});
+  p.push(packet(last).subarray(0, -1));
+  expect(() => p.finish()).toThrow(Gap);
+  expect(replay([first, last], 0, id)).toEqual([packet(first).toString(), packet(last).toString()]);
+});
+it('Q7 rejects unexpected stream, event, cursor, order, encoding, payload and overflow', () => {
+  for (const change of [
+    { operation: randomUUID() },
+    { stream: randomUUID() },
+    { receiptId: id },
+    { terminal: true },
+    { stage: 'finished' },
+    { sequence: 2 },
+  ]) {
+    const event = { ...frame(), ...change };
+    expect(() => replay([event], 0, id)).toThrow();
+    expect(() => frames(id, 0, () => {}).push(packet(event))).toThrow(Gap);
+  }
+  for (const bytes of [
+    Buffer.alloc(8193),
+    Buffer.from('event: unexpected\n\n'),
+    packet({ ...frame(), cursor: 'short' }),
+    packet({ ...frame(), extra: '€' }),
+    Buffer.from([100, 97, 116, 97, 58, 32, 255, 10, 10]),
+  ]) {
+    const p = frames(id, 0, () => {});
+    expect(() => {
+      for (const b of bytes) p.push(Uint8Array.of(b));
+    }).toThrow();
+  }
+  const set = Array.from({ length: 129 }, (_, i) => frame(i + 1));
+  expect(replay(set.slice(0, 128), 0, id)).toHaveLength(128);
+  expect(() => replay(set, 0, id)).toThrow('Request refused');
+  const p = frames(id, 0, () => {});
+  expect(() => set.forEach((e) => p.push(packet(e)))).toThrow(Gap);
+  const large = frames(id, 0, () => {});
+  const padded = Buffer.from(('data: ' + JSON.stringify(frame())).padEnd(8190) + '\n\n');
+  for (let i = 0; i < 32; i++) large.push(padded);
+  expect(() => large.push(padded)).toThrow(Gap);
+  const time = 10,
+    offset = 20,
+    until = 20;
+  const { service, tab } = connected();
+  const t = service.authorize(tab);
+  const cursor = token();
+  t.cursors.set(cursor, { offset, until, operation: id, snapshot: t.epoch });
+  expect(position(t, cursor, id, t.epoch, time)).toBe(offset);
+  for (const [key, op, epoch, now] of [
+    [cursor, id, t.epoch, until],
+    [cursor, '', t.epoch, time],
+    [cursor, id, '', time],
+    [token(), id, t.epoch, time],
+  ] as const)
+    expect(() => position(t, key, op, epoch, now)).toThrow('Request refused');
+});
+function connected() {
+  const origin = 'http://127.0.0.1:5050';
+  const service = sessions(build, origin, () => {});
+  const k = signer(origin, service.challenge);
+  const { input, m } = k.exchange(service.issue());
+  const auth = service.beginExchange(input, m)(state);
+  return {
+    service,
+    tab: k.message('/local/v1/operations/' + id + '/events', { tab: auth }),
+    auth,
+    k,
+  };
+}
+it('Q7 bounds connections, aborts a stalled reader and never extends a lease with heartbeats', async () => {
+  expect(reconnect).toEqual([500, 1000, 2000]);
+  for (const base of reconnect) {
+    expect(jitter(base)).toBeGreaterThanOrEqual(base * 0.9);
+    expect(jitter(base)).toBeLessThan(base * 1.1);
+  }
+  vi.useFakeTimers();
+  try {
+    for (const action of ['stall', 'abort', 'success']) {
+      const signal = new AbortController();
+      const cancel = vi.fn();
+      const stream = new ReadableStream<Uint8Array>({
+        cancel,
+        start(c) {
+          c.enqueue(Buffer.from(': live\n\n'));
+          if (action === 'success') {
+            c.enqueue(packet(frame()));
+            c.enqueue(packet(last));
+            c.close();
+          }
+        },
+      });
+      const result = consume(stream, id, 0, () => {}, signal.signal);
+      if (action === 'success') {
+        expect(await result).toBe(true);
+        continue;
+      }
+      const refused = expect(result).rejects.toThrow();
+      if (action === 'abort') signal.abort();
+      else await vi.advanceTimersByTimeAsync(15001);
+      await refused;
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(stream.locked).toBe(false);
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it('Q7 drops a slow subscriber, stops on an epoch switch and rejects a gap without losing status', async () => {
+  for (const point of ['slow', 'epoch', 'gap', 'revoked', 'stream-cap', 'read-cap']) {
+    const { service, tab, auth, k } = connected();
+    const t = service.authorize(k.message('/local/v1/capabilities', { tab: auth }));
+    const fixture = sample([
+      { ...row(), operation: id, receipt: { id, result: 'complete', exit: 0, reason: 'none' } },
+    ]);
+    const write = vi.fn(() => false);
+    const sink = Object.assign(new EventEmitter(), {
+      write,
+      writeHead: vi.fn(),
+      flushHeaders: vi.fn(),
+      end: vi.fn(),
+    });
+    const initial = fixture.api.read;
+    fixture.api.read = async (op) => {
+      const value = await initial(op);
+      if (point === 'gap') value.events[0]!.sequence = 3;
+      if (point === 'epoch') {
+        service.renew(t, { ...state, revision: 'fresh' }, []);
+        fixture.advance();
+      }
+      if (point === 'revoked') service.all();
+      return value;
+    };
+    t.streams = point === 'stream-cap' ? 2 : 0;
+    t.reads = point === 'read-cap' ? 4 : 0;
+    await expect(
+      handle(
+        fixture.api,
+        service,
+        build,
+        sink as unknown as ServerResponse,
+        point === 'read-cap' ? 'status' : 'watch',
+        id,
+        tab,
+      ),
+    ).rejects.toMatchObject({
+      status: point === 'revoked' ? 401 : point === 'gap' || point === 'epoch' ? 409 : 429,
+    });
+    expect(write).toHaveBeenCalledTimes(point === 'slow' ? 1 : 0);
+    expect(sink.listenerCount('close')).toBe(0);
+    expect((await fixture.api.latest(id)).state).toBe('complete');
+    expect(fixture.tally().changes).toBe(0);
+  }
+});
+
+it('Q3 logout takes priority over saturated read and stream quotas', async () => {
+  const { service, auth, k, tab } = connected();
+  const t = service.authorize(tab);
+  t.reads = 4;
+  t.streams = 2;
+  const sink = { writeHead: vi.fn(), end: vi.fn() };
+  const message = k.message('/local/v1/session', {
+    method: 'DELETE',
+    nonce: auth.nonces[0]!,
+    tab: auth,
+  });
+  await handle(
+    sample().api,
+    service,
+    build,
+    sink as unknown as ServerResponse,
+    'close',
+    '',
+    message,
+  );
+  expect(sink.writeHead).toHaveBeenCalledWith(204);
+  expect(t.abort.signal.aborted).toBe(true);
+  expect(service.ids()).toEqual([]);
+});

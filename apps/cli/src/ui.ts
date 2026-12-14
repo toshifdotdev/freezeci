@@ -1,0 +1,259 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { readFileSync, realpathSync, lstatSync } from 'node:fs';
+import { openDashboard, type Review, type Terminal } from '@freezeci/local/dashboard';
+import { Id } from '@freezeci/contracts/v1';
+import { installed, type Host } from './companion.js';
+
+const help =
+  'freezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open]';
+function options(args: readonly string[]) {
+  if (
+    new Set(args.filter((x) => x.startsWith('--'))).size !==
+    args.filter((x) => x.startsWith('--')).length
+  )
+    return;
+  let home = join(homedir(), '.freezeci'),
+    project: string | undefined,
+    capture: string | undefined,
+    port: 0 | 4747 = 0,
+    open = false;
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (flag === '--open') {
+      open = true;
+      continue;
+    }
+    const value = args[++i];
+    if (!value || value.startsWith('--') || /[\p{Cc}\p{Cf}]/u.test(value)) return;
+    if (flag === '--home') home = value;
+    else if (flag === '--project') project = value;
+    else if (flag === '--capture') capture = value;
+    else if (flag === '--port' && value === '4747') port = 4747;
+    else return;
+  }
+  if (
+    (project !== 'checkout' && project !== 'reservation') ||
+    !capture ||
+    !Id.safeParse(capture).success
+  )
+    return;
+  return { home, project: project as 'checkout' | 'reservation', capture, port, open };
+}
+export function foreground() {
+  if (
+    process.platform !== 'linux' ||
+    !process.stdin.isTTY ||
+    !process.stdout.isTTY ||
+    !process.stderr.isTTY ||
+    process.getuid!() === 0 ||
+    process.getuid!() !== process.geteuid!()
+  )
+    return false;
+  const name = realpathSync('/proc/self/fd/0');
+  const stat = readFileSync('/proc/self/stat', 'utf8');
+  const data = stat.slice(stat.lastIndexOf(') ') + 2).split(' ');
+  return (
+    data[2] === data[5] &&
+    Number(data[4]) !== 0 &&
+    /^\/dev\/(pts\/\d+|tty\d+)$/.test(name) &&
+    realpathSync('/proc/self/fd/1') === name &&
+    realpathSync('/proc/self/fd/2') === name
+  );
+}
+function launch(origin: string) {
+  const file = '/opt/google/chrome/chrome';
+  if (!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(origin) || realpathSync(file) !== file)
+    throw Error('launcher');
+  const info = lstatSync(file);
+  if (!info.isFile() || info.uid !== 0 || info.mode & 0o022) throw Error('launcher');
+  const proc = spawn(file, ['--incognito', '--disable-extensions', origin], {
+    shell: false,
+    stdio: 'ignore',
+    detached: true,
+    env: {
+      PATH: '/usr/bin:/bin',
+      HOME: homedir(),
+      DISPLAY: process.env.DISPLAY,
+      WAYLAND_DISPLAY: process.env.WAYLAND_DISPLAY,
+      XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+    },
+  });
+  proc.on('error', () => {
+    process.stderr.write('Open the displayed local address manually.\n');
+  });
+  proc.unref();
+}
+function summary(challenge: Review) {
+  const { owner, operation, digest, reference, project, effect, session, expires, subject } =
+    challenge;
+  return [
+    'Decision ' + reference + ' · ' + effect + ' · ' + project,
+    'Operation ' + operation + ' · Session ' + session,
+    'Capture ' + owner.target + ' · Project ' + owner.project,
+    'Principal ' + owner.principal + ' · Library ' + owner.library,
+    'Machine ' + owner.machine + ' · Trust ' + owner.epoch + ' · Generation ' + owner.generation,
+    'Revision ' + owner.revision,
+    'Destination selected local library only',
+    effect === 'pin'
+      ? 'Retain this synthetic original until explicitly unpinned.'
+      : effect === 'cancel'
+        ? 'Stop only the queued pin ' + subject?.id + ' before it starts.'
+        : 'Reconcile ' + subject?.id + ' from the signed record without repeating the effect.',
+    'Digest ' + digest + ' · Expires ' + new Date(expires).toISOString(),
+    'Type approve ' + reference + ' or deny ' + reference,
+  ].join('\n');
+}
+
+export async function ui(args: readonly string[]) {
+  const result = (exit: number, stderr: string) => ({ exit, stderr, stdout: '' });
+  if (args.length === 1 && args[0] === '--help') return result(0, help);
+  const selection = options(args);
+  if (!selection) return result(2, help);
+  const stopped = result(0, 'Local service closed. Re-pair to inspect retained operation records.');
+  let stop = () => {};
+  let host: Host | undefined;
+  let api: Awaited<ReturnType<typeof openDashboard>> | undefined;
+  let decide: ((line: string) => void) | undefined;
+  const answer: Terminal = async (review, signal) => {
+    if (!foreground() || decide || signal.aborted) return false;
+    return new Promise<boolean>((resolve) => {
+      function finish(ok: boolean) {
+        decide = undefined;
+        signal.removeEventListener('abort', cancel);
+        resolve(ok);
+      }
+      function cancel() {
+        finish(false);
+      }
+      signal.addEventListener('abort', cancel, { once: true });
+      decide = (line) => {
+        if (line === 'approve ' + review.reference && foreground()) finish(true);
+        else if (line === 'deny ' + review.reference) finish(false);
+        else process.stderr.write('Check the exact decision reference.\n');
+      };
+      process.stderr.write(summary(review) + '\n');
+    });
+  };
+  let rl: ReturnType<typeof createInterface> | undefined;
+  let stopping = false;
+  const shutdown = () => {
+    stopping = true;
+    host?.all();
+    stop();
+  };
+  let monitor: NodeJS.Timeout | undefined;
+  try {
+    if (!foreground())
+      return result(2, 'Use a trusted foreground terminal for pairing and every decision.');
+    let load: ReturnType<typeof installed>;
+    try {
+      load = installed();
+    } catch {
+      return result(
+        5,
+        'Install the verified matching @freezeci/local-api 0.1.0-m1.8.2 offline beside this CLI.',
+      );
+    }
+    const quit = new Promise<void>((done) => {
+      stop = done;
+    });
+    process.on('SIGINT', shutdown);
+    process.on('SIGHUP', shutdown);
+    process.on('SIGTERM', shutdown);
+    api = await openDashboard(selection, answer, () => !stopping && foreground());
+    if (stopping || !foreground()) return stopped;
+    host = await load(api, selection.port);
+    const active = host;
+    if (stopping || !foreground()) return stopped;
+    const print = (line: string) => {
+      if (!stopping && foreground()) process.stderr.write(line + '\n');
+      else shutdown();
+    };
+    const code = () => {
+      if (stopping || !foreground()) return shutdown();
+      print('Pairing code ' + active.issue() + ' · single use · 60 seconds');
+    };
+    rl = createInterface({
+      input: process.stdin,
+      output: process.stderr,
+      terminal: true,
+      historySize: 0,
+    });
+    rl.once('SIGINT', shutdown);
+    rl.once('close', shutdown);
+    rl.on('line', (line) => {
+      try {
+        if (!foreground() || line.length > 80) return shutdown();
+        if (line === 'stop') return shutdown();
+        if (line === 'pair') return code();
+        if (line === 'sessions') return print('Sessions ' + active.ids().join(' '));
+        if (line === 'revoke all') {
+          active.all();
+          return print('Sessions revoked.');
+        }
+        if (line.startsWith('revoke ') && active.ids().includes(line.slice(7))) {
+          active.revoke(line.slice(7));
+          return print('Session revoked.');
+        }
+        if (line === 'memory') {
+          const m = process.memoryUsage();
+          return print(
+            'Memory ' +
+              m.rss +
+              ' ' +
+              m.external +
+              ' ' +
+              process.getActiveResourcesInfo().length +
+              ' ' +
+              m.heapUsed,
+          );
+        }
+        if (decide) return decide(line);
+        print('Commands · pair, sessions, revoke ID, revoke all, memory, stop');
+      } catch {
+        shutdown();
+      }
+    });
+    monitor = setInterval(() => {
+      try {
+        if (!foreground()) shutdown();
+      } catch {
+        shutdown();
+      }
+    }, 250);
+    print('Local address ' + host.origin);
+    print(
+      'Use a fresh extension-free browser. Commands · pair, sessions, revoke ID, revoke all, memory, stop',
+    );
+    code();
+    if (!stopping && foreground() && selection.open)
+      try {
+        launch(host.origin);
+      } catch {
+        print('Open the displayed local address manually.');
+      }
+    await quit;
+    return stopped;
+  } catch {
+    return result(
+      5,
+      'Local service unavailable. Check the terminal, selected synthetic capture, library and port.',
+    );
+  } finally {
+    clearInterval(monitor);
+    rl?.close();
+    try {
+      if (host) await host.close();
+      else await api?.close();
+    } catch {
+      stopped.exit = 5;
+      stopped.stderr = 'Shutdown incomplete. Inspect retained operation records before continuing.';
+    }
+    process.off('SIGINT', shutdown);
+    process.off('SIGHUP', shutdown);
+    process.off('SIGTERM', shutdown);
+  }
+}

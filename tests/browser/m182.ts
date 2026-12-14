@@ -1,0 +1,399 @@
+import { strict as assert } from 'node:assert';
+import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
+import { chromium, expect, type Page, type Browser, type BrowserContext } from '@playwright/test';
+import axe from 'axe-core';
+import { snapshot } from '../../scripts/m18/assets.ts';
+import { start, type Assets } from '../../apps/local-api/dist/host.js';
+import { build, sample, row } from '../m182/fixture.ts';
+
+const env = process.env;
+assert(
+  env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    env.GITHUB_RUN_ATTEMPT === '1' &&
+    env.GITHUB_SHA === env.FREEZECI_APPROVED_SHA &&
+    env.GITHUB_WORKFLOW_REF ===
+      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+);
+const assets: Assets = JSON.parse(readFileSync('apps/local-api/assets.json', 'utf8'));
+assert.deepEqual(assets.build, build);
+const inventory = snapshot('apps/local-ui/out', build, undefined, true);
+assert.equal(inventory.manifest.csp, assets.csp);
+assert(assets.csp.includes("connect-src 'self'") && assets.csp.includes("worker-src 'none'"));
+const metrics = (page: Page) =>
+  page.evaluate(() => {
+    const resources = [
+      ...performance.getEntriesByType('navigation'),
+      ...performance.getEntriesByType('resource'),
+    ] as PerformanceResourceTiming[];
+    const sizes = (re: RegExp) =>
+      resources.filter((r) => re.test(r.name)).reduce((n, r) => n + r.encodedBodySize, 0);
+    return {
+      transfer: resources.reduce((n, r) => n + r.transferSize, 0),
+      css: sizes(/\.css$/),
+      fonts: sizes(/\.woff2?$/),
+      nodes: document.querySelectorAll('*').length,
+      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+    };
+  });
+async function checkAxe(page: Page) {
+  const result = await page.evaluate(async () => {
+    const engine = Reflect.get(window, 'axe') as Pick<typeof axe, 'run'>;
+    const results = await engine.run(document, {
+      runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
+    });
+    return results.violations.map((v) => v.id);
+  });
+  for (const id of result) if (/^[a-z0-9-]{1,60}$/.test(id)) console.log('M18 axe ' + id);
+  assert.deepEqual(result, []);
+}
+async function pair(page: Page, code: string) {
+  const input = page.getByLabel('Pairing code', { exact: true });
+  await input.fill(code);
+  await input.press('Enter');
+  await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
+  await expect(input).toHaveCount(0);
+  await expect(page.locator('main')).toBeFocused();
+}
+async function clean(page: Page) {
+  assert.deepEqual(
+    await page.evaluate(async () => [
+      location.search,
+      location.hash,
+      document.cookie,
+      localStorage.length,
+      sessionStorage.length,
+      (await indexedDB.databases()).length,
+      (await caches.keys()).length,
+      !!navigator.serviceWorker?.controller,
+      document.querySelectorAll('iframe,form,object,embed,[style],input[type=password]').length,
+    ]),
+    ['', '', '', 0, 0, 0, 0, false, 0],
+  );
+}
+async function opened(
+  context: BrowserContext,
+  origin: string,
+  issues: string[],
+  scripts: Set<string>,
+) {
+  await context.routeWebSocket('**/*', (socket) => {
+    issues.push('socket');
+    void socket.close();
+  });
+  context.on('serviceworker', () => issues.push('worker'));
+  await context.route('**/*', async (route) => {
+    const req = route.request(),
+      url = new URL(req.url());
+    const isApi = url.pathname.startsWith('/local/v1/');
+    const headers = await req.allHeaders();
+    if (
+      url.origin !== origin ||
+      url.search ||
+      url.hash ||
+      !(assets.files[url.pathname] || isApi) ||
+      (isApi &&
+        ((req.method() !== 'GET' && headers.origin !== origin) ||
+          headers.cookie ||
+          headers.referer ||
+          headers['x-freezeci-contract'] !== build.contract)) ||
+      (!isApi && (headers.authorization || headers.cookie))
+    ) {
+      issues.push('network');
+      await route.abort();
+      return;
+    }
+    if (url.pathname.endsWith('.js')) scripts.add(url.pathname);
+    await route.continue();
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  page.on('pageerror', () => issues.push('page'));
+  page.on('worker', () => issues.push('worker'));
+  page.on('websocket', () => issues.push('socket'));
+  page.on('console', (m) => {
+    if (m.text() === 'policy-violation') issues.push('policy');
+  });
+  page.on('response', (res) => {
+    if (res.status() >= 400 && ![401, 404, 409].includes(res.status())) {
+      console.log('M18 status', res.status(), res.request().resourceType());
+      issues.push('reply');
+    }
+  });
+  await page.addInitScript(() =>
+    document.addEventListener('securitypolicyviolation', () => console.error('policy-violation')),
+  );
+  const response = await page.goto(origin);
+  assert(response);
+  assert.equal(response.status(), 200);
+  assert.equal((await response.allHeaders())['content-security-policy'], assets.csp);
+  await page.getByLabel('Pairing code', { exact: true }).waitFor();
+  // Wait for actual hydration by exercising the palette control.
+  await page.getByText('Carbon', { exact: true }).click();
+  await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Carbon');
+  return page;
+}
+async function exercise(browser: Browser, width: number, height: number, audit: boolean) {
+  const fixture = sample(Array.from({ length: 51 }, row));
+  const host = await start(fixture.api, assets, 0);
+  const context = await browser.newContext({
+    viewport: { width, height },
+    strictSelectors: true,
+    bypassCSP: false,
+    serviceWorkers: 'block',
+    locale: 'en-US',
+    timezoneId: 'UTC',
+    colorScheme: 'dark',
+    reducedMotion: 'reduce',
+  });
+  const scripts = new Set<string>(),
+    issues: string[] = [];
+  try {
+    const page = await opened(context, host.origin, issues, scripts);
+    if (audit) await page.evaluate(axe.source);
+    const carbon = 'rgb(21, 23, 25)',
+      frost = 'rgb(241, 245, 250)';
+    for (const palette of ['System', 'Frost', 'Carbon']) {
+      await page.getByText(palette, { exact: true }).click();
+      const bg = await page
+        .locator('.paired')
+        .evaluate((el) => getComputedStyle(el).backgroundColor);
+      assert.equal(bg, palette === 'Frost' ? frost : carbon);
+      assert(!(await metrics(page)).overflow);
+      if (audit) await checkAxe(page);
+    }
+    await page.getByRole('radio', { name: 'Carbon' }).focus();
+    await page.keyboard.press('Tab');
+    await expect(page.getByLabel('Pairing code', { exact: true })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('status')).toContainText('32 lowercase');
+    assert.equal(fixture.tally().checks, 0);
+    console.log('M182 phase browser-pair');
+    const now = performance.now();
+    const code = host.issue();
+    await pair(page, code);
+    const elapsed = Math.round(performance.now() - now);
+    assert.equal(host.ids().length, 1);
+    assert(!(await page.content()).includes(code));
+    await clean(page);
+    const first = await metrics(page);
+    assert(first.css && first.fonts && first.transfer && !first.overflow);
+    const counts = Array.from(scripts, (path) => inventory.read(path)!.body);
+    const gzip =
+      inventory.manifest.inlineBytes +
+      counts.reduce((n, r) => n + gzipSync(r, { level: 9 }).length, 0);
+    const raw = inventory.manifest.inlineRaw + counts.reduce((n, r) => n + r.length, 0);
+    assert(counts.length && gzip <= 350 * 1024);
+    const action = (name: string) => page.getByRole('button', { name, exact: true });
+    const rows = page.locator('ol li');
+    await expect(rows).toHaveCount(50);
+    await action('Older records').click();
+    await expect(rows).toHaveCount(1);
+    await rows.first().getByRole('button').click();
+    await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+    await action('Refresh activity').click();
+    await expect(rows).toHaveCount(50);
+    if (audit) {
+      for (const palette of ['Frost', 'Carbon', 'System']) {
+        await page.getByText(palette, { exact: true }).click();
+        await checkAxe(page);
+      }
+    }
+    await page.emulateMedia({ forcedColors: 'active' });
+    await action('Review pin').focus();
+    assert.equal(
+      await action('Review pin').evaluate((el) => getComputedStyle(el).transform),
+      'none',
+    );
+    assert(!(await metrics(page)).overflow);
+    await page.emulateMedia({ forcedColors: 'none' });
+    console.log('M182 phase browser-review');
+    await action('Review pin').press('Enter');
+    await expect(page.getByLabel('Terminal decision')).toContainText('0123456789ab');
+    assert.equal(fixture.tally().changes, 0);
+    if (audit) await checkAxe(page);
+    fixture.approve();
+    await action('Submit approved pin').waitFor();
+    await action('Submit approved pin').click();
+    await expect(page.getByLabel('Selected operation')).toContainText('Queued');
+    const id = fixture.requests[0]!;
+    assert.equal(fixture.requests.length, 1);
+    const next = row();
+    next.operation = id;
+    next.receipt!.id = id;
+    fixture.records.set(id, next);
+    await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+    assert.equal(fixture.tally().changes, 1);
+    if (audit) await checkAxe(page);
+    await clean(page);
+    const cdp = await context.newCDPSession(page);
+    const heap: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      await delay(1000);
+      const memory = await cdp.send('Runtime.getHeapUsage');
+      heap.push(memory.usedSize);
+    }
+    await cdp.detach();
+    const middle = heap.sort((a, b) => a - b)[1]!;
+    if (!audit) assert(middle <= 60 * 1048576);
+    assert.equal(context.pages().length, 1);
+    assert.deepEqual(issues, []);
+    assert.equal(counts.length, scripts.size);
+    await action('End session').click();
+    await page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
+    assert.equal(host.ids().length, 0);
+    await expect(rows).toHaveCount(0);
+    if (!audit)
+      console.log(
+        'M182 view',
+        width,
+        height,
+        gzip,
+        raw,
+        first.transfer,
+        first.css,
+        first.fonts,
+        elapsed,
+        middle,
+        heap[2],
+        first.nodes,
+      );
+    else console.log('M182 axe', width, 8, middle);
+  } finally {
+    await context.close();
+    await host.close();
+    for (const issue of new Set(issues)) console.log('M182 issue ' + issue);
+  }
+  assert.deepEqual(issues, []);
+  assert(fixture.tally().closed);
+}
+async function interruptions(browser: Browser) {
+  for (const mode of [
+    'revoke',
+    'hidden',
+    'offline',
+    'freeze',
+    'history',
+    'delayed',
+    'lost',
+    'absent',
+    'trust',
+    'disconnect',
+  ] as const) {
+    const fixture = sample(),
+      host = await start(fixture.api, assets, 0);
+    const context = await browser.newContext({ serviceWorkers: 'block', bypassCSP: false });
+    const issues: string[] = [];
+    try {
+      const page = await opened(context, host.origin, issues, new Set());
+      const button = (name: string) => page.getByRole('button', { name, exact: true });
+      await pair(page, host.issue());
+      console.log('M182 phase fault-' + mode);
+      if (mode === 'delayed') {
+        let seen!: () => void;
+        const started = new Promise<void>((r) => {
+          seen = r;
+        });
+        let resume!: () => void;
+        const release = new Promise<void>((r) => {
+          resume = r;
+        });
+        await page.route('**/local/v1/capabilities', async (route) => {
+          seen();
+          await release;
+          await route.abort().catch(() => {});
+        });
+        await Promise.race([
+          started,
+          delay(6000).then(() => {
+            throw Error('renewal absent');
+          }),
+        ]);
+        await button('End session').click();
+        try {
+          await page.getByText('This tab was revoked.').waitFor();
+        } finally {
+          resume();
+        }
+        assert.equal(host.ids().length, 0);
+      } else if (mode === 'absent' || mode === 'lost' || mode === 'disconnect') {
+        await button('Review pin').click();
+        await page.getByLabel('Terminal decision').waitFor();
+        fixture.approve();
+        let count = 0;
+        if (mode === 'disconnect') {
+          await page.route('**/events', async (route) => {
+            count++;
+            if (count <= 2) await route.abort();
+            else await route.fallback();
+          });
+        } else
+          await page.route('**/local/v1/operations', async (route) => {
+            if (route.request().method() !== 'POST') return route.fallback();
+            count++;
+            if (mode === 'lost') {
+              const response = await route.fetch({ maxRedirects: 0, maxRetries: 0 });
+              assert.equal(response.status(), 202);
+              await response.dispose();
+            }
+            await route.abort();
+          });
+        await button('Submit approved pin').click();
+        if (mode === 'absent') {
+          await button('Check outcome').click();
+          await expect(page.getByRole('status')).toContainText('still unknown');
+          await expect(button('Review pin')).toBeDisabled();
+          assert.equal(fixture.tally().changes, 0);
+        } else {
+          await expect.poll(() => fixture.tally().changes).toBe(1);
+          if (mode === 'disconnect') await expect.poll(() => count, { timeout: 8000 }).toBe(3);
+          await expect(page.getByLabel('Selected operation')).toContainText('Queued');
+          assert.equal(fixture.requests.length, 1);
+        }
+        if (mode !== 'disconnect') assert.equal(count, 1);
+        await button('End session').click();
+      } else if (mode === 'hidden' || mode === 'history' || mode === 'freeze') {
+        await page.evaluate((kind) => {
+          if (kind === 'history')
+            window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+          else if (kind === 'hidden') {
+            Object.defineProperty(document, 'visibilityState', {
+              value: 'hidden',
+              configurable: true,
+            });
+            document.dispatchEvent(new Event('visibilitychange'));
+            Reflect.deleteProperty(document, 'visibilityState');
+          } else document.dispatchEvent(new Event('freeze'));
+          window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+        }, mode);
+      } else if (mode === 'offline') await context.setOffline(true);
+      else if (mode === 'trust') fixture.deny();
+      else host.all();
+      await page.getByRole('heading', { name: 'Pair this tab' }).waitFor();
+      await expect(page.locator('.activity')).toHaveCount(0);
+      await expect(page.getByLabel('Pairing code', { exact: true })).toHaveValue('');
+      assert(![...fixture.records.keys()].some((id) => page.url().includes(id)));
+      assert.deepEqual(issues, []);
+    } finally {
+      await context.close();
+      await host.close();
+    }
+    assert.equal(host.ids().length, 0);
+  }
+}
+const browser = await chromium.launch({ headless: true });
+try {
+  const views = [
+    [1440, 900],
+    [768, 1024],
+    [390, 844],
+    [320, 844],
+  ] as const;
+  for (const [w, h] of views) await exercise(browser, w, h, false);
+  for (const [w, h] of views) await exercise(browser, w, h, true);
+  await interruptions(browser);
+  console.log('M182 browser clean 4 axe 32 faults 10');
+} finally {
+  await browser.close();
+}

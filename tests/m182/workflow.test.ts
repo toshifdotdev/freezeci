@@ -1,0 +1,110 @@
+import { expect, it } from 'vitest';
+import { parse } from 'yaml';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
+import { problem } from '../../apps/local-api/src/routes.ts';
+
+it('Q1 requires the reviewed lock, an explicit live tier, scoped offline execution and unconditional teardown', () => {
+  const read = (path: string) => readFileSync(path, 'utf8');
+  const file = read('.github/workflows/m1-8-2.yml');
+  const wf = parse(file);
+  const inputs = wf.on.workflow_dispatch.inputs;
+  expect(Object.keys(wf.on)).toEqual(['workflow_dispatch']);
+  expect(Object.keys(wf.jobs)).toEqual(['check']);
+  expect(wf.permissions).toEqual({ contents: 'read' });
+  expect(wf.concurrency).toEqual({ group: 'm18-qualification', 'cancel-in-progress': false });
+  expect(inputs.live.default).toBe(false);
+  expect(inputs.approve.default).toBe(false);
+  expect(inputs.tier.options).toEqual(['fast', 'browser', 'live']);
+  for (const name of ['live', 'revision', 'lock', 'workflow_digest', 'approve', 'tier'])
+    expect(inputs[name].required).toBe(true);
+  const job = wf.jobs.check;
+  expect(job['timeout-minutes']).toBe(60);
+  expect(job['runs-on']).toBe('ubuntu-24.04');
+  const guarded = job.if.trim().replace(/\s+/g, ' ');
+  expect(guarded).toBe(
+    [
+      "github.run_attempt == '1'",
+      'inputs.approve',
+      'inputs.revision == github.sha',
+      "(((inputs.tier == 'fast' || inputs.tier == 'browser') && !inputs.live) || (inputs.tier == 'live' && inputs.live))",
+      "github.ref == 'refs/heads/main'",
+      "github.repository == 'toshifdotdev/freezeci'",
+      "github.repository_id == '1494777878'",
+      "github.repository_owner_id == '222249489'",
+      'github.event.repository.private == false',
+      'github.actor_id == github.repository_owner_id',
+      "github.actor == 'toshifdotdev'",
+      'github.triggering_actor == github.actor',
+    ].join(' && '),
+  );
+  type Step = { if?: string; run?: string; uses?: string; 'timeout-minutes': number };
+  const steps: Step[] = job.steps;
+  expect(steps.reduce((v, s) => v + s['timeout-minutes'], 0)).toBeLessThan(60);
+  expect(steps.flatMap((step) => (step.uses ? [step.uses] : []))).toEqual([
+    'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
+    'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+  ]);
+  expect(job.steps[0].with['persist-credentials']).toBe(false);
+  expect(job.steps[2].with['package-manager-cache']).toBe(false);
+  const gates = steps.filter(
+    (v) => v.run?.includes('m182-docker.sh prepare') || v.run?.includes('m182-run.sh live'),
+  );
+  expect(gates).toHaveLength(2);
+  for (const step of gates) expect(step.if).toBe("${{ inputs.live && inputs.tier == 'live' }}");
+  expect(steps.slice(-3).every((step) => step.if?.includes('always()'))).toBe(true);
+  const runner = read('ci/m182-run.sh'),
+    jobs = read('ci/m182.sh');
+  const combined = file + runner + jobs + read('ci/m182-docker.sh') + read('ci/m182-clean.sh');
+  expect(combined).not.toMatch(
+    /upload-artifact|download-artifact|actions\/cache|secrets\.|id-token|git push|aws-actions|pnpm publish|m19b|m0b|git clean/,
+  );
+  expect(jobs.match(/m182:integration/g)).toHaveLength(1);
+  expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
+  expect(runner).toContain('PrivateNetwork=yes');
+  expect(runner).toContain('--no-new-privs');
+  expect(runner).toContain('IPAddressDeny=any');
+  expect(jobs).toContain(
+    'pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies',
+  );
+  const lock = readFileSync('pnpm-lock.yaml');
+  expect(lock.length).toBe(147679);
+  const digest = createHash('sha256').update(lock).digest('hex');
+  for (const source of [file, jobs, read('ci/m182-audit.mts')]) expect(source).toContain(digest);
+  for (const path of ['capture/profile', 'restore/profiles'])
+    expect(read('packages/storage-local/src/' + path + '.ts')).not.toContain('m1-8-2.yml');
+});
+
+it('Q2 never copies private exception details into a problem body or header', () => {
+  const fields: Record<string, string> = {};
+  let reply = '',
+    status = 0;
+  const response = {
+    req: { method: 'POST' },
+    setHeader(k: string, v: string) {
+      fields[k] = v;
+    },
+    getHeader(k: string) {
+      return fields[k];
+    },
+    writeHead(n: number, headers: Record<string, string>) {
+      status = n;
+      Object.assign(fields, headers);
+    },
+    end(bytes: Buffer) {
+      reply = bytes.toString();
+    },
+  };
+  problem(response as unknown as ServerResponse, new Error('SYNTHETIC_PRIVATE_CANARY'));
+  expect(JSON.stringify(fields) + reply).not.toContain('SYNTHETIC_PRIVATE_CANARY');
+  expect(status).toBe(503);
+  expect(fields['Cache-Control']).toBe('no-store');
+  expect(JSON.parse(reply)).toEqual({
+    schema: 'freezeci.local-web.problem/1',
+    requestId: fields['X-Request-ID'],
+    reason: 'unavailable',
+    retryable: false,
+    next: 'stop',
+  });
+});

@@ -72,17 +72,14 @@ const inactive = {
   restoreAuthorized: false,
 } as const;
 
-async function authorize(
+async function prepareDecision(
   target: Target,
   operation: string,
   action: 'apply' | 'rollback',
   inputs: string,
-  preview: string,
-  signal: AbortSignal,
-  confirm?: Confirm,
 ) {
   const issuedMs = Date.now();
-  const review = await challenge({
+  return challenge({
     schema: 'freezeci.change/1',
     operation,
     action,
@@ -92,13 +89,24 @@ async function authorize(
     issuedMs,
     expiresMs: issuedMs + 300000,
   });
+}
+async function authorize(
+  target: Target,
+  operation: string,
+  action: 'apply' | 'rollback',
+  inputs: string,
+  preview: string,
+  signal: AbortSignal,
+  confirm?: Confirm,
+) {
+  const review = await prepareDecision(target, operation, action, inputs);
   const answer = confirm
     ? (await confirm({
         action,
         target: pathOf(target),
         operation,
         digest: review.digest,
-        expires: issuedMs + 300000,
+        expires: review.body.expiresMs,
         summary: preview + '\nPrivate recovery data retained until explicit removal.',
       })) === true
       ? 'yes'
@@ -122,7 +130,12 @@ async function authorize(
   if (answer !== 'yes' || signal.aborted) throw new ContractError('cancelled');
   const consume = consent(review, answer, Date.now, signal);
   return async (current: string) => {
-    const bound = await challenge({ ...review.body, inputs: current });
+    const bound = await challenge({
+      ...review.body,
+      principal: hash(String(process.getuid!())),
+      workspace: await fingerprint(target),
+      inputs: current,
+    });
     if (bound.digest !== review.digest) throw conflict();
     return Object.assign(() => consume(bound.digest), {
       recheck: () => {

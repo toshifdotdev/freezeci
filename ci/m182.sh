@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Execute only on the dedicated disposable runner. Do not print raw child output.
+set -euo pipefail
+umask 077
+test "$RUNNER_ENVIRONMENT" = github-hosted
+test "$GITHUB_JOB" = check
+test "$GITHUB_RUN_ATTEMPT" = 1
+test "$GITHUB_REPOSITORY_ID" = 1494777878
+test "$GITHUB_ACTOR_ID" = 222249489
+test "$GITHUB_EVENT_NAME" = workflow_dispatch
+test "$GITHUB_REF" = refs/heads/main
+test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
+test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+test "$(sha256sum .github/workflows/m1-8-2.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
+test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
+test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
+test "$(stat -c %s pnpm-lock.yaml)" = 147679
+[[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+work="/tmp/freezeci-182-$GITHUB_RUN_ID"
+test -d "$work" && test ! -L "$work"
+test "$(cat "$work/.owned")" = "$GITHUB_SHA"
+test "$(stat -c %u "$work")" = "$(id -u)"
+test "$(stat -c %a "$work")" = 700
+export HOME="$work/home" RUNNER_TEMP="$work/tmp" TMPDIR="$work/tmp" XDG_DATA_HOME="$work/data" XDG_RUNTIME_DIR="$work/run"
+export PLAYWRIGHT_BROWSERS_PATH="$work/browsers" NEXT_TELEMETRY_DISABLED=1
+export npm_config_ignore_scripts=true npm_config_offline=true
+unset GITHUB_STEP_SUMMARY
+
+test "$(node --version)" = v22.23.2
+test "$(pnpm --version)" = 10.34.10
+log="$work/log"
+check() {
+  local label=$1 rc=0 start=$SECONDS
+  shift
+  printf 'M182 begin %s\n' "$label"
+  "$@" >"$log" 2>&1 || rc=$?
+  node ci/m182-report.mts "$label" "$rc" 2>"$work/reporter-error" || { rc=1; echo "M182 incomplete $label"; }
+  printf 'M182 exit %s %s seconds %s\n' "$label" "$rc" "$((SECONDS-start))"
+  return "$rc"
+}
+keyring() {
+  dbus-run-session -- bash -euo pipefail -c '
+    openssl rand -hex 32 | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+    exec "$@"
+  ' bash "$@"
+}
+case "$1" in
+  acquire)
+    unset npm_config_offline
+    check graph-lock pnpm install --frozen-lockfile --lockfile-only --ignore-scripts --strict-peer-dependencies
+    git diff --exit-code --quiet -- pnpm-lock.yaml
+    check installed pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
+    git diff --exit-code --quiet -- pnpm-lock.yaml
+    check advisory node ci/m182-audit.mts
+    ;;
+  fast)
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    check inventory pnpm m18:intake
+    check build pnpm build
+    failed=0
+    check types pnpm typecheck || failed=1
+    check lint pnpm lint || failed=1
+    check format pnpm format:check || failed=1
+    check graph pnpm m18:graph || failed=1
+    check contract pnpm m18:contracts || failed=1
+    test "$failed" = 0
+    check export pnpm m18:export
+    check pack pnpm m182:pack
+    ;;
+  suite)
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    failed=0
+    check tests keyring pnpm test --reporter=json --outputFile="$work/suites.json" || failed=1
+    check consumer pnpm m182:consumer || failed=1
+    test "$failed" = 0
+    check mutation node ci/m182-mutation.mts
+    ;;
+  browser)
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    [[ "$FREEZECI_M182_TIER" = browser || "$FREEZECI_M182_TIER" = live ]]
+    check compatibility pnpm m18:browser
+    check paired pnpm m182:browser
+    ;;
+  live)
+    test "$FREEZECI_M182_TIER" = live
+    test "$FREEZECI_M182_LIVE" = true
+    test -S /var/run/docker.sock
+    check live keyring pnpm m182:integration
+    ;;
+  coverage)
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    check coverage keyring node ci/m182-coverage.mts
+    ;;
+  *) exit 2 ;;
+esac
+git diff --quiet HEAD

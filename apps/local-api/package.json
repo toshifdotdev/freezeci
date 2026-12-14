@@ -1,0 +1,17 @@
+{
+  "name": "@freezeci/local-api",
+  "version": "0.1.0-m1.8.2",
+  "private": true,
+  "type": "module",
+  "files": [
+    "host.mjs",
+    "assets.json",
+    "NOTICES.txt"
+  ],
+  "devDependencies": {
+    "@freezeci/contracts": "workspace:*",
+    "@freezeci/local": "workspace:*",
+    "@types/express": "5.0.6",
+    "express": "5.3.0"
+  }
+}

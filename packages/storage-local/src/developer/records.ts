@@ -13,8 +13,60 @@ import { sha, authenticated, signature, descriptor } from '../keys.js';
 import { protect, type Session } from '../ledger.js';
 import { fail } from '../errors.js';
 
+export type OwnerStamp = {
+  principal: string;
+  library: string;
+  project: string;
+  machine: string;
+  home: string;
+  target: string;
+  epoch: number;
+  generation: number;
+  revision: string;
+};
+export type Dispatch = {
+  schema: 'freezeci.dispatch/1';
+  action: 'pin' | 'cancel' | 'reconcile';
+  subject: string | null;
+  plan: string;
+  submission: string;
+  binding: string;
+  reference: string;
+  session: string;
+  scope: string;
+  digest: string;
+  claim: string | null;
+  native: string | null;
+  process: number;
+  birth: string;
+  actor: string;
+  instant: number;
+  phase: 'denied' | 'expired' | 'queued' | 'started' | 'cancelled' | 'abandoned' | 'settled';
+};
+export function stamp(p: Envelope): OwnerStamp {
+  const { principal, library, project, machine, home, epoch, head: revision } = p;
+  return {
+    principal,
+    library,
+    project,
+    machine,
+    home,
+    epoch,
+    revision,
+    target: 'target' in p.action ? p.action.target : p.scope,
+    generation: 'generation' in p.action ? p.action.generation : epoch,
+  };
+}
+export type Permit = {
+  digest: string;
+  start: (s: Session, item: Activity) => void;
+  effect: (s: Session) => void;
+};
+
 export type Activity = {
   kind: 'operation';
+  owner?: OwnerStamp;
+  dispatch?: Dispatch;
   id: string;
   digest: string;
   command: string;
@@ -39,20 +91,27 @@ type Grant = {
   state: 'active' | 'revoked' | 'spent';
 };
 type RecordValue = Activity | Grant;
-function bytes(s: Session, data: string) {
-  return Buffer.from('freezeci.activity/1/' + s.id + '/' + s.principal + '/' + data);
+function bytes(s: Session, data: string, dispatch = false) {
+  const domain = dispatch ? 'freezeci.dispatch-activity/1/' : 'freezeci.activity/1/';
+  return Buffer.from(domain + s.id + '/' + s.principal + '/' + data);
 }
 function table(s: Session) {
   return !!s.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").get();
 }
 function decode(s: Session, id: string, row: Record<string, unknown>): RecordValue {
-  if (
-    typeof row.data !== 'string' ||
-    row.data.length > 524288 ||
-    !authenticated(s.ring.ledger.pub, bytes(s, row.data), String(row.proof))
-  )
+  if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 524288) fail('untrusted');
+  const paired = !authenticated(s.ring.ledger.pub, bytes(s, row.data), String(row.proof));
+  if (paired && !authenticated(s.ring.ledger.pub, bytes(s, row.data, true), String(row.proof)))
     fail('untrusted');
   const value = JSON.parse(row.data) as RecordValue;
+  if (
+    paired !== (value.kind === 'operation' && !!value.dispatch) ||
+    (paired &&
+      (value.kind !== 'operation' ||
+        value.dispatch?.schema !== 'freezeci.dispatch/1' ||
+        !value.owner))
+  )
+    fail('untrusted');
   if (value.id !== id) fail('untrusted');
   return value;
 }
@@ -62,8 +121,51 @@ export function get(s: Session, id: string) {
   const row = s.db.prepare('SELECT data,proof FROM activity WHERE id=?').get(id);
   return row ? decode(s, id, row) : undefined;
 }
-function put(s: Session, row: RecordValue) {
+export function* scan(s: Session) {
+  if (!table(s)) return;
+  let count = 0;
+  for (const row of s.db
+    .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 4097')
+    .iterate()) {
+    if (++count > 4096) fail('quota');
+    yield decode(s, String(row.id), row);
+  }
+}
+function active(r: RecordValue) {
+  return (
+    r.kind === 'operation' &&
+    r.dispatch?.action === 'pin' &&
+    (r.dispatch.phase === 'queued' || r.dispatch.phase === 'started') &&
+    !r.result
+  );
+}
+export function capacity(s: Session, unique?: Pick<Dispatch, 'plan' | 'submission'>) {
+  let entries = 0,
+    outstanding = 0;
+  for (const row of scan(s)) {
+    entries++;
+    if (active(row)) outstanding++;
+    if (
+      unique &&
+      row.kind === 'operation' &&
+      row.dispatch &&
+      (row.dispatch.plan === unique.plan || row.dispatch.submission === unique.submission)
+    )
+      fail('conflict');
+  }
+  return { entries, outstanding };
+}
+export function reserveRows(entries: number, pending: number, newPin: boolean) {
+  if (entries + pending + 1 + Number(newPin) > 4096) fail('quota');
+}
+export function put(s: Session, row: RecordValue) {
   const seal = protect(s);
+  if (!get(s, row.id)) {
+    // Every open authorization needs a slot for an independent recovery
+    // decision. Enforce this for *all* native writers inside BEGIN IMMEDIATE.
+    const { entries, outstanding } = capacity(s);
+    reserveRows(entries, outstanding, active(row));
+  }
   s.db.exec(
     'CREATE TABLE IF NOT EXISTS activity(id TEXT PRIMARY KEY,data TEXT NOT NULL,proof TEXT NOT NULL) STRICT',
   );
@@ -73,15 +175,15 @@ function put(s: Session, row: RecordValue) {
     .prepare(
       'INSERT INTO activity VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data, proof=excluded.proof',
     )
-    .run(row.id, data, signature(s.ring.ledger.private, bytes(s, data)));
+    .run(
+      row.id,
+      data,
+      signature(s.ring.ledger.private, bytes(s, data, row.kind === 'operation' && !!row.dispatch)),
+    );
   seal();
 }
 export function history(s: Session) {
-  if (!table(s)) return [];
-  return s.db
-    .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 4096')
-    .all()
-    .map((r) => decode(s, String(r.id), r));
+  return [...scan(s)];
 }
 export function brief(row: RecordValue) {
   if (row.kind === 'operation')
@@ -186,7 +288,7 @@ export function checkGrant(s: Session, p: Envelope, id: string) {
   if (g.expires !== p.expires || Date.now() >= g.expires || Date.now() < g.created) fail('expired');
   return g;
 }
-export function start(s: Session, p: Envelope, grant: string | undefined) {
+export function start(s: Session, p: Envelope, grant: string | undefined, permit?: Permit) {
   let proof: string | undefined;
   if (grant !== undefined) {
     checkGrant(s, p, grant);
@@ -194,7 +296,30 @@ export function start(s: Session, p: Envelope, grant: string | undefined) {
   }
   transaction(s.db, () => {
     valid(s, p);
-    if (get(s, p.id)) fail('conflict');
+    const pending = get(s, p.id);
+    if (permit) {
+      if (
+        grant !== undefined ||
+        p.action.command !== 'pin' ||
+        pending?.kind !== 'operation' ||
+        pending.dispatch?.phase !== 'queued' ||
+        pending.dispatch.digest !== permit.digest ||
+        pending.digest !== p.digest ||
+        pending.command !== 'pin' ||
+        pending.result ||
+        pending.cancel ||
+        pending.events.length ||
+        !pending.owner ||
+        canonical(pending.owner) !== canonical(stamp(p))
+      )
+        fail('conflict');
+      // Last synchronous fence inside the same SQLite transaction as start.
+      permit.start(s, pending);
+      pending.dispatch.phase = 'started';
+      put(s, pending);
+      return;
+    }
+    if (pending) fail('conflict');
     if (grant !== undefined) {
       const g = checkGrant(s, p, grant);
       if (!proof || !timingSafeEqual(Buffer.from(proof), Buffer.from(g.proof))) fail('denied');
@@ -203,6 +328,7 @@ export function start(s: Session, p: Envelope, grant: string | undefined) {
     }
     put(s, {
       kind: 'operation',
+      owner: stamp(p),
       id: p.id,
       digest: p.digest,
       command: p.action.command,
@@ -235,6 +361,7 @@ export function push(s: Session, event: Notice) {
         : event;
     item.events.push(retained);
     item.result = retained.result;
+    if (item.dispatch && retained.terminal) item.dispatch.phase = 'settled';
     put(s, item);
     return item.cancel;
   });
@@ -247,26 +374,56 @@ export async function permission(
   signal: AbortSignal,
   deadline = Date.now() + 300000,
 ) {
-  const expires = Math.min(Date.now() + 300000, deadline);
+  const issued = Date.now();
+  const expires = Math.min(issued + 300000, deadline);
+  const operation = randomUUID();
   const review = {
-    operation: randomUUID(),
+    operation,
     action,
     target,
     summary: JSON.stringify(detail, null, 2),
     expires,
-    digest: sha(canonical({ action, target, detail, expires })),
+    digest: sha(canonical({ operation, action, target, detail, expires })),
   };
   if (signal.aborted) fail('cancelled');
-  const agreed = await confirm?.(review);
+  const agreed = await confirm?.(structuredClone(review));
   if (signal.aborted) fail('cancelled');
   if (agreed !== true) fail('denied');
   if (Date.now() >= expires) fail('expired');
+  let consumed = false;
+  return (current: object) => {
+    if (
+      consumed ||
+      sha(canonical({ operation, action, target, detail: current, expires })) !== review.digest
+    )
+      fail('conflict');
+    if (signal.aborted) fail('cancelled');
+    if (Date.now() >= expires || Date.now() < issued) fail('expired');
+    consumed = true;
+  };
 }
-export function mark(s: Session, id: string, action: 'cancel' | 'revoke', digest: string) {
+export function mark(
+  s: Session,
+  id: string,
+  action: 'cancel' | 'revoke',
+  digest: string,
+  consume: (row: RecordValue) => void,
+) {
   return transaction(s.db, () => {
     const row = get(s, id);
     if (!row || row.digest !== digest) fail('conflict');
-    if (action === 'cancel' && row.kind === 'operation' && !row.result && Date.now() < row.expires)
+    const vault = s.db.prepare('SELECT head,expected FROM vault WHERE id=?').get(s.id);
+    if (!vault || vault.head !== s.state.hash || vault.expected !== sha(JSON.stringify(s.ring)))
+      fail('conflict');
+    consume(row);
+    if (
+      action === 'cancel' &&
+      row.kind === 'operation' &&
+      !row.dispatch &&
+      !row.cancel &&
+      !row.result &&
+      Date.now() < row.expires
+    )
       row.cancel = true;
     else if (action === 'revoke' && row.kind === 'grant' && row.state === 'active')
       row.state = 'revoked';

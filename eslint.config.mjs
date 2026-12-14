@@ -4,6 +4,7 @@ export default [
   {
     ignores: [
       '**/dist/**',
+      'apps/local-api/host.mjs',
       'apps/local-ui/.next/**',
       'apps/local-ui/out/**',
       'apps/local-ui/next-env.d.ts',

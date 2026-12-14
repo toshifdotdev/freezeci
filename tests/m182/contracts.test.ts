@@ -1,0 +1,192 @@
+import { it, expect } from 'vitest';
+import fc from 'fast-check';
+import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
+import {
+  accepts,
+  decode,
+  instruction,
+  reasons,
+  transcript,
+} from '@freezeci/contracts/local-web/v1/codec';
+import { protocol, hostDescriptor, operations } from '../../scripts/m182/spec.ts';
+import type { paths, components } from '../../apps/local-ui/dist/protocol.js';
+import { randomUUID } from 'node:crypto';
+
+type Schema = components['schemas'];
+type Equal<A, B> = [A, B, keyof A, keyof B] extends [B, A, keyof B, keyof A] ? true : false;
+type Checked = { [N in keyof Wire]: Equal<Wire[N], Schema[N]> }[keyof Wire];
+const compile: false extends Checked ? never : true = true;
+type Submit = paths['/local/v1/operations']['post'];
+const parity: Equal<Submit['responses'][202]['content']['application/json'], Wire['Status']> = true;
+const negative: Extract<keyof paths, '/local/v1/approve'> extends never ? true : false = true;
+const descriptor = hostDescriptor('a'.repeat(40));
+const raw = (value: string) => new TextEncoder().encode(value);
+const key = '7'.repeat(64);
+const lease = { nonces: [key], now: 1, idleUntil: 2, expires: 3, epoch: key, leaseMs: 5000 };
+const id = randomUUID();
+const status = {
+  operation: id,
+  action: 'pin',
+  subject: null,
+  created: 0,
+  sequence: 0,
+  state: 'queued',
+  receipt: null,
+  cancellable: true,
+  recoverable: false,
+} as const;
+const version = { build: descriptor.build, challenge: key };
+const vectors: Wire = {
+  Build: descriptor.build,
+  Version: { schema: 'freezeci.local-web.version/1', ...version },
+  Exchange: { ...version, code: 'a'.repeat(32), publicKey: key },
+  Session: { ...lease, session: id, bearer: key },
+  Capabilities: {
+    ...lease,
+    target: key,
+    project: 'checkout',
+    canPin: true,
+    reason: 'ready',
+    views: [],
+  },
+  Intent: { action: 'pin', target: key, epoch: key },
+  Cancellation: { target: key, epoch: key, sequence: 0 },
+  Plan: {
+    plan: id,
+    operation: id,
+    submission: id,
+    reference: key.slice(0, 12),
+    action: 'pin',
+    subject: null,
+    decision: 'waiting',
+    expires: 45,
+  },
+  Submit: { plan: id, operation: id, submission: id, reference: key.slice(0, 12) },
+  Page: { items: [status], next: null },
+  Status: status,
+  Frame: {
+    v: 1,
+    operation: id,
+    stream: id,
+    sequence: 1,
+    stage: 'authorized',
+    elapsedMs: 3,
+    cursor: key,
+    terminal: false,
+    receiptId: null,
+  },
+  ResponseProblem: {
+    schema: 'freezeci.local-web.problem/1',
+    requestId: id,
+    ...instruction(409, false),
+  },
+};
+it('Q2 locks wire inventory, protected paths, status codes, generated types and known errors', () => {
+  expect([compile, parity, negative]).toEqual([true, true, true]);
+  expect(
+    operations.map(([name, method, path, , , status]) => [name, method, path, status].join(' ')),
+  ).toEqual([
+    'version get version 200',
+    'exchange post session/exchange 200',
+    'close delete session 204',
+    'capabilities get capabilities 200',
+    'preview post plans 200',
+    'decision get plans/{id} 200',
+    'submit post operations 202',
+    'list get operations 200',
+    'status get operations/{id} 200',
+    'watch get operations/{id}/events 200',
+    'cancel post operations/{id}/cancel 200',
+  ]);
+  expect(Object.keys(protocol.paths)).toHaveLength(10);
+  expect(Object.keys(reasons)).toEqual([
+    '400',
+    '401',
+    '403',
+    '404',
+    '405',
+    '409',
+    '413',
+    '415',
+    '422',
+    '429',
+    '503',
+  ]);
+  for (const code of Object.keys(reasons).map(Number) as (keyof typeof reasons)[])
+    expect(instruction(code, false).retryable).toBe(false);
+});
+it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mapping', () => {
+  for (const invalid of [
+    '{"a":1,"\\u0061":2}',
+    '{"constructor":0}',
+    '{"n":1.2}',
+    '-1',
+    '9007199254740992',
+    '{"a":',
+    'true false',
+    '['.repeat(13) + '0' + ']'.repeat(13),
+  ])
+    expect(() => decode(raw(invalid), 16384)).toThrow();
+  expect(() => decode(Uint8Array.of(255), 2)).toThrow();
+  for (const size of [1024, 2048, 16384, 65536, 262144]) {
+    for (const delta of [-1, 0]) expect(decode(raw('0'.padEnd(size + delta)), size)).toBe(0);
+    expect(() => decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
+  }
+});
+it('Q2 validates server DTOs and generated browser rules against identical adversarial vectors', () => {
+  for (const name of Object.keys(vectors) as (keyof Wire)[]) {
+    const value = vectors[name],
+      schema = descriptor.schemas[name];
+    expect(dto[name].parse(value)).toEqual(value);
+    expect(accepts(schema, decode(raw(JSON.stringify(value)), 262144))).toBe(true);
+    fc.assert(
+      fc.property(fc.uuid(), fc.jsonValue(), (field, bad) => {
+        const changed = { ...value, [field]: bad };
+        return !dto[name].safeParse(changed).success && !accepts(schema, changed);
+      }),
+      { seed: 182, numRuns: 30 },
+    );
+    for (const field of Object.keys(value)) {
+      const copy = { ...value } as Record<string, unknown>;
+      delete copy[field];
+      expect(dto[name].safeParse(copy).success).toBe(false);
+      expect(accepts(schema, copy)).toBe(false);
+    }
+  }
+  for (const value of [
+    { ...vectors.Frame, stage: 'capture' },
+    { ...vectors.Frame, elapsedMs: -1 },
+    { ...vectors.Frame, stream: key },
+    { ...vectors.Frame, terminal: 1 },
+  ])
+    expect(accepts(descriptor.schemas.Frame, value)).toBe(false);
+});
+it('Q3 binds every signed transcript component without delimiter ambiguity', () => {
+  const context = {
+    origin: 'http://127.0.0.1:4567',
+    challenge: key,
+    contract: key,
+    revision: '0'.repeat(40),
+    method: 'GET',
+    path: '/local/v1/operations',
+    body: key,
+    session: id,
+    request: id,
+    nonce: '',
+    cursor: key,
+    views: '',
+  };
+  const original = transcript(context);
+  for (const field of Object.keys(context))
+    expect(transcript({ ...context, [field]: 'test|1' })).not.toBe(original);
+});
+
+it('Q2 keeps every accepted timestamp inside the ISO display range', () => {
+  for (const n of [8640000000000000 - 1, 8640000000000000, 8640000000000000 + 1]) {
+    const input = { ...status, created: n };
+    const ok = n <= 8640000000000000;
+    expect(dto.Status.safeParse(input).success).toBe(ok);
+    expect(accepts(descriptor.schemas.Status, input)).toBe(ok);
+    if (ok) expect(new Date(n).toISOString()).toMatch(/Z$/);
+  }
+});

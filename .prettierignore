@@ -13,3 +13,6 @@ test-results
 .turbo
 *.m0
 *.key
+apps/local-api/assets.json
+apps/local-api/host.mjs
+apps/local-api/NOTICES.txt

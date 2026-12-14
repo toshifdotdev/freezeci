@@ -74,7 +74,7 @@ export function qualify(expected: string) {
   assert(policy.strictPeerDependencies && !policy.autoInstallPeers && policy.saveExact);
   const root = resolve('node_modules/.pnpm') + '/';
   const records: string[] = [];
-  const manifests = ['.', 'apps/local-ui', 'tools/schema'];
+  const manifests = ['.', 'apps/local-ui', 'apps/local-api', 'tools/schema'];
   for (const dir of manifests) {
     const file = read(join(dir, 'package.json'));
     for (const section of ['dependencies', 'devDependencies'] as const) {

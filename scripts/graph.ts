@@ -25,12 +25,14 @@ const uiPeers = {
 };
 const edges: Record<string, string[]> = {
   contracts: ['zod'],
+  'local-api': ['@freezeci/contracts', '@freezeci/local', 'express'],
   'local-ui': [
     '@freezeci/contracts',
     '@heroui/react',
     '@heroui/styles',
     'geist',
     'next',
+    'openapi-fetch',
     'react',
     'react-dom',
     'react-resizable-panels',
@@ -65,13 +67,19 @@ function exact(actual: string[], expected: string[]) {
     throw new Error('Unexpected dependency set: ' + actual.join(','));
 }
 export function allowed(owner: string, specifier: string) {
+  if (specifier === '@freezeci/local/dashboard') return owner === 'local-api' || owner === 'cli';
+  if (owner === 'local-api' && specifier === '@freezeci/local') return false;
   if (isBuiltin(specifier))
     return (
-      ['runtime', 'local', 'cli', 'node', 'storage-local'].includes(owner) &&
+      ['runtime', 'local', 'local-api', 'cli', 'node', 'storage-local'].includes(owner) &&
       specifier.startsWith('node:')
     );
-  if (specifier === '@freezeci/contracts/local-web/v1')
-    return owner === 'local-ui' || owner === 'local';
+  if (
+    specifier === '@freezeci/contracts/local-web/v1' ||
+    specifier === '@freezeci/contracts/local-web/v1/protected' ||
+    specifier === '@freezeci/contracts/local-web/v1/codec'
+  )
+    return ['local-ui', 'local', 'local-api'].includes(owner);
   if (specifier === '@freezeci/contracts/m0') return owner === 'config';
   if (specifier === '@freezeci/contracts/v1')
     return ['storage-local', 'config', 'trust', 'core', 'local', 'runtime', 'cli', 'sdk'].includes(
@@ -94,6 +102,7 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
         name === 'contracts' &&
         file.startsWith('local-web' + sep) &&
         spec !== 'zod' &&
+        !(file === join('local-web', 'v1', 'protected.ts') && spec === './index.js') &&
         spec !== '../../v1/json.js'
       )
         throw new Error('Unexpected web schema import');
@@ -115,6 +124,14 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
     const ast = ts.createSourceFile(file, read(path), ts.ScriptTarget.Latest, true);
     function walk(node: ts.Node) {
       if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+        if (
+          name === 'local-api' &&
+          node.moduleSpecifier &&
+          ts.isStringLiteral(node.moduleSpecifier) &&
+          node.moduleSpecifier.text === '@freezeci/local/dashboard' &&
+          (!ts.isImportDeclaration(node) || !node.importClause?.isTypeOnly)
+        )
+          throw Error('Companion may depend only on the injected dashboard port');
         if (node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier))
           check(node.moduleSpecifier.text);
       } else if (
@@ -124,6 +141,15 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
       )
         check(node.argument.literal.text);
       else if (
+        name === 'cli' &&
+        file === 'companion.ts' &&
+        ts.isCallExpression(node) &&
+        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
+        node.getText(ast) === 'import(address)'
+      ) {
+        if (!read(path).includes("'data:text/javascript;base64,'"))
+          throw Error('Only verified in-memory companion loading allowed');
+      } else if (
         ts.isImportEqualsDeclaration(node) ||
         (ts.isCallExpression(node) &&
           (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
@@ -159,6 +185,8 @@ export function verifyGraph() {
       devDependencies?: Record<string, string>;
       optionalDependencies?: unknown;
       peerDependencies?: unknown;
+      peerDependenciesMeta?: unknown;
+      version: string;
     };
     const name = p.name.replace(/^@freezeci\//, '');
     if (
@@ -166,7 +194,12 @@ export function verifyGraph() {
       !p.private ||
       p.name !== '@freezeci/' + name ||
       packages.has(name) ||
-      p.peerDependencies ||
+      JSON.stringify(p.peerDependencies) !==
+        JSON.stringify(name === 'cli' ? { '@freezeci/local-api': '0.1.0-m1.8.2' } : undefined) ||
+      JSON.stringify(p.peerDependenciesMeta) !==
+        JSON.stringify(
+          name === 'cli' ? { '@freezeci/local-api': { optional: true } } : undefined,
+        ) ||
       p.optionalDependencies
     )
       throw new Error('Unapproved package ' + name);
@@ -174,6 +207,7 @@ export function verifyGraph() {
       exact(Object.keys(p.dependencies), [...edges[name]!, ...Object.keys(uiPeers)]);
       for (const [pkg, pin] of Object.entries({
         ...uiPeers,
+        'openapi-fetch': '0.17.0',
         '@heroui/react': '3.2.9',
         '@heroui/styles': '3.2.9',
         react: '19.3.1',
@@ -181,8 +215,17 @@ export function verifyGraph() {
       })) {
         if (p.dependencies[pkg] !== pin) throw new Error('Unexpected UI pin for ' + pkg);
       }
+    } else if (name === 'local-api') {
+      if (
+        p.dependencies !== undefined ||
+        p.version !== '0.1.0-m1.8.2' ||
+        p.devDependencies?.express !== '5.3.0' ||
+        p.devDependencies['@types/express'] !== '5.0.6'
+      )
+        throw new Error('Unexpected companion closure');
     } else exact(Object.keys(p.dependencies), edges[name]!);
     const dev: Record<string, string[]> = {
+      'local-api': [...edges['local-api']!, '@types/express'],
       'local-ui': [
         '@tailwindcss/postcss',
         '@types/node',
@@ -218,6 +261,7 @@ export function verifyGraph() {
     else if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
   }
   exact([...packages.keys()], Object.keys(edges));
+  packages.get('cli')!.push('local-api');
   acyclic(packages);
   acyclic(files);
 }
