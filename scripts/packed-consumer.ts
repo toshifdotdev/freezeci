@@ -130,6 +130,8 @@ try {
  const controller = new AbortController();
  controller.abort();
  const requestId = '11111111-1111-4111-8111-111111111111';
+ const study = await client.study.plan({command:'db schema',target:requestId},{signal:controller.signal});
+ if(study.ok || study.exit!==130 || study.problem?.reason!=='cancelled') throw new Error('Expected study to respect cancellation');
  const result = await client.restores.plan(requestId, 'database-only', 0, {
    requestId, signal: controller.signal
  });
@@ -213,6 +215,7 @@ try {
   run(process.execPath, ['consumer.ts']);
   run(process.execPath, ['independent.mts']);
   run(bin('freezeci'), ['--version']);
+  run(bin('freezeci'), ['help', 'db', 'edit']);
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
   console.log(

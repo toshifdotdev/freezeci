@@ -22,7 +22,9 @@
     "dist/interface.js",
     "dist/interface.d.ts",
     "dist/display.js",
-    "dist/display.d.ts"
+    "dist/display.d.ts",
+    "dist/study.js",
+    "dist/study.d.ts"
   ],
   "dependencies": {
     "@freezeci/contracts": "workspace:*",
