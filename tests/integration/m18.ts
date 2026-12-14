@@ -49,6 +49,7 @@ async function execute(plan: Envelope) {
 }
 
 async function journey(project: 'checkout' | 'reservation') {
+  console.log('M18 phase live-capture');
   const capture = unwrap(
     await client.captures.plan({ project, revision, retries: 1, shard: 'compat' }),
   );
@@ -96,6 +97,7 @@ async function journey(project: 'checkout' | 'reservation') {
   );
   assert(cliRead.ok);
   assert.deepEqual(cliRead.data, original);
+  console.log('M18 phase live-restore');
   const restore = () =>
     client.operations.plan({ command: 'restore', target, mode: 'full', idleMinutes: 0 });
   const refused = await client.restores.execute(unwrap(await restore()), {
@@ -135,6 +137,7 @@ async function journey(project: 'checkout' | 'reservation') {
     assert(payload.image === payload.original && /^sha256:[a-f0-9]{64}$/.test(payload.image));
     assert(!baseline.has(payload.image) && images().includes(payload.image));
     owned = payload.image;
+    console.log('M18 phase live-study');
     const unavailable = unwrap(await client.study.plan(action));
     assert.deepEqual(unavailable.action, action);
     const blocked = await client.study.execute(unavailable, {
@@ -169,6 +172,7 @@ async function journey(project: 'checkout' | 'reservation') {
     assert.equal(data.payload.startedFrom, 'captured');
     assert(data.payload.isolated && data.payload.retained === false);
   } finally {
+    console.log('M18 phase live-cleanup');
     process.chdir(install);
     const copy = unwrap(await client.environments.list()).items.find(
       (w) => w.copy === launch.scope,

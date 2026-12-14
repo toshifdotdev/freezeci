@@ -272,8 +272,27 @@ async function exercise(instance: Browser, width: number, height: number) {
       (n, path) => n + gzipSync(assets.read(path)!.body, { level: 9 }).length,
       0,
     );
-    await bar.focus();
-    for (const target of [width > 704 ? 390 : 1440, width]) {
+    const other = width > 704 ? 390 : 1440;
+    const details = page.getByRole('button', { name: 'Open details' });
+    for (const target of [other, width]) {
+      assert(await details.evaluate((el) => document.activeElement === el));
+      await page.setViewportSize({ width: target, height });
+      await page.waitForFunction(
+        (orientation) =>
+          document.querySelector('[role="separator"]')?.getAttribute('aria-orientation') ===
+          orientation,
+        target > 704 ? 'vertical' : 'horizontal',
+      );
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+          ),
+      );
+      assert(await details.evaluate((el) => document.activeElement === el));
+    }
+    await page.keyboard.press('Shift+Tab');
+    for (const target of [other, width]) {
       const previous = await bar.elementHandle();
       assert(previous);
       try {
@@ -287,14 +306,14 @@ async function exercise(instance: Browser, width: number, height: number) {
             orientation,
           vertical ? 'vertical' : 'horizontal',
         );
+        assert(await previous.evaluate((el) => el.isConnected));
         assert(
-          await previous.evaluate(
-            (el) =>
-              el.isConnected &&
-              document.activeElement === el &&
-              el === document.querySelector('[role="separator"]'),
-          ),
+          await previous.evaluate((el) => el === document.querySelector('[role="separator"]')),
         );
+        await page.waitForFunction(
+          () => document.activeElement?.getAttribute('role') === 'separator',
+        );
+        assert(await previous.evaluate((el) => el === document.activeElement));
         const box = await bar.boundingBox();
         assert(
           box &&

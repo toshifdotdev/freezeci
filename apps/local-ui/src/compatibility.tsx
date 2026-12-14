@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Detail as DetailComponent } from './detail';
 import { Button } from '@heroui/react/button';
 import { Group, Panel, Separator } from 'react-resizable-panels';
@@ -56,10 +56,24 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
   const [DetailView, setDetail] = useState<Detail | null>(null);
   const [state, setState] = useState<'ready' | 'loading' | 'error'>('ready');
   const trigger = useRef<HTMLButtonElement>(null);
-  // Change axis in place. Remounting the group discards keyboard focus.
+  // Restore only a divider that was active when the axis changed. Panel
+  // registration can finish after commit. Never take focus from another control.
+  const returnToDivider = useRef(false);
+  useLayoutEffect(() => {
+    if (!returnToDivider.current) return;
+    returnToDivider.current = false;
+    const frame = requestAnimationFrame(() => {
+      if (document.activeElement === document.body && document.hasFocus())
+        document.querySelector<HTMLElement>('[role="separator"]')?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [narrow]);
   useEffect(() => {
     const query = window.matchMedia('(max-width: 44rem)');
-    const update = () => setNarrow(query.matches);
+    const update = () => {
+      returnToDivider.current = document.activeElement?.getAttribute('role') === 'separator';
+      setNarrow(query.matches);
+    };
     update();
     query.addEventListener('change', update);
     return () => query.removeEventListener('change', update);
