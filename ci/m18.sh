@@ -29,8 +29,6 @@ for (const line of lines) {
   if (/^M18 phase (consumer-(install|types|runtime)|intake-(closure|direct|runtimes)|browser-(navigation|shell|palette|dialog|recovery|axe)|live-(capture|restore|study|cleanup))$/.test(line)) notes.add(line);
   if (/^M18 axe (?:color-contrast|aria-[a-z-]{1,40}|label|link-name|button-name|target-size|nested-interactive|bypass|tabindex|role-img-alt)$/.test(line)) notes.add(line);
   if (/^M18 (?:status \d{3} (?:document|stylesheet|script|image|font|xhr|fetch|other)|issue (?:socket attempted|service worker|unexpected page|worker|script error|browser error|asset aborted|forbidden request|upgrade|asset failed)|request (?:foreign|query|rsc|icon|unknown)|policy (?:style|script|connect|img|font|worker)-src(?:-attr|-elem)? (?:inline|eval|other)|view \d{3,4}|initial \d{1,4} \d{1,9}|resources \d{1,9} \d{1,9} \d{1,9})$/.test(line)) notes.add(line);
-  const live = line.match(/\/freezeci-consumer-[A-Za-z0-9]{6}\/live\.ts:(\d{1,6}):\d+/);
-  if (live && files.has('tests/integration/m18.ts')) notes.add('frame tests/integration/m18.ts '+live[1]);
   if (line.startsWith(process.cwd()+'/')) current = line.slice(process.cwd().length+1);
   const rule = line.match(/^\s+(\d{1,6}):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/);
   if (rule && files.has(current)) notes.add('lint '+current+' '+rule[1]+' '+rule[2]);
@@ -118,7 +116,13 @@ case "${1:-}" in
     ;;
   live)
     test "${FREEZECI_M18_LIVE:-}" = true
-    check live with_keyring m18:integration
+    if ! check live with_keyring m18:integration; then
+      # Map only the copied consumer and a bounded line number. Do not print its path.
+      if git ls-files --error-unmatch -- tests/integration/m18.ts >/dev/null 2>&1; then
+        sed -nE 's|^.*/freezeci-consumer-[a-zA-Z0-9]{6}/live\.ts:([0-9]{1,6}):[0-9]+.*$|M18 diagnostic frame tests/integration/m18.ts \1|p' "$work/output" | head -n 4 || true
+      fi
+      exit 1
+    fi
     for profile in checkout reservation; do
       test "$(grep -Fxc "M18 verified $profile" "$work/output")" -eq 1
       printf 'M18 verified %s\n' "$profile"
