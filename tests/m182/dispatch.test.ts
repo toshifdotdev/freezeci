@@ -11,7 +11,7 @@ import { openDispatch } from '../../packages/storage-local/src/developer/dispatc
 import { transaction } from '../../packages/storage-local/src/database.ts';
 import { get, put, type Activity } from '../../packages/storage-local/src/developer/records.ts';
 import { access } from '../../packages/storage-local/src/developer/plans.ts';
-import type { Session } from '../../packages/storage-local/src/ledger.ts';
+import { protect, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 
 // Test-only capture metadata. No import, producer, browser grant or real pin.
@@ -477,11 +477,14 @@ it('Q4 treats foreign signed owners as invisible and rejects inconsistent dispat
     } finally {
       await access(store, true, async (s) => {
         transaction(s.db, () => {
+          // Restore even undecodable rows and rebind the authenticated activity index.
+          const seal = protect(s);
           expect(
             s.db
               .prepare('UPDATE activity SET data=?,proof=? WHERE id=?')
               .run(saved.data, saved.proof, operation).changes,
           ).toBe(1);
+          seal();
         });
         expect(get(s, operation)).toEqual(saved.item);
       });

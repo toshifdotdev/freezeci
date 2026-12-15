@@ -56,7 +56,7 @@ import { verifyCapture } from '../../packages/storage-local/src/evidence.ts';
 import { initialize, library } from '../../packages/storage-local/src/index.ts';
 import { append, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { transaction } from '../../packages/storage-local/src/database.ts';
-import { drift } from '../../packages/storage-local/src/catalog.ts';
+import { drift, update } from '../../packages/storage-local/src/catalog.ts';
 import {
   access,
   validate,
@@ -68,6 +68,7 @@ import {
   type Store,
 } from '../../packages/storage-local/src/developer/plans.ts';
 import {
+  activity,
   events,
   recovery as planRecovery,
   overview,
@@ -90,6 +91,8 @@ import {
   permission,
   reserveRows,
   history,
+  valid,
+  mark,
   checkGrant,
   put,
   get,
@@ -1791,4 +1794,419 @@ it('Q6 preserves checkpoint dependencies, guards build reuse and validates gener
       expect(active(s, copy)).toEqual(current);
     }),
   );
+});
+
+it('Q6 authenticates work identity and fences stale writers before ledger or recovery state changes', async () => {
+  await nativeStore(async (o) => {
+    const first = await publishFixture(o, 'primary');
+    const other = await publishFixture(o, 'separate');
+    const work = { ...modelWork(first), revision: 3 };
+    const final = await access(o, true, async (s) => {
+      const write = (value: Work) => append(s, { type: 'work', value });
+      write(work);
+      const head = s.state.hash;
+      const seq = s.state.seq;
+      const stored = () => s.db.prepare('SELECT head,proof FROM vault').get();
+      const signed = stored();
+      for (const change of [
+        { capture: randomUUID() },
+        { copy: randomUUID(), slot: work.copy },
+        { slot: work.copy },
+        { side: 'retired' },
+        { revision: 2 },
+        { generation: 2 },
+        { owner: randomUUID() },
+        { capture: other },
+        { mode: 'database-only' },
+        { machine: sha('foreign') },
+      ] satisfies Partial<Work>[]) {
+        expect(() => write({ ...work, ...change })).toThrow(/^conflict$/);
+      }
+      const claim = [...s.state.ops.values()][0]!;
+      const bad: Parameters<typeof append>[1][] = [
+        { type: 'exchange', closed: randomUUID() },
+        { type: 'claim', claim },
+        { type: 'claim', claim: { ...claim, nonce: randomUUID() } },
+        { type: 'released', nonce: claim.nonce },
+        { type: 'abort', nonce: randomUUID() },
+      ];
+      for (const e of bad) expect(() => append(s, e)).toThrow(/^conflict$/);
+      expect(() => append(s, { type: 'exchange', directory: 'x'.repeat(1048576) })).toThrow(
+        /^quota$/,
+      );
+      expect(() =>
+        append(s, { type: 'work', value: work }, false, () => {
+          s.db.prepare('UPDATE vault SET head=?').run(sha('raced'));
+        }),
+      ).toThrow(/^conflict$/);
+      expect(stored()).toEqual(signed);
+      expect([s.state.hash, s.state.seq, s.state.work.get(work.copy)]).toEqual([head, seq, work]);
+      expect(s.db.isTransaction).toBe(false);
+      write({ ...work, phase: 'removed' });
+      expect(() => write(work)).toThrow(/^conflict$/);
+      return s.state.hash;
+    });
+    await access(o, false, async (s) => {
+      expect(s.state.hash).toBe(final);
+      expect([...s.state.work.values()]).toEqual([{ ...work, phase: 'removed' }]);
+      expect([...s.state.captures.keys()]).toEqual([first, other]);
+      expect(s.state.pins.size).toBe(0);
+    });
+  });
+});
+
+it('Q8 resolves interrupted work to one specific recovery command and never replays it during inspection', async () => {
+  await nativeStore(async (o) => {
+    const capture = await publishFixture(o, 'interrupted');
+    const work = modelWork(capture);
+    const id = work.operation;
+    const plan = await proposeChange(o, change, id);
+    await expect(planRecovery(o, id)).rejects.toThrow(/^unavailable$/);
+    const inspect = async (expected: object) => {
+      const before = await inventory(o);
+      expect(await planRecovery(o, id)).toEqual(expected);
+      expect(await inventory(o)).toEqual(before);
+    };
+    const write = (value: Work) => access(o, true, async (s) => append(s, { type: 'work', value }));
+    // Commit only synthetic receipt shapes in the disposable store. The
+    // work is never submitted to a daemon or to the effect dispatcher.
+    await access(o, true, async (s) => {
+      start(s, plan, undefined);
+      const row = get(s, id);
+      if (row?.kind !== 'operation') throw Error('missing activity');
+      transaction(s.db, () => put(s, { ...row, scope: work.copy, command: 'restore' }));
+    });
+    await expect(planRecovery(o, id)).rejects.toThrow(/^outcome-unknown$/);
+    const recover = { command: 'env recover', target: work.copy, generation: 1 };
+    await write({ ...work, result: null, phase: 'creating' });
+    await inspect(recover);
+    await write({ ...work, phase: 'attention', result: 'failed' });
+    await inspect(recover);
+    const pending = {
+      id,
+      digest: sha(id),
+      revision: 1,
+      before: sha('before'),
+      after: sha('after'),
+      kind: 'insert',
+    };
+    await write({ ...work, pending });
+    await inspect({ command: 'db reconcile', target: work.copy });
+    await write(work);
+    await expect(planRecovery(o, id)).rejects.toThrow(/^outcome-unknown$/);
+    const slot: Work = {
+      ...work,
+      slot: randomUUID(),
+      side: 'candidate',
+      generation: 2,
+      operation: randomUUID(),
+    };
+    await write(slot);
+    await inspect({ command: 'env reconcile', target: work.copy });
+    await write({ ...slot, phase: 'removed' });
+    await expect(planRecovery(o, id)).rejects.toThrow(/^outcome-unknown$/);
+    await access(o, true, async (s) =>
+      record(s, { id, capture, peak: 128, files: {}, direction: 'import' }),
+    );
+    const storage = { command: 'storage recover', target: id };
+    await inspect(storage);
+    await access(o, true, async (s) => append(s, { type: 'exchange', closed: id }));
+    await inspect(storage);
+    await access(o, false, async (s) => {
+      expect(s.state.settled.get(id)).toBe('aborted');
+      expect(s.state.transfers.size).toBe(0);
+      expect(s.state.work.get(work.copy)).toEqual(work);
+    });
+  });
+});
+
+it('Q5 binds both the cancellation decision and the start transaction to the same current vault and signed owner', async () => {
+  await nativeStore(async (o) => {
+    const p = await proposeChange(o, change, randomUUID());
+    await access(o, true, async (s) => {
+      valid(s, p);
+      for (const forged of [
+        { epoch: p.epoch + 1 },
+        { principal: randomUUID() },
+        { library: randomUUID() },
+        { head: sha('other') },
+      ]) {
+        expect(() => valid(s, { ...p, ...forged })).toThrow(/^conflict$/);
+      }
+      expect(() => valid(s, { ...p, created: Date.now() + 60000 })).toThrow(/^expired$/);
+      expect(() => valid(s, { ...p, expires: Date.now() })).toThrow(/^expired$/);
+      start(s, p, undefined);
+      const row = get(s, p.id);
+      if (row?.kind !== 'operation' || !row.owner) throw Error('missing owner');
+      expect(() => start(s, p, undefined)).toThrow(/^conflict$/);
+      expect(() =>
+        start(s, p, undefined, {
+          digest: p.digest,
+          start: () => {
+            throw Error('entered');
+          },
+          effect: () => {
+            throw Error('executed');
+          },
+        }),
+      ).toThrow(/^conflict$/);
+      const decision = vi.fn();
+      const identity = s.db.prepare('SELECT head,expected,id FROM vault').get()!;
+      // Simulate a second writer between authorization and consumption.
+      // Alter only the disposable database and restore each field before reopening it.
+      for (const field of ['head', 'expected', 'id'] as const) {
+        const update = s.db.prepare('UPDATE vault SET ' + field + '=?');
+        try {
+          update.run(field === 'id' ? randomUUID() : sha('drift'));
+          if (field !== 'expected') expect(() => valid(s, p)).toThrow(/^conflict$/);
+          expect(() => mark(s, p.id, 'cancel', p.digest, decision)).toThrow(/^conflict$/);
+        } finally {
+          update.run(String(identity[field]));
+        }
+      }
+      expect(decision).not.toHaveBeenCalled();
+      expect(history(s)).toEqual([row]);
+      expect(s.state.hash).toBe(p.head);
+    });
+    const before = await inventory(o);
+    expect(await events(o, p.id)).toMatchObject({ status: 'pending', events: [] });
+    await access(o, true, async (s) => {
+      const row = get(s, p.id);
+      if (row?.kind !== 'operation' || !row.owner) throw Error('missing owner');
+      const write = (item: typeof row) => transaction(s.db, () => put(s, item));
+      for (const patch of [
+        { principal: randomUUID() },
+        { library: randomUUID() },
+        { machine: sha('other') },
+        { home: sha('other') },
+      ]) {
+        write({ ...row, owner: { ...row.owner, ...patch } });
+        await expect(events(o, p.id)).rejects.toThrow(/^unavailable$/);
+        expect((await activity(o, 'operation', { project: p.project })).total).toBe(0);
+      }
+      const legacy = { ...row, expires: Date.now() - 1 };
+      delete legacy.owner;
+      write(legacy);
+      expect(await events(o, p.id)).toMatchObject({ status: 'outcome-unknown', events: [] });
+      const raw = Buffer.from(
+        [
+          'freezeci.cursor/1',
+          s.id,
+          sha('watch/' + p.id + '/' + p.digest + '/legacy'),
+          1,
+          Date.now() + 60000,
+        ].join('/'),
+      );
+      const cursor = raw.toString('base64url') + '.' + signature(s.ring.ledger.private, raw);
+      for (const token of [cursor, 'a'.repeat(513)])
+        await expect(events(o, p.id, token)).rejects.toThrow(/^cursor$/);
+      write(row);
+    });
+    expect((await activity(o, 'operation', { project: p.project })).total).toBe(1);
+    expect(await inventory(o)).toEqual(before);
+  });
+});
+
+it('Q4 selects only matching local grants and rejects stale or cross-project watch evidence', async () => {
+  await nativeStore(async (o) => {
+    const p = await proposeChange(o, change, randomUUID());
+    const grant = {
+      kind: 'grant' as const,
+      id: randomUUID(),
+      scope: p.scope,
+      digest: p.digest,
+      command: 'restore',
+      project: p.project,
+      principal: p.principal,
+      created: p.created,
+      expires: p.expires,
+      proof: sha('placeholder'),
+      state: 'active' as const,
+    };
+    await access(o, true, async (s) => {
+      for (const value of [
+        grant,
+        { ...grant, id: randomUUID(), principal: randomUUID() },
+        { ...grant, id: randomUUID(), project: randomUUID() },
+      ])
+        transaction(s.db, () => put(s, value));
+    });
+    const before = await inventory(o);
+    expect((await activity(o, 'grant')).total).toBe(3);
+    expect((await activity(o, 'grant', { project: p.project })).items).toEqual([brief(grant)]);
+    await expect(events(o, grant.id)).rejects.toThrow(/^unavailable$/);
+    await expect(planRecovery(o, grant.id)).rejects.toThrow(/^unavailable$/);
+    expect(await inventory(o)).toEqual(before);
+  });
+});
+
+it('Q5 refuses stale, busy, unverified, inactive and dirty restore states before contacting the daemon', async () => {
+  await nativeStore(async (o) => {
+    const capture = await publishFixture(o, 'restore-guards');
+    const work = modelWork(capture);
+    const service = environments(o);
+    const guard = vi.spyOn(engine, 'docker').mockRejectedValue(Error('unexpected daemon'));
+    try {
+      const changes = (...values: Work[]) =>
+        access(o, true, async (s) => {
+          for (const value of values) append(s, { type: 'work', value });
+          update(s.root, s.state);
+        });
+      const reject = async (action: Exclude<Work['action'], 'restore'>, reason: string) => {
+        const before = await inventory(o);
+        expect(await service.preview({ action, copy: work.copy, generation: 1 })).toEqual({
+          result: 'blocked',
+          reason,
+          ready: false,
+        });
+        expect(await inventory(o)).toEqual(before);
+      };
+      expect(
+        await service.preview({ action: 'restore', capture, mode: 'full', idleMinutes: -1 }),
+      ).toMatchObject({ result: 'blocked', reason: 'mode' });
+      await changes(work);
+      await reject('resume', 'state');
+      await reject('recover', 'state');
+      await reject('idle-stop', 'idle');
+      for (const patch of [
+        { dirty: true },
+        { promoted: true },
+        { verified: false },
+        { result: 'failed' },
+        { phase: 'attention' },
+        { result: null },
+      ] satisfies Partial<Work>[]) {
+        await changes({ ...work, ...patch });
+        await reject('promote', 'authority');
+      }
+      await changes({ ...work, phase: 'stopped', result: 'degraded' });
+      await reject('resume', 'state');
+      await reject('inspect', 'state');
+      await reject('stop', 'state');
+      await changes({ ...work, phase: 'attention' });
+      await reject('stop', 'state');
+      await changes({
+        ...work,
+        pending: {
+          id: randomUUID(),
+          kind: 'insert',
+          before: sha('a'),
+          after: sha('b'),
+          revision: 1,
+          digest: sha('x'),
+        },
+      });
+      await reject('inspect', 'busy');
+      const slot: Work = { ...work, slot: randomUUID(), side: 'candidate', generation: 2 };
+      await changes(work, slot);
+      await reject('remove', 'busy');
+      await changes({ ...slot, phase: 'removed' }, { ...work, phase: 'removed' });
+      await reject('remove', 'stale');
+      expect(guard).not.toHaveBeenCalled();
+    } finally {
+      service.close();
+      guard.mockRestore();
+    }
+  });
+});
+it('Q5 consumes scoped stop and recovery plans on refusal, tamper, cancellation or ledger drift without issuing effects', async () => {
+  await nativeStore(async (o) => {
+    const capture = await publishFixture(o, 'plan-replay');
+    // Only daemon identity is supplied. Real evidence, catalog, plan,
+    // approval and consumption logic must refuse before a Docker effect.
+    const api = vi.spyOn(engine, 'docker').mockImplementation(async (args) => {
+      if (args.join(' ') !== 'info --format {{json .}}') throw Error('unexpected effect');
+      return JSON.stringify({
+        OSType: 'linux',
+        Architecture: 'amd64',
+        ID: 'synthetic',
+        DockerRootDir: '/synthetic',
+      });
+    });
+    const service = environments(o);
+    try {
+      const w = modelWork(capture);
+      const write = async (value: Work) =>
+        access(o, true, async (s) => {
+          append(s, { type: 'work', value });
+          update(s.root, s.state);
+        });
+      const request = { copy: w.copy, generation: 1, action: 'stop' as const };
+      await write(w);
+      expect(await service.preview(request)).toMatchObject({
+        result: 'blocked',
+        reason: 'ownership',
+      });
+      w.machine = await machine();
+      w.manifest = await access(o, false, async (s) => s.state.captures.get(capture)!.manifest);
+      w.revision = 1;
+      w.dirty = true;
+      const target = { ...w, copy: randomUUID() };
+      await write(target);
+      const preview = async (action: 'stop' | 'recover' | 'remove' = 'stop') => {
+        const res = await service.preview({ ...request, copy: target.copy, action });
+        expect(res.result).toBe('preview');
+        if (res.result !== 'preview') throw Error('missing preview');
+        expect(res.plan).toMatchObject({
+          action,
+          copy: target.copy,
+          authenticated: 'signed-ownership-history',
+          mutation: 1,
+          dirty: true,
+          peakBytes: 0,
+          original: 'immutable',
+        });
+        return res.plan;
+      };
+      const before = await inventory(o);
+      const refuse = vi.fn(async () => false);
+      const original = await preview();
+      expect(await service.apply({ ...original, digest: sha('altered') }, refuse)).toMatchObject({
+        reason: 'stale',
+      });
+      expect(await service.apply(original, refuse)).toMatchObject({ reason: 'stale' });
+      expect(await service.apply(await preview(), refuse, AbortSignal.abort())).toMatchObject({
+        result: 'cancelled',
+        reason: 'cancelled',
+      });
+      expect(refuse).not.toHaveBeenCalled();
+      const removal = await preview('remove');
+      expect(removal.effect).toBe('destroy-exact-working-generation');
+      expect(await service.apply(removal, refuse)).toMatchObject({ reason: 'approval' });
+      expect(await service.apply(removal, refuse)).toMatchObject({ reason: 'stale' });
+      expect(refuse).toHaveBeenCalledTimes(1);
+      expect(await inventory(o)).toEqual(before);
+      const stop = await preview();
+      const interrupted: Work = {
+        ...target,
+        phase: 'attention',
+        result: null,
+        originalChecks: [{ name: 'original', status: 'pass', ms: 1, reason: null }],
+      };
+      await write(interrupted);
+      const changed = await inventory(o);
+      expect(
+        await service.apply(
+          stop,
+          async (plan) => plan.digest === stop.digest && plan.operation === stop.operation,
+        ),
+      ).toMatchObject({ reason: 'stale' });
+      expect((await preview('recover')).effect).toBe('preserve-volume-and-stop');
+      expect((await preview()).previous).toBe('attention');
+      expect(await inventory(o)).toEqual(changed);
+      await write({ ...interrupted, deleting: true });
+      expect((await preview('recover')).effect).toBe('destroy-exact-working-generation');
+      await write({ ...target, lastActive: Date.now() - 61000, idleMinutes: 1 });
+      expect(
+        await service.watch(target.copy, 1, refuse, new AbortController().signal),
+      ).toMatchObject({ reason: 'approval' });
+      expect(refuse).toHaveBeenCalledTimes(2);
+      expect(api.mock.calls.every(([args]) => args.join(' ') === 'info --format {{json .}}')).toBe(
+        true,
+      );
+    } finally {
+      service.close();
+      api.mockRestore();
+    }
+  });
 });

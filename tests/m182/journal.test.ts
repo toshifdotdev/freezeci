@@ -1,9 +1,13 @@
 import { expect, it } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import {
+  backup,
+  verifyBackup,
+  protect,
   bootstrap,
   session,
   projectSnapshot,
@@ -433,3 +437,140 @@ it('Q6 keeps verification specific to the ledger key, bytes and signature across
     });
   });
 });
+
+it('Q4 refuses mismatched vault identities, ledger holes and corrupt rows before any projection is observed', async () => {
+  await vault(async (open) => {
+    await open(async (s) => {
+      const effect = { type: 'exchange' as const, trust: { scope: sha('scoped'), allowed: true } };
+      append(s, effect);
+      const head = s.state.hash;
+      let seen = 0;
+      const read = () =>
+        projectSnapshot(s.root, 'disposable', (view) => {
+          seen++;
+          return { hash: view.state.hash, trusted: [...view.state.trusted] };
+        });
+      const expected = { hash: head, trusted: [effect.trust.scope] };
+      expect(await read()).toEqual(expected);
+      const fault = async (change: () => void, restore: () => void, reason: string) => {
+        const n = seen;
+        try {
+          change();
+          await expect(read()).rejects.toMatchObject({ reason });
+          expect(seen).toBe(n);
+        } finally {
+          restore();
+        }
+        expect(await read()).toEqual(expected);
+      };
+      const row = s.db.prepare('SELECT * FROM vault').get()!;
+      for (const [field, value, reason] of [
+        ['owner', -1, 'denied'],
+        ['provider', 'invalid', 'denied'],
+        ['sealed', null, 'denied'],
+        ['expected', sha('other'), 'backup-stale'],
+        ['proof', 'invalid', 'untrusted'],
+      ] as const) {
+        const update = s.db.prepare('UPDATE vault SET ' + field + '=?');
+        await fault(
+          () => update.run(value),
+          () => update.run(row[field]!),
+          reason,
+        );
+      }
+      await fault(
+        () => s.db.exec('PRAGMA user_version=2'),
+        () => s.db.exec('PRAGMA user_version=1'),
+        'unsupported',
+      );
+      const signed = s.db.prepare('SELECT * FROM ledger WHERE seq=1').get()!;
+      const reset = () =>
+        s.db.prepare('INSERT INTO ledger VALUES(?,?,?)').run(1, signed.data!, signed.sig!);
+      await fault(() => s.db.exec('DELETE FROM ledger WHERE seq=1'), reset, 'corrupt');
+      await fault(
+        () => s.db.exec('UPDATE ledger SET seq=2'),
+        () => s.db.exec('UPDATE ledger SET seq=1'),
+        'corrupt',
+      );
+      const data = s.db.prepare('UPDATE ledger SET data=? WHERE seq=1');
+      for (const value of [null, 'x'.repeat(1048577), '{}'])
+        await fault(
+          () => data.run(value),
+          () => data.run(signed.data!),
+          value === '{}' ? 'untrusted' : 'corrupt',
+        );
+      await expect(projectSnapshot(s.root, 'disposable', async () => true)).rejects.toMatchObject({
+        reason: 'denied',
+      });
+      expect(await read()).toEqual(expected);
+      expect(() => backup(s, randomUUID())).toThrow(/^denied$/);
+      expect(() => verifyBackup(s, '../untrusted')).toThrow(/^unsafe$/);
+      expect(() => verifyBackup(s, randomUUID())).toThrow(/^missing-key$/);
+      expect(s.db.isTransaction).toBe(false);
+    });
+  });
+});
+it('Q6 detects missing or raced vault proofs inside activity transactions and rolls back without resealing', async () => {
+  await vault(async (open) => {
+    await open((s) => {
+      const item = sample(s);
+      transaction(s.db, () => put(s, item));
+      const original = s.db.prepare('SELECT proof FROM vault').get();
+      for (const query of ['DELETE FROM vault', "UPDATE vault SET proof='tampered'"]) {
+        expect(() =>
+          transaction(s.db, () => {
+            s.db.exec(query);
+            protect(s);
+          }),
+        ).toThrow(/^untrusted$/);
+      }
+      expect(() =>
+        transaction(s.db, () => {
+          const seal = protect(s);
+          s.db.exec("UPDATE vault SET proof='tampered'");
+          seal();
+        }),
+      ).toThrow(/^conflict$/);
+      expect(() =>
+        transaction(s.db, () => {
+          s.db.exec(
+            "WITH RECURSIVE batch(v) AS (SELECT 1 UNION ALL SELECT v+1 FROM batch WHERE v<4096) INSERT INTO activity SELECT 'test-'||v,'{}','placeholder' FROM batch",
+          );
+          protect(s);
+        }),
+      ).toThrow(/^quota$/);
+      expect(s.db.prepare('SELECT proof FROM vault').get()).toEqual(original);
+      expect(history(s)).toEqual([item]);
+      expect(s.db.isTransaction).toBe(false);
+    });
+    expect(await open((s) => capacity(s))).toEqual({ entries: 1, outstanding: 1 });
+  });
+});
+
+it('Q8 exercises installation, interrupted links, rollback and unsafe workspaces in an isolated project and home', () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-setup-'));
+  try {
+    const home = join(root, 'home'),
+      cwd = join(root, 'project');
+    for (const dir of [home, cwd]) mkdirSync(dir, { mode: 0o700 });
+    const child = spawnSync(
+      process.execPath,
+      ['--experimental-strip-types', resolve('tests/m182/journal-child.ts')],
+      {
+        cwd,
+        env: { HOME: home },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        encoding: 'utf8',
+        timeout: 15000,
+        maxBuffer: 16384,
+      },
+    );
+    expect(child.error).toBeUndefined();
+    expect(child.signal).toBeNull();
+    expect(child.status).toBe(0);
+    expect(child.stdout).toBe('recovered');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
+}, 20000);
