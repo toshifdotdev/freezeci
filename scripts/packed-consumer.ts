@@ -283,6 +283,13 @@ try {
     bare(dir);
     companion = mkdtempSync(join(temp, 'freezeci-paired-'));
     paired(companion, dir, local, external);
+    if (process.argv[2] === '--m182-pair') {
+      execFileSync(process.execPath, [resolve('ci/m182-ports.mts'), '--installed'], {
+        cwd: companion,
+        stdio: 'inherit',
+        timeout: 60000,
+      });
+    }
     if (process.argv[2] === '--m182-live') {
       assert.equal(process.env.FREEZECI_M182_LIVE, 'true');
       const target = join(companion, 'live.ts');

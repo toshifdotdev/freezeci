@@ -45,6 +45,7 @@ function inspect(line: string) {
 let current = '';
 const allowed = [
   /^M182 ports verified$/,
+  /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
@@ -196,6 +197,7 @@ try {
       }
       once(/^M182 recovery cuts 9 writers 2 races 2 cleanup 1$/, 2);
     }
+    if (label === 'consumer') once(/^M182 consumer ports verified$/);
     if (label === 'ports') once(/^M182 ports verified$/);
     if (label === 'mutation') once(/^M182 mutation killed 10 total 10$/);
     if (label === 'coverage') {

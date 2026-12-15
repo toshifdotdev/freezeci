@@ -16,7 +16,8 @@ import {
   readFileSync,
   lstatSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { createRequire } from 'node:module';
 
 const { GITHUB_SHA: sha, GITHUB_RUN_ID: id } = process.env;
 assert(
@@ -37,7 +38,42 @@ assert.equal(realpathSync(root), root);
 assert.equal(readFileSync(join(root, '.owned'), 'utf8').trim(), sha);
 assert.equal(lstatSync(root).uid, process.getuid!());
 assert.equal(lstatSync(root).mode & 0o777, 0o700);
-if (process.argv.length === 2) {
+// Exercise exactly the public entries of the existing offline paired install.
+// Never instrument the installed tree. Its result earns no coverage credit.
+const installed = process.argv[2] === '--installed';
+const slot = installed ? 3 : 2;
+assert(process.argv.length === slot || process.argv.length === slot + 1);
+const cwd = process.cwd();
+if (installed) {
+  const dir = lstatSync(cwd);
+  assert(
+    dirname(cwd) === join(root, 'tmp') && /^freezeci-paired-[A-Za-z0-9]{6}$/.test(basename(cwd)),
+  );
+  assert(dir.isDirectory() && dir.uid === process.getuid!() && (dir.mode & 0o777) === 0o700);
+  assert.equal(realpathSync(cwd), cwd);
+  assert.equal(JSON.parse(readFileSync(join(cwd, 'package.json'), 'utf8')).name, 'paired-consumer');
+}
+function entry(pkg: 'storage-local' | 'sdk' | 'cli') {
+  const file = pkg === 'cli' ? 'commands.js' : 'index.js';
+  const built = join(
+    import.meta.dirname,
+    '..',
+    pkg === 'cli' ? 'apps' : 'packages',
+    pkg,
+    'dist',
+    file,
+  );
+  if (!installed) return built;
+  const name = '@freezeci/' + pkg;
+  const path = join(cwd, 'node_modules', name, 'dist', file);
+  assert.equal(createRequire(join(cwd, 'package.json')).resolve(name), path);
+  assert.equal(realpathSync(path), path);
+  const stat = lstatSync(path);
+  assert(stat.isFile() && stat.nlink === 1 && stat.uid === process.getuid!());
+  assert(readFileSync(built).equals(readFileSync(path)));
+  return path;
+}
+if (process.argv.length === slot) {
   const dir = mkdtempSync(join(root, 'ports-'));
   const owned = lstatSync(dir);
   assert(owned.isDirectory() && owned.uid === process.getuid!() && (owned.mode & 0o777) === 0o700);
@@ -57,24 +93,28 @@ if (process.argv.length === 2) {
     // Explicit offset leaves the inherited descriptor at byte zero.
     assert.equal(writeSync(fd, seed, 0, seed.length, 0), 32);
     seed.fill(0);
-    const probe = spawnSync(process.execPath, [import.meta.filename, dir], {
-      stdio: ['ignore', 'pipe', 'pipe', fd],
-      timeout: 45000,
-      maxBuffer: 65536,
-      encoding: 'utf8',
-      env: {
-        HOME: dir,
-        PATH: '/usr/bin:/bin',
-        LANG: 'C.UTF-8',
-        RUNNER_ENVIRONMENT: 'github-hosted',
-        GITHUB_RUN_ATTEMPT: '1',
-        GITHUB_REPOSITORY_ID: '1494777878',
-        GITHUB_SHA: sha,
-        GITHUB_RUN_ID: id,
-        FREEZECI_APPROVED_SHA: sha,
-        GITHUB_WORKFLOW_REF: process.env.GITHUB_WORKFLOW_REF,
+    const probe = spawnSync(
+      process.execPath,
+      [import.meta.filename, ...(installed ? ['--installed'] : []), dir],
+      {
+        stdio: ['ignore', 'pipe', 'pipe', fd],
+        timeout: 45000,
+        maxBuffer: 65536,
+        encoding: 'utf8',
+        env: {
+          HOME: dir,
+          PATH: '/usr/bin:/bin',
+          LANG: 'C.UTF-8',
+          RUNNER_ENVIRONMENT: 'github-hosted',
+          GITHUB_RUN_ATTEMPT: '1',
+          GITHUB_REPOSITORY_ID: '1494777878',
+          GITHUB_SHA: sha,
+          GITHUB_RUN_ID: id,
+          FREEZECI_APPROVED_SHA: sha,
+          GITHUB_WORKFLOW_REF: process.env.GITHUB_WORKFLOW_REF,
+        },
       },
-    });
+    );
     if (probe.status !== 0) {
       const frame = /ci\/m182-ports\.mts:(\d{1,5}):(\d{1,4})/.exec(probe.stderr ?? '');
       if (frame) console.log('ci/m182-ports.mts:' + frame[1] + ':' + frame[2]);
@@ -94,15 +134,14 @@ if (process.argv.length === 2) {
     rmSync(dir, { recursive: true, force: true });
     assert(!existsSync(dir));
   }
-  console.log('M182 ports verified');
+  console.log(installed ? 'M182 consumer ports verified' : 'M182 ports verified');
 } else {
-  const dir = process.argv[2]!;
+  const dir = process.argv[slot]!;
   assert(dir === process.env.HOME && dir.startsWith(root + '/ports-') && realpathSync(dir) === dir);
   const home = join(dir, 'vault');
-  const { withProvider } = await import('../packages/storage-local/dist/index.js');
-  const { openLocal, unwrap, FreezeError, Envelope, Response } =
-    await import('../packages/sdk/dist/index.js');
-  const { command } = await import('../apps/cli/dist/commands.js');
+  const { withProvider } = await import(entry('storage-local'));
+  const { openLocal, unwrap, FreezeError, Envelope, Response } = await import(entry('sdk'));
+  const { command } = await import(entry('cli'));
   await withProvider('headless', async () => {
     const sdk = openLocal({ home, provider: 'headless' });
     const cli = async (...args: string[]) => {
@@ -188,6 +227,39 @@ if (process.argv.length === 2) {
       assert.deepEqual((copy.data as { result: unknown }).result, done);
       const watched = await cli('operation', 'watch', plan.id);
       assert.deepEqual((watched.data as { events: unknown }).events, watch);
+      // Resume from the first notice without repeating the decision. A
+      // cursor cannot be edited, reused for the list, or swapped across views.
+      const cursor = shown.cursors[0];
+      const suffix = watch.slice(1);
+      const resumed = await cli('operation', 'watch', plan.id, '--cursor', cursor);
+      assert(resumed.ok);
+      assert.deepEqual(resumed.data.events, suffix);
+      const tail = unwrap(await sdk.operations.show(plan.id, {}, cursor));
+      assert.deepEqual(tail.events, suffix);
+      assert.deepEqual(tail.result, done);
+      const empty = unwrap(await sdk.operations.show(plan.id, {}, shown.cursor));
+      assert.deepEqual(empty.events, []);
+      assert.deepEqual(empty.result, done);
+      const invalid = cursor.slice(0, -1) + (cursor.endsWith('0') ? '1' : '0');
+      for (const r of [
+        await cli('operation', 'show', plan.id, '--cursor', invalid),
+        await sdk.operations.show(plan.id, {}, invalid),
+        await sdk.operations.list({ cursor }),
+        await sdk.investigations.list({ cursor }),
+      ]) {
+        assert.equal(r.problem?.reason, 'cursor');
+        assert.equal(r.exit, 2);
+        assert.equal(r.data, null);
+      }
+      for (const r of [
+        await cli('operation', 'recover', plan.id),
+        await sdk.operations.recover(plan.id),
+      ]) {
+        assert.equal(r.problem?.reason, 'already-finished');
+        assert.equal(r.exit, 6);
+      }
+      assert.deepEqual(unwrap(await sdk.operations.show(plan.id)).result, done);
+      assert.equal(prompts, 1);
       const policy = unwrap(await sdk.storage.retention());
       assert.equal(policy.days, 12);
       assert.deepEqual((await cli('storage', 'retention')).data, policy);
