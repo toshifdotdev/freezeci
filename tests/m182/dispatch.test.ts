@@ -697,3 +697,81 @@ it('Q4 blocks signed claims with a crossed action, digest, operation, owner, tar
     expect(await audit()).toEqual(before);
   }
 });
+
+it('Q4 rejects each changed queue binding before the native start guard and preserves the signed queue', async () => {
+  const { native, store, pin, before, audit } = await create();
+  const ticket = await native.prepare(pin);
+  const id = ticket.request.operation;
+  const expected = await ticket.claim(true, () => {});
+  const queued = await access(store, false, async (s) => get(s, id));
+  if (queued?.kind !== 'operation' || !queued.dispatch) throw Error('queue');
+  const write = (row: Activity) =>
+    access(store, true, async (s) => transaction(s.db, () => put(s, row)));
+  const guard = vi.fn(() => {
+    throw Error('stop before effect');
+  });
+  for (const field of [
+    'binding',
+    'scope',
+    'actor',
+    'session',
+    'digest',
+    'command',
+    'cancel',
+    'envelopeDigest',
+  ] as const) {
+    const row = structuredClone(queued);
+    if (field === 'command') row.command = 'unpin';
+    else if (field === 'cancel') row.cancel = true;
+    else if (field === 'envelopeDigest') row.digest = '1'.repeat(64);
+    else row.dispatch![field] = field === 'session' ? randomUUID() : '0'.repeat(64);
+    await write(row);
+    await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard.mock.calls.length).toBe(0);
+    const retained = await access(store, false, async (s) => get(s, id));
+    expect(retained).toEqual(row);
+    expect(await audit()).toEqual(before);
+    await write(queued);
+    expect(await native.lookup(ticket.request, pin.session)).toEqual(expected);
+  }
+  await expect(ticket.start(guard)).rejects.toThrow(/^stop before effect$/);
+  expect(guard).toHaveBeenCalledOnce();
+  expect((await native.read(id)).status).toEqual(expected);
+  await ticket.withdraw();
+  expect((await native.read(id)).status).toMatchObject({
+    state: 'abandoned',
+    receipt: { result: 'cancelled' },
+  });
+  expect(await audit()).toEqual(before);
+});
+it('Q4 refuses changed stream, operation and stage on authenticated activity rows without publishing the invalid event', async () => {
+  const { store, native, before, audit, operation: id } = await interrupted();
+  const original = await native.read(id);
+  const row = await access(store, false, async (s) => get(s, id));
+  if (
+    row?.kind !== 'operation' ||
+    !row.dispatch ||
+    row.events.length !== 1 ||
+    row.events[0]!.stage !== 'authorized' ||
+    row.result
+  )
+    throw Error('start missing');
+  const write = (next: Activity) =>
+    access(store, true, async (s) => transaction(s.db, () => put(s, next)));
+  for (const patch of [
+    { stream: randomUUID() },
+    { operation: randomUUID() },
+    { stage: 'planning' },
+  ]) {
+    const damaged = structuredClone(row);
+    Object.assign(damaged.events[0]!, patch);
+    await write(damaged);
+    try {
+      await expect(native.read(id)).rejects.toMatchObject({ reason: 'untrusted' });
+    } finally {
+      await write(row);
+    }
+    expect(await native.read(id)).toEqual(original);
+  }
+  expect(await audit()).toEqual(before);
+});

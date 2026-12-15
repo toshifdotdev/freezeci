@@ -18,7 +18,11 @@ import {
   type Target,
 } from '../../packages/storage-local/src/capture/profile.ts';
 import { active } from '../../packages/storage-local/src/lab/generations.ts';
-import { reviewStudy, resources } from '../../packages/storage-local/src/lab/operations.ts';
+import {
+  reviewStudy,
+  resources,
+  investigate,
+} from '../../packages/storage-local/src/lab/operations.ts';
 import {
   dependents,
   reduceStudy,
@@ -70,7 +74,13 @@ import {
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fresh, sha, signature, validateRing } from '../../packages/storage-local/src/keys.ts';
-import { block, plaintext, store, verifyObject } from '../../packages/storage-local/src/objects.ts';
+import {
+  promote,
+  block,
+  plaintext,
+  store,
+  verifyObject,
+} from '../../packages/storage-local/src/objects.ts';
 import fc from 'fast-check';
 import {
   Manifest,
@@ -3297,4 +3307,331 @@ it('Q4 blocks launch on daemon, snapshotter, host, Compose or free-space drift w
     rmSync(root, { recursive: true, force: true });
     expect(existsSync(root)).toBe(false);
   }
+});
+
+it('Q6 rejects corrupt object streams and reclaims only the still-owned private staging inode', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fz-stream-'));
+  const stage = join(root, 'staging'),
+    objects = join(root, 'objects');
+  try {
+    mkdirSync(stage, { mode: 0o700 });
+    mkdirSync(objects, { mode: 0o700 });
+    const ring = fresh();
+    const payload = Buffer.alloc(block, 7);
+    const spec = {
+      role: 'image',
+      component: randomUUID(),
+      scope: 'fixture',
+      hash: sha(payload),
+      size: block,
+    };
+    async function* chunks(...blocks: Uint8Array[]) {
+      yield* blocks;
+    }
+    for (const [parts, reason] of [
+      [[], 'incomplete'],
+      [[Buffer.alloc(0)], 'corrupt'],
+      [[Buffer.alloc(block + 1)], 'corrupt'],
+      [[payload, Buffer.from('x')], 'corrupt'],
+      [[null as unknown as Uint8Array], 'corrupt'],
+    ] as const) {
+      await expect(
+        store(root, ring, spec, chunks(...parts), randomUUID(), true),
+      ).rejects.toMatchObject({ reason });
+      expect(readdirSync(stage)).toEqual([]);
+    }
+    for (const state of ['unlinked', 'replaced', 'shared']) {
+      const op = randomUUID(),
+        alias = join(root, 'alias');
+      const expected = Buffer.from('other writer');
+      await expect(
+        store(root, ring, spec, chunks(Buffer.alloc(0)), op, true, (_, name) => {
+          const path = join(stage, op + '-' + name);
+          if (state === 'shared') linkSync(path, alias);
+          else {
+            unlinkSync(path);
+            if (state === 'replaced') writeFileSync(path, expected, { flag: 'wx', mode: 0o600 });
+          }
+        }),
+      ).rejects.toMatchObject({ reason: 'corrupt' });
+      const names = readdirSync(stage);
+      expect(names.length).toBe(state === 'unlinked' ? 0 : 1);
+      if (names.length) {
+        const path = join(stage, names[0]!);
+        expect(readFileSync(path)).toEqual(state === 'replaced' ? expected : Buffer.alloc(0));
+        if (state === 'shared') {
+          expect(existsSync(alias)).toBe(true);
+          unlinkSync(alias);
+        }
+        unlinkSync(path);
+      }
+    }
+    for (const bad of [payload.subarray(1), Buffer.alloc(block, 8)]) {
+      const op = randomUUID();
+      await expect(store(root, ring, spec, chunks(bad), op)).rejects.toMatchObject({
+        reason: 'corrupt',
+      });
+      const names = readdirSync(stage);
+      expect(names).toHaveLength(1);
+      expect(names[0]!.startsWith(op + '-')).toBe(true);
+      unlinkSync(join(stage, names[0]!));
+    }
+    const op = randomUUID(),
+      entry = await store(root, ring, spec, chunks(payload), op);
+    const src = join(stage, op + '-' + entry.file),
+      dst = join(objects, entry.file);
+    writeFileSync(dst, 'preserve', { flag: 'wx', mode: 0o600 });
+    expect(() => promote(root, entry, op)).toThrow(/^conflict$/);
+    expect(readFileSync(dst, 'utf8')).toBe('preserve');
+    expect(() => verifyObject(root, ring, { ...entry, wire: sha('wrong') }, src)).toThrow(
+      /^corrupt$/,
+    );
+    expect(() => verifyObject(root, ring, entry, src)).not.toThrow();
+    expect(readFileSync(dst, 'utf8')).toBe('preserve');
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+    expect(existsSync(root)).toBe(false);
+  }
+});
+it('Q8 preserves child failure and recovery advice without surfacing private diagnostic text', () => {
+  const id = randomUUID(),
+    target = randomUUID();
+  const receipt = { schema: 'freezeci.study/1' as const, target, issue: 'provenance', payload: {} };
+  for (const [exit, code] of [
+    [{ kind: 'exit', code: 21 }, 21],
+    [{ kind: 'signal', signal: 'SIGTERM' }, 143],
+    [{ kind: 'signal', signal: 'unknown' }, 130],
+  ] as const) {
+    const value = { ...receipt, payload: { exit } };
+    expect(outcomeOf('rerun', id, value)).toMatchObject({
+      exit: code,
+      ok: false,
+      status: 'failed',
+      data: value,
+      problem: {
+        reason: 'provenance',
+        changed: 'possible',
+        recovery: true,
+        next: expect.stringContaining('Restore the reviewed checkout'),
+      },
+    });
+    expect(outcomeOf('rerun', id, { ...value, issue: null })).toMatchObject({
+      exit: code,
+      status: 'complete',
+      ok: true,
+    });
+  }
+  const recovery = outcomeOf('rerun', id, { ...receipt, issue: 'receipt-recovery' });
+  expect(recovery.status).toBe('degraded');
+  expect(recovery.problem?.next).toContain('freezeci env resources');
+  for (const [command, reason, next] of [
+    ['list', 'unavailable', 'Preview freezeci storage init'],
+    ['operation apply', 'denied', 'unspent grant'],
+    ['inspect', 'ambiguous', 'choose an exact ID'],
+  ] as const) {
+    const result = failure(command, id, new PackagedRejection(reason));
+    expect(result.problem).toMatchObject({
+      reason,
+      original: 'unchanged',
+      changed: 'none',
+      next: expect.stringContaining(next),
+    });
+  }
+  for (const [error, reason] of [
+    [Object.assign(Error('private message'), { code: 'EACCES' }), 'unavailable'],
+    [new PackagedRejection('malformed-document'), 'usage'],
+    [new PackagedRejection('private message'), 'internal'],
+    ['private message', 'internal'],
+    [Error('private message'), 'internal'],
+  ] as const) {
+    const result = failure('operation show', id, error);
+    expect(result.problem?.reason).toBe(reason);
+    expect(JSON.stringify(result)).not.toContain('private message');
+  }
+});
+it('Q8 returns the retained recovery target after interruption without starting another study', async () => {
+  await nativeStore(async (o) => {
+    const original = await inventory(o);
+    await access(o, false, async (s) => {
+      const w = modelCapture(s, projects.checkout);
+      const { copy: target, capture } = w;
+      const id = randomUUID();
+      const action = {
+        command: 'rerun' as const,
+        target,
+        from: 'clean' as const,
+        browser: 'chromium' as const,
+      };
+      const stop = vi.fn(() => {
+        throw new NativeError('denied');
+      });
+      const context = {
+        s,
+        id,
+        expires: Date.now() + 300000,
+        digest: sha(id),
+        action,
+        signal: new AbortController().signal,
+        check: stop,
+      };
+      expect(await investigate(context)).toEqual({
+        schema: 'freezeci.study/1',
+        target,
+        issue: 'denied',
+        payload: { classification: 'unable-to-run' },
+      });
+      expect(await investigate({ ...context, signal: AbortSignal.abort() })).toMatchObject({
+        issue: 'cancelled',
+        payload: { classification: 'interrupted' },
+      });
+      expect(stop).toHaveBeenCalledTimes(2);
+      const slot = randomUUID();
+      const other = modelCapture(s, projects.reservation);
+      other.phase = 'attention';
+      other.sealed = false;
+      const unrelated = randomUUID();
+      s.state.work.set(unrelated, {
+        ...other,
+        operation: randomUUID(),
+        slot: unrelated,
+        side: 'candidate',
+      });
+      s.state.work.set(slot, {
+        ...w,
+        slot,
+        copy: id,
+        side: 'temporary',
+        generation: 1,
+        operation: id,
+        owner: randomUUID(),
+      });
+      s.state.notes.set(id, {
+        id,
+        copy: target,
+        capture,
+        generation: 1,
+        revision: 0,
+        kind: 'experiment',
+        at: Date.now(),
+        fields: {
+          classification: 'matching-failure',
+          exit: { kind: 'exit', code: 1 },
+          view: 'test',
+        },
+      });
+      const retained = await investigate(context);
+      expect(retained.issue).toBe('receipt-recovery');
+      expect(retained.payload).toMatchObject({
+        active: { copy: target, generation: 1 },
+        recovery: 'env reconcile',
+        classification: 'matching-failure',
+        exit: { kind: 'exit', code: 1 },
+        view: 'test',
+        retained: true,
+        residuals: [{ copy: id, generation: 1, role: 'temporary' }],
+      });
+      expect(JSON.stringify(retained)).not.toContain(other.copy);
+      expect(resources(s)).toContainEqual(
+        expect.objectContaining({
+          copy: other.copy,
+          ownership: 'unconfirmed',
+          next: 'env recover',
+        }),
+      );
+      expect(stop).toHaveBeenCalledTimes(3);
+      s.state.work.delete(slot);
+      s.state.notes.delete(id);
+      const pending = randomUUID();
+      w.pending = {
+        id: pending,
+        digest: sha('pending'),
+        revision: 1,
+        before: sha('old'),
+        after: sha('new'),
+        kind: 'update',
+      };
+      const failed = await investigate({ ...context, action: { command: 'db history', target } });
+      expect(failed).toMatchObject({
+        issue: 'receipt-recovery',
+        payload: {
+          active: { copy: target, pendingEdit: pending },
+          residuals: [],
+          recovery: 'db reconcile',
+        },
+      });
+      expect(w.pending.id).toBe(pending);
+      expect(stop).toHaveBeenCalledTimes(3);
+      expect(s.state.ops.size).toBe(0);
+    });
+    expect(await inventory(o)).toEqual(original);
+  });
+});
+it('Q6 identifies an interrupted reset by its safety checkpoint and rejects a checkpoint for another mode or capture', async () => {
+  await nativeStore(async (o) => {
+    const original = await inventory(o);
+    await access(o, false, async (s) => {
+      const w = modelCapture(s, projects.checkout);
+      const id = randomUUID(),
+        target = w.copy;
+      const cp: Snapshot = {
+        schema: 'freezeci.checkpoint/1',
+        id,
+        library: s.id,
+        label: 'before-reset',
+        capture: w.capture,
+        manifest: w.manifest,
+        machine: w.machine,
+        profile: w.profile,
+        facts: sha('facts'),
+        image: sha('image'),
+        source: { copy: target, generation: 1, revision: 0, operation: id, checkpoint: null },
+        epoch: 1,
+        mode: 'full',
+        configuration: sha('config'),
+        bytes: 64,
+        seal: 'a'.repeat(128),
+        digest: sha('model'),
+        build: null,
+        created: Date.now(),
+        omissions: [],
+      };
+      const plan = () =>
+        reviewStudy(s, { command: 'env reset', target, source: id, loss: 'discard' }, randomUUID());
+      for (const drift of [{ capture: randomUUID() }, { mode: 'database-only' as const }]) {
+        s.state.snapshots.set(id, { ...cp, ...drift });
+        expect(plan).toThrow(/^profile$/);
+      }
+      s.state.snapshots.set(id, structuredClone(cp));
+      expect(plan().details.destination).toMatchObject({ copy: target, generation: 2 });
+      expect(
+        reviewStudy(s, { command: 'app prepare', target }, randomUUID()).details.effects,
+      ).toContain('no network');
+      w.operation = id;
+      const check = vi.fn(() => {
+        throw new NativeError('denied');
+      });
+      const result = await investigate({
+        s,
+        id,
+        expires: Date.now() + 300000,
+        digest: sha(id),
+        signal: AbortSignal.abort(),
+        check,
+        action: { command: 'env reset', target, source: 'original', loss: 'safety' },
+      });
+      expect(result).toMatchObject({
+        issue: 'receipt-recovery',
+        payload: {
+          safety: id,
+          recovery: 'env reconcile',
+          active: { generation: 1, operation: id },
+          residuals: [],
+        },
+      });
+      expect(check).toHaveBeenCalledOnce();
+      expect(s.state.snapshots.get(id)).toEqual(cp);
+      expect(s.state.ops.size).toBe(0);
+    });
+    expect(await inventory(o)).toEqual(original);
+  });
 });
