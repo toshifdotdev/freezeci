@@ -9,7 +9,10 @@ import { prepareEdit } from '../../packages/storage-local/src/lab/edits.ts';
 import { browse, compare } from '../../packages/storage-local/src/lab/explorer.ts';
 import { type Work } from '../../packages/storage-local/src/restore/types.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
-import { verifyHeader } from '../../packages/storage-local/src/restore/eligibility.ts';
+import { ArchiveCheck } from '../../packages/storage-local/src/capture/archive.ts';
+import * as engine from '../../packages/storage-local/src/capture/process.ts';
+import { inventory as verifyInventory } from '../../packages/storage-local/src/restore/resources.ts';
+import { machine, verifyHeader } from '../../packages/storage-local/src/restore/eligibility.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { StorageError as NativeError } from '../../packages/storage-local/src/errors.ts';
 import { expect, it, vi } from 'vitest';
@@ -1087,4 +1090,256 @@ it('Q4 requires the exact reviewed database header and profile schema before imp
       verifyHeader(Buffer.concat([dump, Buffer.from('CREATE EXTENSION unapproved')]), p),
     ).toThrow(/^extensions$/);
   }
+});
+
+function imageRecord(name: string, payload: Buffer, type = '0') {
+  const h = Buffer.alloc(512);
+  h.write(name);
+  h.write('0000444', 100);
+  h.write('0001750', 108);
+  h.write('0001750', 116);
+  h.write(payload.length.toString(8).padStart(11, '0'), 124);
+  h.write(type, 156);
+  h.fill(32, 148, 156);
+  h.write(
+    h
+      .reduce((n, x) => n + x, 0)
+      .toString(8)
+      .padStart(6, '0') + '\0 ',
+    148,
+  );
+  return Buffer.concat([h, payload, Buffer.alloc((512 - (payload.length % 512)) % 512)]);
+}
+it('Q4 validates segmented OCI blob hashes, member boundaries and zero padding before accepting the next header', () => {
+  const body = Buffer.from('synthetic image layer');
+  const name = 'blobs/sha256/' + sha(body);
+  const blob = imageRecord(name, body);
+  const dir = imageRecord('blobs/sha256/', Buffer.alloc(0), '5');
+  const index = imageRecord('index.json', Buffer.from('{}'));
+  const split = (input: Buffer, step: number) => {
+    const parser = new ArchiveCheck();
+    for (let n = 0; n < input.length; n += step) parser.push(input.subarray(n, n + step));
+    return parser;
+  };
+  for (const step of [1, 31, 511, 512, 513, 4096]) {
+    const parser = split(Buffer.concat([dir, blob, index]), step);
+    expect(() => parser.push(blob)).toThrow(/^archive$/);
+    for (const offset of [0, 512, 512 + body.length, 1023]) {
+      const damaged = Buffer.from(blob);
+      damaged[offset] = damaged[offset]! ^ 1;
+      expect(() => split(damaged, step)).toThrow(/^archive$/);
+    }
+    expect(() => split(Buffer.concat([blob, Buffer.alloc(1024), index]), step)).toThrow(
+      /^archive$/,
+    );
+  }
+});
+it('Q4 refuses OCI members outside the reviewed shape even with a valid header checksum', () => {
+  const tiny = Buffer.from('{}');
+  for (const record of [
+    imageRecord('index.json', tiny, '2'),
+    imageRecord('../index.json', tiny),
+    imageRecord('blobs/sha256/', tiny, '5'),
+    imageRecord('blobs/sha256/' + sha('other'), tiny),
+    imageRecord('oci-layout', Buffer.alloc(0)),
+    imageRecord('manifest.json\0extra', tiny),
+    imageRecord('nested/', Buffer.alloc(0), '5'),
+  ])
+    expect(() => new ArchiveCheck().push(record)).toThrow(/^archive$/);
+});
+
+// Replay only the process boundary. The inventory, policy, machine binding,
+// generation marker and isolation decisions run through the real verifier.
+async function inspectModel(check: (ctx: ReturnType<typeof resourceModel>) => Promise<void>) {
+  const ctx = resourceModel();
+  const { w, db, app, vol, info, mark, external } = ctx;
+  const call = vi.spyOn(engine, 'docker').mockImplementation(async (args) => {
+    const arg = args.join(' ');
+    if (arg === 'info --format {{json .}}') return JSON.stringify(info);
+    if (arg === 'ps -aq --no-trunc --filter label=io.freezeci.m15.owner=' + w.owner)
+      return [w.db, w.app, ...external.family].filter(Boolean).join('\n');
+    if (arg === 'ps -aq --no-trunc --filter volume=' + w.volume)
+      return [w.db, ...external.users].filter(Boolean).join('\n');
+    if (arg === 'ps -aq --no-trunc')
+      return [w.db, w.app, external.neighbor].filter(Boolean).join('\n');
+    if (
+      arg ===
+      'inspect --type container --format {{.HostConfig.NetworkMode}} ' + external.neighbor
+    )
+      return external.mode;
+    throw Error('unexpected inventory request');
+  });
+  try {
+    vi.spyOn(engine, 'inspect').mockImplementation(async (kind, id) => {
+      if (kind === 'volume' && id === w.volume) return structuredClone(vol);
+      if (kind === 'container' && id === w.db) return structuredClone(db);
+      if (kind === 'container' && id === w.app) return structuredClone(app);
+      throw Error('unexpected inspection');
+    });
+    vi.spyOn(engine, 'run').mockImplementation(async (file, args) => {
+      expect(file).toBe('docker');
+      expect(args).toEqual(
+        engine.dockerArgs(['cp', w.db + ':/var/lib/postgresql/data/.freeze-generation', '-']),
+      );
+      return Buffer.from(mark);
+    });
+    w.machine = await machine();
+    await check(ctx);
+    expect(call.mock.calls.length).toBeGreaterThan(0);
+    expect(call.mock.calls.every(([a]) => ['info', 'ps', 'inspect'].includes(a[0]!))).toBe(true);
+  } finally {
+    vi.restoreAllMocks();
+  }
+}
+function resourceModel() {
+  const w = modelWork(randomUUID());
+  w.db = sha(w.db);
+  w.app = sha(w.app);
+  w.sentinel = sha('a') + sha('b');
+  const info = {
+    ID: randomUUID(),
+    DockerRootDir: '/var/lib/docker',
+    OSType: 'linux',
+    Architecture: 'x86_64',
+  };
+
+  const labels = {
+    'io.freezeci.m15.owner': w.owner,
+    'io.freezeci.m15.generation': w.copy + '-' + w.generation,
+  };
+  const vol = {
+    Name: w.volume,
+    Driver: 'local',
+    Scope: 'local',
+    CreatedAt: 'today',
+    Mountpoint: '/model',
+    Options: {},
+    Labels: { ...labels },
+  };
+  w.volumeStamp = sha(
+    JSON.stringify([w.volume, vol.CreatedAt, vol.Driver, vol.Mountpoint, w.owner]),
+  );
+  const mark = Buffer.alloc(2048);
+  mark.write('.freeze-generation');
+  mark.write('00000000200', 124);
+  mark.write('0', 156);
+  mark.write(w.sentinel, 512);
+  const node = (app: boolean) => ({
+    Id: app ? w.app : w.db,
+    Name: '/fz15-' + w.copy + (app ? '-app' : '-db'),
+    Image: app ? w.image : w.dbImage,
+    Created: app ? w.appCreated : w.dbCreated,
+    Config: { Labels: { ...labels }, User: app ? '1000:1000' : 'postgres' },
+    HostConfig: {
+      Privileged: false,
+      ReadonlyRootfs: true,
+      CapDrop: ['ALL'],
+      SecurityOpt: ['no-new-privileges:true'],
+      RestartPolicy: { Name: 'no' },
+      LogConfig: { Type: 'none' },
+      IpcMode: 'private',
+      PidsLimit: 96,
+      NanoCpus: 1000000000,
+      Memory: app ? 201326592 : 402653184,
+      NetworkMode: app ? 'container:' + w.db : 'none',
+    },
+    NetworkSettings: { Networks: app ? {} : { none: {} } },
+    Mounts: app
+      ? []
+      : [{ Type: 'volume', Name: w.volume, Destination: '/var/lib/postgresql/data', RW: true }],
+    State: { Running: true },
+  });
+  return {
+    w,
+    db: node(false),
+    app: node(true),
+    info,
+    vol,
+    mark,
+    external: {
+      family: [] as string[],
+      users: [] as string[],
+      neighbor: sha('neighbor'),
+      mode: 'none',
+    },
+  };
+}
+it('Q6 verifies running and stopped owners and refuses a replaced volume, image or generation marker', async () => {
+  await inspectModel(async ({ w, db, app, info, vol, mark, external }) => {
+    const original = structuredClone(w);
+    expect(await verifyInventory(w)).toEqual({ db: true, app: true });
+    app.State.Running = false;
+    expect(await verifyInventory(w)).toEqual({ db: true, app: false });
+    db.State.Running = false;
+    expect(await verifyInventory(w)).toEqual({ db: false, app: false });
+    for (const [obj, field] of [
+      [vol, 'CreatedAt'],
+      [app, 'Image'],
+      [db, 'Created'],
+      [app.Config.Labels, 'io.freezeci.m15.owner'],
+      [db.Config.Labels, 'io.freezeci.m15.generation'],
+    ] as const) {
+      const saved = Reflect.get(obj, field);
+      Reflect.set(obj, field, 'other');
+      await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+      Reflect.set(obj, field, saved);
+    }
+    external.family.push(external.neighbor);
+    await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+    external.family.pop();
+    external.users.push(external.neighbor);
+    await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+    external.users.pop();
+    for (const pos of [0, 124, 156, 512, 639, 640]) {
+      const byte = mark[pos]!;
+      mark[pos] = pos === 124 ? 49 : 1;
+      await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+      mark[pos] = byte;
+    }
+    expect(await verifyInventory(w)).toEqual({ db: false, app: false });
+    info.ID = randomUUID();
+    await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'daemon' });
+    expect(w).toEqual(original);
+  });
+});
+it('Q6 rejects policy drift, unexpected mounts and stopped namespace sharers without cleanup side effects', async () => {
+  await inspectModel(async ({ w, db, app, external }) => {
+    const original = structuredClone(w);
+    for (const item of [db, app]) {
+      const h = item.HostConfig;
+      for (const delta of [
+        { Privileged: true },
+        { ReadonlyRootfs: false },
+        { CapDrop: [] },
+        { CapAdd: ['NET_ADMIN'] },
+        { SecurityOpt: [] },
+        { RestartPolicy: { Name: 'always' } },
+        { LogConfig: { Type: 'json-file' } },
+        { PublishAllPorts: true },
+        { PortBindings: { '80/tcp': [] } },
+        { Devices: ['extra'] },
+        { Binds: ['extra'] },
+        { PidMode: 'host' },
+        { IpcMode: 'host' },
+        { PidsLimit: 0 },
+        { NanoCpus: 0 },
+        { Memory: 0 },
+        { NetworkMode: 'bridge' },
+      ]) {
+        item.HostConfig = { ...h, ...delta };
+        await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'isolation' });
+      }
+      item.HostConfig = h;
+    }
+    app.Mounts.push({ ...db.Mounts[0]! });
+    await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+    app.Mounts.pop();
+    for (const id of [w.app, w.db]) {
+      external.mode = 'container:' + id;
+      await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'isolation' });
+    }
+    external.mode = 'none';
+    expect(await verifyInventory(w)).toEqual({ db: true, app: true });
+    expect(w).toEqual(original);
+  });
 });
