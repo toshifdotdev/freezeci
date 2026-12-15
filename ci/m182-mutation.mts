@@ -40,8 +40,47 @@ const cases = [
     'workflow',
     'Q2 never copies private exception',
   ],
+  [
+    'packages/storage-local/src/developer/plans.ts',
+    '!authenticated(s.ring.ledger.pub, proof(digest), seal)',
+    'false',
+    'storage',
+    'Q4 authenticates a plan',
+  ],
+  [
+    'packages/storage-local/src/developer/records.ts',
+    'Date.now() < p.created || Date.now() >= p.expires',
+    'false',
+    'storage',
+    'Q4 authenticates a plan',
+  ],
+  [
+    'packages/storage-local/src/developer/plans.ts',
+    '} else if (prev) {',
+    '} else if (false) {',
+    'storage',
+    'Q5 revalidates approval',
+  ],
+  [
+    'packages/storage-local/src/developer/dispatch.ts',
+    'canonical(last.result) !== canonical(answer)',
+    'false',
+    'dispatch',
+    'Q6 rejects contradictory',
+  ],
 ] as const;
-const witnesses = ['replay', 'nonce', 'epoch', 'frame', 'binding', 'redaction'] as const;
+const witnesses = [
+  'replay',
+  'nonce',
+  'epoch',
+  'frame',
+  'binding',
+  'redaction',
+  'signature',
+  'clock',
+  'replay-plan',
+  'terminal',
+] as const;
 assert.equal(witnesses.length, cases.length);
 let killed = 0;
 for (const [i, [path, before, after, suite, needle]] of cases.entries()) {

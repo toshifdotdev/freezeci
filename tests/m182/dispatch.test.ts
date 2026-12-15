@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { activity, events, recovery } from '../../packages/storage-local/src/developer/views.ts';
 import { initialize } from '../../packages/storage-local/src/index.ts';
 import { openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
+import { transaction } from '../../packages/storage-local/src/database.ts';
+import { get, put, type Activity } from '../../packages/storage-local/src/developer/records.ts';
 import { access } from '../../packages/storage-local/src/developer/plans.ts';
 import type { Session } from '../../packages/storage-local/src/ledger.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
@@ -401,5 +403,44 @@ it('Q4 refuses a corrupt older foreign row even after a visible queue has alread
   expect(await native.list()).toEqual([visible]);
   await queued.withdraw();
   expect((await native.check()).reason).toBe('ready');
+  expect(await audit()).toEqual(before);
+});
+
+it('Q6 rejects contradictory signed terminal receipts on the read, projection and status paths', async () => {
+  const { native, pin, store, before, audit } = await create();
+  const ticket = await native.prepare(pin);
+  const id = ticket.request.operation;
+  const denied = await ticket.claim(false, idle);
+  const rewrite = (change: (row: Activity) => void) =>
+    access(store, true, async (s) => {
+      const row = get(s, id);
+      if (row?.kind !== 'operation') throw Error('missing activity');
+      change(row);
+      transaction(s.db, () => put(s, row));
+    });
+  const original = await access(store, false, async (s) => get(s, id));
+  for (const fault of ['result', 'sequence', 'stream', 'operation', 'terminal'] as const) {
+    await rewrite((row) => {
+      const last = row.events.at(-1)!;
+      if (fault === 'result')
+        row.result = { ...row.result!, exit: 0, status: 'complete', ok: true, problem: null };
+      else if (fault === 'terminal') last.terminal = false;
+      else if (fault === 'sequence') last.sequence++;
+      else last[fault] = randomUUID();
+    });
+    try {
+      for (const query of [() => native.read(id), native.check, native.list]) {
+        const observed = await query().then(
+          () => null,
+          (e: unknown) => e,
+        );
+        expect(observed, 'm182-terminal-denial').toMatchObject({ reason: 'untrusted' });
+      }
+    } finally {
+      await rewrite((row) => Object.assign(row, original));
+    }
+    expect((await native.read(id)).status).toEqual(denied);
+    expect((await native.check()).reason).toBe('ready');
+  }
   expect(await audit()).toEqual(before);
 });
