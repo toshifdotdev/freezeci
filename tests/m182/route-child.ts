@@ -2,7 +2,7 @@ import { Response, type Envelope } from '@freezeci/contracts/v1';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { openService } from '@freezeci/local';
-import { command } from '../../apps/cli/dist/commands.js';
+import { command, version } from '../../apps/cli/dist/commands.js';
 
 // Caller supplies a single synthetic provider context backed by descriptor 3.
 // No grant, confirmation or effect is supplied to command().
@@ -59,6 +59,29 @@ export async function previews(home: string, plan: Envelope) {
     await read(['trust', 'verify-backup', id], 'missing-key');
     await read(['inspect', id, '--section', 'timing', '--metadata-only'], 'usage');
     await read(['compare', id, randomUUID()], 'unavailable');
+    const reported = await command(['version', '--json', '--non-interactive']);
+    assert.equal(reported.exit, 0);
+    assert.equal(reported.stderr, '');
+    assert.deepEqual(Response.parse(JSON.parse(reported.stdout)).data, {
+      version,
+      protocols: ['freezeci.local/1', 'freezeci.progress/1', 'freezeci.local-plan/1'],
+    });
+    const shell = await command(['completion', 'bash', '--json']);
+    assert.equal(shell.exit, 0);
+    assert.equal(shell.stderr, '');
+    const script = Response.parse(JSON.parse(shell.stdout)).data;
+    assert(
+      typeof script === 'string' &&
+        script.startsWith("complete -W '") &&
+        script.endsWith("' freezeci"),
+    );
+    for (const verb of ['verify', 'pin', 'unpin']) await read([verb, id], 'unavailable');
+    for (const mode of ['full', 'database', 'database-only'])
+      await read(['restore', id, '--mode', mode], 'unavailable');
+    await read(['restore', id, '--mode', 'other'], 'mode');
+    await read(['trust', 'revoke', hash], 'untrusted');
+    await read(['env', 'reconcile', id], 'state');
+    await read(['env', 'watch', id], 'unavailable');
     await read(['operation', 'watch', id], 'unavailable');
     await read(['operation', 'recover', id], 'unavailable');
     await read(['storage', 'recover', id], 'unavailable');

@@ -1,3 +1,5 @@
+import * as consent from '../../packages/storage-local/src/authorization.ts';
+import { update } from '../../packages/storage-local/src/catalog.ts';
 import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
 import type * as Evidence from '../../packages/storage-local/src/evidence.ts';
 import { afterEach, it, expect, vi } from 'vitest';
@@ -9,9 +11,14 @@ import { activity, events, recovery } from '../../packages/storage-local/src/dev
 import { initialize } from '../../packages/storage-local/src/index.ts';
 import { openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
 import { transaction } from '../../packages/storage-local/src/database.ts';
-import { get, put, type Activity } from '../../packages/storage-local/src/developer/records.ts';
+import {
+  get,
+  put,
+  push,
+  type Activity,
+} from '../../packages/storage-local/src/developer/records.ts';
 import { access } from '../../packages/storage-local/src/developer/plans.ts';
-import { protect, type Session } from '../../packages/storage-local/src/ledger.ts';
+import { append, protect, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 
 // Test-only capture metadata. No import, producer, browser grant or real pin.
@@ -524,4 +531,169 @@ it('Q4 treats foreign signed owners as invisible and rejects inconsistent dispat
   await ticket.withdraw();
   expect((await native.read(operation)).status.state).toBe('abandoned');
   expect(await audit()).toEqual(before);
+});
+
+// Inject faults into the disposable ledger only. Observe the
+// real plan behind a queued ticket, retain its exact claim and model process
+// loss at specific receipt boundaries. The installed pin remains independent.
+async function interrupted() {
+  const c = await create();
+  const { store, native, pin, pick } = c;
+  const observe = vi.spyOn(consent, 'propose');
+  const prepare = async () => {
+    try {
+      const ticket = await native.prepare(pin);
+      expect(observe.mock.calls.length).toBe(1);
+      const result = observe.mock.results[0]!;
+      if (result.type !== 'return') throw Error('proposal failed');
+      const review = await result.value;
+      return { ticket, review };
+    } finally {
+      observe.mockRestore();
+    }
+  };
+  const { ticket, review } = await prepare();
+  await ticket.withdraw();
+  expect(await native.list()).toEqual([]);
+  const operation = ticket.request.operation;
+  const entered = await ticket.claim(true, () => {});
+  expect(entered.state).toBe('queued');
+  const approve = await consent.claimFor(
+    review,
+    async (v) =>
+      v.details.action === 'pin' &&
+      v.details.target === pick.capture &&
+      v.request === operation &&
+      v.digest === review.digest,
+    new AbortController().signal,
+  );
+  const claim = approve();
+  const change = (edit: (row: Activity) => void) =>
+    access(store, true, async (s) => {
+      const row = get(s, operation);
+      if (row?.kind !== 'operation' || !row.dispatch) throw Error('missing dispatch');
+      expect(row.dispatch.claim).toBe(claim.nonce);
+      expect(row.dispatch.native).toBe(claim.digest);
+      edit(row);
+      transaction(s.db, () => put(s, row));
+    });
+  await change((row) => {
+    row.dispatch!.phase = 'started';
+  });
+  await access(store, true, async (s) => {
+    expect(
+      push(s, {
+        schema: 'freezeci.progress/1',
+        stream: operation,
+        operation,
+        stage: 'authorized',
+        sequence: 1,
+        elapsedMs: 1,
+        terminal: false,
+        result: null,
+      }),
+    ).toBe(false);
+  });
+  const running = await native.read(operation);
+  expect(running.status).toMatchObject({
+    state: 'started',
+    recoverable: false,
+    receipt: null,
+    cancellable: false,
+    sequence: 1,
+  });
+  await change((row) => {
+    row.dispatch!.birth = '0'.repeat(64);
+  });
+  const event = (entry: Parameters<typeof append>[1]) =>
+    access(store, true, async (s) => {
+      append(s, entry);
+      update(s.root, s.state);
+    });
+  const recover = () =>
+    native.prepare({ ...pin, action: 'reconcile', subject: operation, sequence: 1 });
+  return { ...c, claim, event, ticket, operation, change, recover };
+}
+it('Q6 holds uncertain starts through an open claim and reconciles only its authenticated commit or abort without repeating the effect', async () => {
+  for (const decision of ['finish', 'abort'] as const) {
+    const { native, event, claim, operation, recover, ticket, audit, store, pin } =
+      await interrupted();
+    await event({ type: 'claim', claim });
+    const blocked = await audit();
+    expect(blocked).toMatchObject({ claims: 1, pins: 0 });
+    expect((await native.read(operation)).status).toMatchObject({
+      state: 'uncertain',
+      receipt: null,
+      recoverable: false,
+    });
+    await expect(recover()).rejects.toMatchObject({ reason: 'conflict' });
+    expect(await audit()).toEqual(blocked);
+    await event({ type: decision, nonce: claim.nonce });
+    const before = await audit();
+    const ok = decision === 'finish';
+    expect(before).toMatchObject({ claims: 1, pins: Number(ok) });
+    const uncertain = await native.read(operation);
+    expect(uncertain.status).toMatchObject({
+      state: 'uncertain',
+      receipt: null,
+      recoverable: true,
+    });
+    expect(uncertain.events.map((e) => e.stage)).toEqual(['authorized']);
+    expect((await native.check()).reason).toBe('hold');
+    const repair = await recover();
+    expect(repair.challenge.subject).toMatchObject({
+      id: operation,
+      phase: 'started',
+      sequence: 1,
+      disposition: ok ? 'committed' : 'absent',
+    });
+    const guard = vi.fn();
+    const result = await repair.claim(true, guard);
+    expect(guard).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ action: 'reconcile', state: 'complete', subject: operation });
+    const read = await native.read(operation);
+    expect(read.status).toMatchObject({
+      state: ok ? 'complete' : 'abandoned',
+      receipt: { id: operation, result: ok ? 'complete' : 'cancelled', exit: ok ? 0 : 130 },
+      recoverable: false,
+      cancellable: false,
+    });
+    expect(read.events.map((e) => e.stage)).toEqual(['authorized', 'finished']);
+    expect((await events(store, operation)).result?.data).toMatchObject({ recovered: true });
+    expect(await native.lookup(ticket.request, pin.session)).toEqual(read.status);
+    await expect(repair.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    await expect(recover()).rejects.toMatchObject({ reason: 'conflict' });
+    expect((await native.check()).reason).toBe(ok ? 'pinned' : 'ready');
+    expect(await audit()).toEqual(before);
+    expect(guard).toHaveBeenCalledOnce();
+  }
+});
+
+it('Q4 blocks signed claims with a crossed action, digest, operation, owner, target or project before repairing an absent writer', async () => {
+  for (const field of [
+    'action',
+    'digest',
+    'requestId',
+    'principal',
+    'target',
+    'projectId',
+  ] as const) {
+    const { claim, event, audit, native, operation, recover, ticket, pin } = await interrupted();
+    if (field === 'action') claim.action = 'unpin';
+    else if (field === 'digest') claim.digest = 'f'.repeat(64);
+    else claim.request[field] = randomUUID();
+    await event({ type: 'claim', claim });
+    const before = await audit();
+    for (const query of [
+      native.list,
+      native.check,
+      () => native.read(operation),
+      () => native.lookup(ticket.request, pin.session),
+      recover,
+    ]) {
+      await expect(query(), field).rejects.toMatchObject({ reason: 'untrusted' });
+    }
+    expect(before).toMatchObject({ claims: 1, pins: 0 });
+    expect(await audit()).toEqual(before);
+  }
 });

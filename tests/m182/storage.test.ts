@@ -1,3 +1,4 @@
+import { execute as runRestore } from '../../packages/storage-local/src/restore/execute.ts';
 import { propose, claimFor, request } from '../../packages/storage-local/src/authorization.ts';
 import { custody, retention } from '../../packages/storage-local/src/retention.ts';
 import { execFileSync } from 'node:child_process';
@@ -28,7 +29,11 @@ import { type Work } from '../../packages/storage-local/src/restore/types.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 import { ArchiveCheck } from '../../packages/storage-local/src/capture/archive.ts';
 import * as engine from '../../packages/storage-local/src/capture/process.ts';
-import { inventory as verifyInventory } from '../../packages/storage-local/src/restore/resources.ts';
+import {
+  inventory as verifyInventory,
+  isolated,
+  remove as removeResources,
+} from '../../packages/storage-local/src/restore/resources.ts';
 import {
   machine,
   verifyHeader,
@@ -1191,7 +1196,10 @@ it('Q4 refuses OCI members outside the reviewed shape even with a valid header c
 
 // Replay only the process boundary. The inventory, policy, machine binding,
 // generation marker and isolation decisions run through the real verifier.
-async function inspectModel(check: (ctx: ReturnType<typeof resourceModel>) => Promise<void>) {
+async function inspectModel(
+  check: (ctx: ReturnType<typeof resourceModel>) => Promise<void>,
+  changes = false,
+) {
   const ctx = resourceModel();
   const { w, db, app, vol, info, mark, external } = ctx;
   const call = vi.spyOn(engine, 'docker').mockImplementation(async (args) => {
@@ -1227,7 +1235,8 @@ async function inspectModel(check: (ctx: ReturnType<typeof resourceModel>) => Pr
     w.machine = await machine();
     await check(ctx);
     expect(call.mock.calls.length).toBeGreaterThan(0);
-    expect(call.mock.calls.every(([a]) => ['info', 'ps', 'inspect'].includes(a[0]!))).toBe(true);
+    if (!changes)
+      expect(call.mock.calls.every(([a]) => ['info', 'ps', 'inspect'].includes(a[0]!))).toBe(true);
   } finally {
     vi.restoreAllMocks();
   }
@@ -2818,4 +2827,323 @@ it('Q6 distinguishes stale, migratable and future catalogs and preserves pinned 
       reason: 'conflict',
     });
   });
+});
+
+it('Q6 rejects substituted volume metadata, generation ownership and database mount drift before probing connectivity', async () => {
+  await inspectModel(async ({ w, db, app, vol }) => {
+    const before = structuredClone(w);
+    for (const [target, key, value, issue = 'ownership'] of [
+      [vol, 'Driver', 'remote'],
+      [vol, 'Scope', 'global'],
+      [vol, 'Options', { o: 'bind' }],
+      [vol, 'Name', 'foreign'],
+      [vol.Labels, 'io.freezeci.m15.owner', randomUUID()],
+      [vol, 'CreatedAt', ''],
+      [w, 'sentinel', ''],
+      [w, 'sealed', false],
+      [app, 'Id', db.Id],
+      [db, 'Name', app.Name],
+      [db.Config, 'User', 'root', 'isolation'],
+      [app.NetworkSettings, 'Networks', { other: {} }, 'isolation'],
+      [db.Mounts[0]!, 'Type', 'bind'],
+      [db.Mounts[0]!, 'Name', 'other'],
+      [db.Mounts[0]!, 'Destination', '/other'],
+      [db.Mounts[0]!, 'RW', false],
+    ] as const) {
+      const saved = Reflect.get(target, key);
+      Reflect.set(target, key, value);
+      await expect(verifyInventory(w), key).rejects.toMatchObject({ issue });
+      Reflect.set(target, key, saved);
+    }
+    vi.mocked(engine.run).mockResolvedValueOnce(Buffer.alloc(512));
+    await expect(verifyInventory(w)).rejects.toMatchObject({ issue: 'ownership' });
+    await expect(isolated(w, false)).rejects.toMatchObject({ issue: 'isolation' });
+    expect(await verifyInventory(w)).toEqual({ db: true, app: true });
+    expect(w).toEqual(before);
+  });
+});
+
+// Observe effects against a separate in-memory daemon inventory. The ledger,
+// catalog, checkpoint order and recovery implementation are real.
+function lifecycle(ctx: ReturnType<typeof resourceModel>) {
+  const { w, db, app, vol } = ctx;
+  const running = new Set([app.Id, db.Id]);
+  const ids = new Set(running);
+  const volumes = new Set([vol.Name]);
+  const removed: string[] = [];
+  const stopped: string[] = [];
+  const names = new Set<string>();
+  const fault = { after: '', stuck: '', size: '18' };
+  const daemon = vi.mocked(engine.docker);
+  const original = daemon.getMockImplementation()!;
+  daemon.mockImplementation(async (args, ...rest) => {
+    const arg = args.join(' ');
+    if (
+      arg === 'ps -aq --no-trunc --filter label=io.freezeci.m15.owner=' + w.owner ||
+      arg === 'ps -aq --no-trunc'
+    )
+      return [...ids].join('\n');
+    if (arg === 'ps -aq --no-trunc --filter volume=' + vol.Name) return ids.has(db.Id) ? db.Id : '';
+    if (arg === 'ps -a --format {{.Names}}') return [...names].join('\n');
+    if (arg === 'volume ls -q') return [...volumes].join('\n');
+    if (arg === 'exec ' + db.Id + ' du -sk /var/lib/postgresql/data') return fault.size + ' /data';
+    if (args[0] === 'exec' && args[1] === db.Id && args[2] === 'sh' && args[4]?.includes('pg_ctl'))
+      return '';
+    if (arg === 'stop --time 2 ' + app.Id || arg === 'stop --time 1 ' + db.Id) {
+      const id = args.at(-1)!;
+      expect(running.has(id)).toBe(true);
+      stopped.push(id);
+      if (fault.stuck !== id) {
+        running.delete(id);
+        (id === app.Id ? app : db).State.Running = false;
+      }
+      return '';
+    }
+    if (arg === 'rm ' + db.Id || arg === 'rm ' + app.Id || arg === 'volume rm ' + vol.Name) {
+      const id = args.at(-1)!;
+      expect(running.has(id)).toBe(false);
+      if (id === vol.Name) expect(ids.size).toBe(0);
+      expect((id === vol.Name ? volumes : ids).delete(id)).toBe(true);
+      removed.push(id);
+      if (fault.after === id) throw Error('lost removal receipt');
+      return id;
+    }
+    return original(args, ...rest);
+  });
+  return { removed, stopped, ids, volumes, names, fault };
+}
+it('Q6 resumes each lost removal receipt from its signed checkpoint without repeating an acknowledged daemon effect', async () => {
+  for (const cut of ['app', 'db', 'volume'] as const)
+    await nativeStore(async (o) => {
+      const capture = await publishFixture(o, 'resume-' + cut);
+      await inspectModel(async (ctx) => {
+        const { w, db, app, vol } = ctx;
+        w.capture = capture;
+        const saved = await access(o, false, async (s) =>
+          structuredClone(s.state.captures.get(capture)!),
+        );
+        w.manifest = saved.manifest;
+        w.originalChecks = [{ name: 'original', status: 'pass', ms: 1, reason: null }];
+        w.phase = 'removing';
+        w.action = 'remove';
+        w.result = null;
+        const { ids, volumes, removed, stopped, names, fault } = lifecycle(ctx);
+        fault.after = w[cut];
+        const order = [app.Id, db.Id, vol.Name];
+        await access(o, true, async (s) => {
+          await expect(removeResources(s, w)).rejects.toThrow(/^lost removal receipt$/);
+        });
+        expect(removed).toEqual(order.slice(0, order.indexOf(fault.after) + 1));
+        const checkpoint = await access(o, false, async (s) =>
+          structuredClone(s.state.work.get(w.copy)!),
+        );
+        expect(checkpoint).toMatchObject({
+          deleting: true,
+          detach: cut,
+          intent: cut === 'db' ? 'detach-db' : 'remove-' + cut,
+        });
+        expect(checkpoint[cut]).toBe(fault.after);
+        expect(checkpoint.volumeCleared).toBe(cut !== 'app');
+        const effects = () => structuredClone({ removed, stopped, ids, volumes });
+        const before = effects();
+        const prior = await inventory(o);
+        fault.after = '';
+        if (cut !== 'volume') {
+          names.add('fz15-' + w.copy + '-' + cut);
+          await access(o, true, async (s) => {
+            await expect(removeResources(s, structuredClone(checkpoint))).rejects.toMatchObject({
+              issue: 'ownership',
+            });
+          });
+          expect(effects()).toEqual(before);
+          names.clear();
+        }
+        if (cut !== 'app') {
+          await access(o, true, async (s) => {
+            await expect(
+              removeResources(s, { ...checkpoint, volumeCleared: false }),
+            ).rejects.toMatchObject({ issue: 'ownership' });
+          });
+        }
+        expect(effects()).toEqual(before);
+        expect(await inventory(o)).toEqual(prior);
+        checkpoint.action = 'recover';
+        checkpoint.operation = randomUUID();
+        const receipt = await access(o, true, async (s) =>
+          runRestore(s, checkpoint, undefined, new AbortController().signal, performance.now()),
+        );
+        expect(receipt).toMatchObject({
+          action: 'recover',
+          result: 'complete',
+          phase: 'removed',
+          verified: false,
+          persistent: false,
+          next: 'none',
+        });
+        expect(checkpoint).toMatchObject({
+          db: '',
+          app: '',
+          volumeStamp: '',
+          detach: null,
+          phase: 'removed',
+          diskBytes: 0,
+        });
+        expect(removed).toEqual(order);
+        expect(stopped).toEqual([app.Id, db.Id]);
+        expect(ids.size + volumes.size).toBe(0);
+        await access(o, false, async (s) => {
+          expect(s.state.work.get(w.copy)).toMatchObject({
+            intent: 'receipt',
+            result: 'complete',
+            phase: 'removed',
+            db: '',
+            app: '',
+            detach: null,
+            volumeStamp: '',
+          });
+          expect(drift(s.root, s.state)).toBe('ok');
+          expect(s.state.dead.has(capture)).toBe(false);
+          const current = s.state.captures.get(capture)!;
+          expect(current).toEqual(saved);
+          expect((await verifyCapture(s, current)).attempt.captureId).toBe(capture);
+        });
+      }, true);
+    });
+});
+it('Q6 only records a clean stop after valid disk accounting and a second inventory shows both services stopped', async () => {
+  for (const scenario of ['capacity', 'db', 'app', 'clean'])
+    await nativeStore(async (o) => {
+      const capture = await publishFixture(o, 'stop-' + scenario);
+      await inspectModel(async (ctx) => {
+        const { w, app, db } = ctx;
+        w.capture = capture;
+        w.action = 'stop';
+        w.originalChecks = [{ name: 'original', status: 'pass', ms: 1, reason: null }];
+        const { fault, stopped, removed } = lifecycle(ctx);
+        const reason =
+          scenario === 'clean' ? null : scenario === 'capacity' ? 'capacity' : 'cleanup';
+        if (scenario === 'db' || scenario === 'app') fault.stuck = w[scenario];
+        if (scenario === 'capacity') fault.size = '-1';
+        const saved = await access(o, false, async (s) =>
+          structuredClone(s.state.captures.get(capture)!),
+        );
+        w.manifest = saved.manifest;
+        const execute = () =>
+          access(o, true, async (s) =>
+            runRestore(s, w, undefined, new AbortController().signal, performance.now()),
+          );
+        const expected = {
+          phase: reason ? 'attention' : 'stopped',
+          result: reason ? 'failed' : 'complete',
+          reason,
+          verified: false,
+          diskBytes: scenario === 'capacity' ? 4096 : 18432,
+        };
+        const answer = await execute();
+        expect(answer).toMatchObject({
+          ...expected,
+          action: 'stop',
+          ready: false,
+          next: reason ? 'review-recovery' : 'resume-or-remove',
+        });
+        expect(answer.checks).toMatchObject([
+          { name: 'stop', status: reason ? 'failed' : 'pass', reason },
+        ]);
+        expect(stopped).toEqual(scenario === 'capacity' ? [app.Id] : [app.Id, db.Id]);
+        expect(await verifyInventory(w)).toEqual({
+          app: scenario === 'app',
+          db: scenario === 'db' || scenario === 'capacity',
+        });
+        await access(o, false, async (s) => {
+          expect(s.state.work.get(w.copy)).toMatchObject({
+            ...expected,
+            intent: 'receipt',
+            app: app.Id,
+            db: db.Id,
+          });
+          expect(drift(s.root, s.state)).toBe('ok');
+        });
+        if (reason) {
+          fault.stuck = '';
+          fault.size = '18';
+          w.action = 'recover';
+          w.operation = randomUUID();
+          const recovered = await execute();
+          expect(recovered).toMatchObject({
+            phase: 'stopped',
+            action: 'recover',
+            reason: null,
+            result: 'complete',
+            verified: false,
+            diskBytes: 18432,
+          });
+          expect(recovered.checks).toMatchObject([{ name: 'safe-stop', status: 'pass' }]);
+          expect(stopped.at(-1)).toBe(scenario === 'app' ? app.Id : db.Id);
+          expect(await verifyInventory(w)).toEqual({ app: false, db: false });
+        }
+        expect(removed).toEqual([]);
+        await access(o, false, async (s) => {
+          expect(s.state.dead.has(capture)).toBe(false);
+          const current = s.state.captures.get(capture)!;
+          expect(current).toEqual(saved);
+          expect((await verifyCapture(s, current)).attempt.captureId).toBe(capture);
+          expect(s.state.work.get(w.copy)).toMatchObject({
+            phase: 'stopped',
+            intent: 'receipt',
+            reason: null,
+            result: 'complete',
+          });
+        });
+      }, true);
+    });
+});
+
+it('Q4 blocks launch on daemon, snapshotter, host, Compose or free-space drift without issuing a service command', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-daemon-'));
+  const info = {
+    ID: randomUUID() as string,
+    DockerRootDir: root,
+    OSType: 'linux',
+    Architecture: 'amd64',
+    ServerVersion: '28.0.1',
+    DriverStatus: [['driver-type', 'io.containerd.snapshotter.v1']],
+  };
+  let compose = '2.27.1';
+  const commands: string[] = [];
+  const docker = vi.spyOn(engine, 'docker').mockImplementation(async (args) => {
+    const name = args.join(' ');
+    commands.push(name);
+    if (name === 'info --format {{json .}}') return JSON.stringify(info);
+    if (name === 'compose version --short') return compose;
+    throw Error('unexpected daemon command');
+  });
+  try {
+    const signature = await machine();
+    expect(await machine(true, 0)).toBe(signature);
+    for (const [key, value, issue] of [
+      ['ID', '', 'daemon'],
+      ['DockerRootDir', '', 'daemon'],
+      ['OSType', 'windows', 'platform'],
+      ['Architecture', 'arm64', 'platform'],
+      ['ServerVersion', '27.5', 'daemon'],
+      ['DriverStatus', [], 'daemon'],
+    ] as const) {
+      const saved = info[key];
+      const before = commands.length;
+      Reflect.set(info, key, value);
+      await expect(machine(true, 0), key).rejects.toMatchObject({ issue });
+      expect(commands.slice(before)).toEqual(['info --format {{json .}}']);
+      Reflect.set(info, key, saved);
+    }
+    await expect(machine(true, 2 ** 50)).rejects.toMatchObject({ issue: 'capacity' });
+    compose = '1.29.2';
+    await expect(machine(true, 0)).rejects.toMatchObject({ issue: 'daemon' });
+    compose = '2.27.1';
+    expect(await machine(true, 0)).toBe(signature);
+    expect(commands.filter((name) => name === 'compose version --short')).toHaveLength(3);
+  } finally {
+    docker.mockRestore();
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
 });
