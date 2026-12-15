@@ -105,8 +105,14 @@ function decode(
   check = verifier(s.ring.ledger.pub),
 ): RecordValue {
   if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 524288) fail('untrusted');
-  const paired = !check(bytes(s, row.data), String(row.proof));
-  if (paired && !check(bytes(s, row.data, true), String(row.proof))) fail('untrusted');
+  // Untrusted text can only choose verification order. No field is parsed
+  // until a signature verifies. Bind the verified domain to the decoded row.
+  const proof = String(row.proof);
+  let paired = row.data.includes('"dispatch":');
+  if (!check(bytes(s, row.data, paired), proof)) {
+    paired = !paired;
+    if (!check(bytes(s, row.data, paired), proof)) fail('untrusted');
+  }
   const value = JSON.parse(row.data) as RecordValue;
   if (
     paired !== (value.kind === 'operation' && !!value.dispatch) ||

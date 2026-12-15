@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { join } from 'node:path';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { Id, Hash } from '@freezeci/contracts/v1';
 import { sql, transaction, healthy } from './database.js';
 import { bytes, uid, sync, atomic, stat } from './files.js';
@@ -44,9 +44,16 @@ function witness(
 function activityHead(db: DatabaseSync) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").get())
     return;
-  const rows = db.prepare('SELECT id,proof FROM activity ORDER BY id LIMIT 4097').all();
-  if (rows.length > 4096) fail('quota');
-  return rows.length ? sha(JSON.stringify(rows)) : undefined;
+  // Preserve the legacy ordered JSON array byte for byte. Do not materialize
+  // a second full copy of the activity index on each authenticated read.
+  const digest = createHash('sha256').update('[');
+  let count = 0;
+  for (const row of db.prepare('SELECT id,proof FROM activity ORDER BY id LIMIT 4097').iterate()) {
+    if (++count > 4096) fail('quota');
+    if (count > 1) digest.update(',');
+    digest.update(JSON.stringify(row));
+  }
+  return count ? digest.update(']').digest('hex') : undefined;
 }
 // Authenticate the mutable activity index independently of the plan's evidence revision.
 export function protect(s: Session) {

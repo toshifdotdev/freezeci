@@ -234,7 +234,9 @@ try {
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
       once(/^M182 coverage gates 110 0$/);
-      once(/^M182 coverage tests 339 0$/);
+      const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
+      assert(Number.isSafeInteger(added) && added >= 70);
+      once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));
     }
   }
 } finally {

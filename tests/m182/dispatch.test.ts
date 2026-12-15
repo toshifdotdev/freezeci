@@ -370,3 +370,36 @@ it('Q4 invalidates signed list cursors after a journal change without advancing 
   expect(guard).toHaveBeenCalledOnce();
   expect(await audit()).toEqual(before);
 });
+
+it('Q4 refuses a corrupt older foreign row even after a visible queue has already established pending status', async () => {
+  const { store, pick, native, pin, before, audit } = await create();
+  const foreign = await openDispatch(store, { ...pick, capture: randomUUID() }, outcome);
+  const denied = await foreign.prepare(pin);
+  const hidden = await denied.claim(false, idle);
+  const queued = await native.prepare(pin);
+  const visible = await queued.claim(true, () => {});
+  expect((await native.check()).reason).toBe('pending');
+  expect(await native.list()).toEqual([visible]);
+  const replace = (data?: string) =>
+    access(store, true, async (s) => {
+      const id = denied.request.operation;
+      const existing = s.db.prepare('SELECT data FROM activity WHERE id=?').get(id);
+      const prior = String(existing!.data);
+      expect(
+        s.db.prepare('UPDATE activity SET data=? WHERE id=?').run(data ?? prior + ' ', id).changes,
+      ).toBe(1);
+      return prior;
+    });
+  const original = await replace();
+  try {
+    for (const read of [native.check, native.list, foreign.check, foreign.list])
+      await expect(read()).rejects.toMatchObject({ reason: 'untrusted' });
+  } finally {
+    expect(await replace(original)).toBe(original + ' ');
+  }
+  expect(await foreign.list()).toEqual([hidden]);
+  expect(await native.list()).toEqual([visible]);
+  await queued.withdraw();
+  expect((await native.check()).reason).toBe('ready');
+  expect(await audit()).toEqual(before);
+});

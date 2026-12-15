@@ -128,6 +128,86 @@ it('Q6 authenticates current activity independently of the evidence head and pro
     });
   });
 });
+
+it('Q6 preserves the original witness for mixed history and authenticates each domain even with ambiguous text', async () => {
+  await vault(async (open) => {
+    const records = await open((s) => {
+      const paired = sample(s);
+      const ordinary: Activity = { ...sample(s), command: 'finding list', scope: 'π'.repeat(8193) };
+      delete ordinary.dispatch;
+      const grant = {
+        kind: 'grant' as const,
+        id: randomUUID(),
+        digest: sha('seed'),
+        command: 'restore',
+        project: 'checkout',
+        principal: s.principal,
+        scope: 'π',
+        created: Date.now(),
+        expires: Date.now() + 300000,
+        proof: sha('grant'),
+        state: 'active' as const,
+      };
+      const rows = [paired, ordinary, grant];
+      for (const item of rows) transaction(s.db, () => put(s, item));
+      const prior = s.db.prepare('SELECT id,proof FROM activity ORDER BY id').all();
+      const head = s.db
+        .prepare('SELECT owner,expected,head,proof FROM vault WHERE id=?')
+        .get(s.id)!;
+      const message = Buffer.from(
+        'freezeci.head/1/' +
+          JSON.stringify([
+            s.id,
+            s.principal,
+            head.owner,
+            s.provider,
+            head.expected,
+            head.head,
+            sha(JSON.stringify(prior)),
+          ]),
+      );
+      expect(verifier(s.ring.ledger.pub)(message, String(head.proof))).toBe(true);
+      expect(capacity(s)).toEqual({ entries: 3, outstanding: 1 });
+      expect(history(s)).toEqual([...rows].reverse());
+      for (const [item, domain] of [
+        [paired, 'freezeci.dispatch-activity/1/'],
+        [ordinary, 'freezeci.activity/1/'],
+      ] as const) {
+        const data = JSON.stringify(
+          item === paired ? item : { ...item, dispatch: null },
+          null,
+          2,
+        ).replace('"dispatch": {', '"dispatch" : {');
+        const sign = (prefix: string) =>
+          signature(
+            s.ring.ledger.private,
+            Buffer.from(prefix + s.id + '/' + s.principal + '/' + data),
+          );
+        s.db.exec('BEGIN IMMEDIATE');
+        try {
+          const replace = s.db.prepare('UPDATE activity SET data=?,proof=? WHERE id=?');
+          replace.run(data, sign(domain), item.id);
+          expect(get(s, item.id)).toEqual(JSON.parse(data));
+          expect(history(s).find((r) => r.id === item.id)).toEqual(JSON.parse(data));
+          replace.run(
+            data,
+            sign(item === paired ? 'freezeci.activity/1/' : 'freezeci.dispatch-activity/1/'),
+            item.id,
+          );
+          expect(() => get(s, item.id)).toThrow(/^untrusted$/);
+          expect(() => capacity(s)).toThrow(/^untrusted$/);
+        } finally {
+          s.db.exec('ROLLBACK');
+        }
+      }
+      return rows;
+    });
+    await open((s) => {
+      expect(history(s)).toEqual([...records].reverse());
+      expect(s.state.pins.size).toBe(0);
+    });
+  });
+});
 it('Q4 detects a changed row, scope, signed domain, owner, operation or dispatch schema and rolls back every fault', async () => {
   await vault(async (open) => {
     const record = await open((s) => {

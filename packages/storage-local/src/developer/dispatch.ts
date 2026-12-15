@@ -240,7 +240,7 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
       last.sequence !== r.events.length ||
       last.operation !== r.id ||
       last.stream !== r.id ||
-      digest(last.result) !== digest(answer) ||
+      canonical(last.result) !== canonical(answer) ||
       answer.requestId !== r.id)
   )
     fail('untrusted');
@@ -301,12 +301,21 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
     },
   };
 }
-function inspect(s: Session, a: Authority) {
+function inspect(s: Session, a: Authority, collect = false) {
   let valid: boolean | undefined;
   const consistent = () => (valid ??= witness(s, a.owner));
-  const list = Array.from(rows(s, a), (row) => expose(s, row, consistent));
-  const busy = list.some((r) => r.state === 'queued' || r.state === 'started');
-  const hold = list.some((r) => r.state === 'uncertain') || pending(s.state).length > 0;
+  const list: Exposure[] = [];
+  let busy = false,
+    hold = false;
+  // Decisions still validate every row, even after a hold. Retain only
+  // the two status flags unless the caller explicitly requests the list.
+  for (const row of rows(s, a)) {
+    const item = expose(s, row, consistent);
+    if (item.state === 'queued' || item.state === 'started') busy = true;
+    if (item.state === 'uncertain') hold = true;
+    if (collect) list.push(item);
+  }
+  hold ||= pending(s.state).length > 0;
   const reason: 'ready' | 'hold' | 'pending' | 'pinned' = hold
     ? 'hold'
     : busy
@@ -475,7 +484,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       };
     });
   }
-  const list = () => snapshot((s) => inspect(s, current(s)).list);
+  const list = () => snapshot((s) => inspect(s, current(s), true).list);
   const read = (id: string) =>
     snapshot((s) => {
       const r = byId(s, current(s), id);
