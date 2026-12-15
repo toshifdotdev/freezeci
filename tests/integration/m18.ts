@@ -222,6 +222,10 @@ async function journey(project: 'checkout' | 'reservation') {
       );
       assert.equal(data.payload.startedFrom, 'captured');
       assert(data.payload.isolated && data.payload.retained === false);
+      if (native && project === 'checkout') {
+        const { studyEvidence } = await import('./m182-study.ts');
+        await studyEvidence(client, home, project, target, copy.copy, experiment.id);
+      }
     } finally {
       console.log('M18 phase live-cleanup');
       process.chdir(install);
@@ -297,6 +301,11 @@ async function journey(project: 'checkout' | 'reservation') {
   assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
   assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
   process.chdir(fixture);
+  if (native) {
+    const { exerciseDispatch } = await import('./m182-dispatch.ts');
+    await exerciseDispatch(home, client, project, target);
+    assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+  }
   if (native && project === 'checkout') {
     const { localArchive } = await import('./m182-exchange.ts');
     await localArchive(client, home, target);

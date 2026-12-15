@@ -419,12 +419,23 @@ it('Q6 rejects contradictory signed terminal receipts on the read, projection an
       transaction(s.db, () => put(s, row));
     });
   const original = await access(store, false, async (s) => get(s, id));
-  for (const fault of ['result', 'sequence', 'stream', 'operation', 'terminal'] as const) {
+  for (const fault of [
+    'result',
+    'sequence',
+    'stream',
+    'operation',
+    'terminal',
+    'request',
+  ] as const) {
     await rewrite((row) => {
       const last = row.events.at(-1)!;
       if (fault === 'result')
         row.result = { ...row.result!, exit: 0, status: 'complete', ok: true, problem: null };
-      else if (fault === 'terminal') last.terminal = false;
+      else if (fault === 'request') {
+        const requestId = randomUUID();
+        last.result!.requestId = requestId;
+        row.result!.requestId = requestId;
+      } else if (fault === 'terminal') last.terminal = false;
       else if (fault === 'sequence') last.sequence++;
       else last[fault] = randomUUID();
     });
@@ -442,5 +453,72 @@ it('Q6 rejects contradictory signed terminal receipts on the read, projection an
     expect((await native.read(id)).status).toEqual(denied);
     expect((await native.check()).reason).toBe('ready');
   }
+  expect(await audit()).toEqual(before);
+});
+
+it('Q4 treats foreign signed owners as invisible and rejects inconsistent dispatch domains', async () => {
+  const { native, store, pin, before, audit } = await create();
+  const ticket = await native.prepare(pin);
+  const queued = await ticket.claim(true, () => {});
+  const { operation } = ticket.request;
+  const saved = await access(store, false, async (s) => {
+    const item = get(s, operation);
+    if (item?.kind !== 'operation' || !item.dispatch || !item.owner)
+      throw Error('missing queue record');
+    const raw = s.db.prepare('SELECT data,proof FROM activity WHERE id=?').get(operation);
+    return { item, data: String(raw!.data), proof: String(raw!.proof) };
+  });
+  const inject = async (change: (record: Activity) => void, check: () => Promise<void>) => {
+    const row = structuredClone(saved.item);
+    change(row);
+    await access(store, true, async (s) => transaction(s.db, () => put(s, row)));
+    try {
+      await check();
+    } finally {
+      await access(store, true, async (s) => {
+        transaction(s.db, () => {
+          expect(
+            s.db
+              .prepare('UPDATE activity SET data=?,proof=? WHERE id=?')
+              .run(saved.data, saved.proof, operation).changes,
+          ).toBe(1);
+        });
+        expect(get(s, operation)).toEqual(saved.item);
+      });
+    }
+    expect(await native.lookup(ticket.request, pin.session)).toEqual(queued);
+    expect(await audit()).toEqual(before);
+  };
+  const hidden = async () => {
+    expect(await native.list()).toEqual([]);
+    expect(await native.lookup(ticket.request, pin.session)).toBeUndefined();
+    await expect(native.read(operation)).rejects.toMatchObject({ reason: 'unavailable' });
+    expect((await native.check()).reason).toBe('ready');
+  };
+  for (const key of ['principal', 'library', 'project', 'machine', 'home', 'target'] as const)
+    await inject((row) => {
+      row.owner![key] = key === 'home' || key === 'machine' ? 'f'.repeat(64) : randomUUID();
+    }, hidden);
+  for (const key of ['scope', 'actor'] as const)
+    await inject((row) => {
+      row.dispatch![key] = 'f'.repeat(64);
+    }, hidden);
+  const untrusted = async () => {
+    for (const read of [
+      native.list,
+      native.check,
+      () => native.read(operation),
+      () => native.lookup(ticket.request, pin.session),
+    ])
+      await expect(read()).rejects.toMatchObject({ reason: 'untrusted' });
+  };
+  await inject((row) => {
+    delete row.owner;
+  }, untrusted);
+  await inject((row) => {
+    Object.assign(row.dispatch!, { schema: 'freezeci.dispatch/2' });
+  }, untrusted);
+  await ticket.withdraw();
+  expect((await native.read(operation)).status.state).toBe('abandoned');
   expect(await audit()).toEqual(before);
 });

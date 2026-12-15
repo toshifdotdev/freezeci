@@ -4,8 +4,9 @@ import { display, size } from '../../apps/cli/src/display.ts';
 import type { Notice } from '@freezeci/contracts/v1';
 import { Rejection, failure, success } from '@freezeci/local';
 import { command } from '../../apps/cli/src/commands.ts';
+import { studyRequest } from '../../apps/cli/src/study.ts';
 import { choose } from '../../apps/cli/src/developer.ts';
-import { completion, parse } from '../../apps/cli/src/interface.ts';
+import { ask, pick, completion, parse } from '../../apps/cli/src/interface.ts';
 
 // A pairing prompt must never become a legacy plan or grant option. Only
 // --help and rejected ui arguments reach command(). Nothing opens a vault.
@@ -204,4 +205,134 @@ it('Q8 distinguishes pending, missing and terminal receipts, and only computes c
   expect(missing).toContain('unavailable');
   expect(missing).toContain(id);
   expect(missing).not.toContain('COMPLETE');
+});
+
+it('Q5 resolves only a unique interactive prefix and stops before opening a cancelled terminal', async () => {
+  const id = '10101000-1111-4111-8111-111111111111';
+  const first = { id, name: 'a', label: 'A' };
+  const second = { id: id.replace('00-', '01-'), name: 'b', label: 'B' };
+  const signal = new AbortController().signal;
+  expect(await choose([first, second], id.slice(0, 8), true, signal)).toBe(first);
+  for (const key of [id.slice(0, 5), 'A', 'not-present']) {
+    await expect(choose([first, second], key, true, signal)).rejects.toMatchObject({
+      reason: 'unavailable',
+    });
+  }
+  await expect(choose([first, second], id.slice(0, 6), true, signal)).rejects.toMatchObject({
+    reason: 'ambiguous',
+  });
+  const stop = AbortSignal.abort();
+  await expect(pick([], 'No targets', signal)).rejects.toMatchObject({ reason: 'unavailable' });
+  await expect(ask('Already cancelled', stop)).rejects.toMatchObject({ reason: 'cancelled' });
+  await expect(choose([first], undefined, true, stop)).rejects.toMatchObject({
+    reason: 'cancelled',
+  });
+});
+
+it('Q5 translates only exact study flags and refuses mismatched row edits before planning', () => {
+  const id = randomUUID(),
+    other = randomUUID();
+  const project = (args: string[]) => studyRequest(parse(args), id);
+  const edits = (...args: string[]) => project(['db', 'edit', id, '--change', ...args]);
+  expect(edits('delete', '--key', '3', '--before', '7', '--confirm', 'delete-one')).toEqual({
+    command: 'db edit',
+    target: id,
+    edit: { kind: 'delete', key: 3, before: 7, confirm: 'delete-one' },
+  });
+  expect(edits('update', '--before', '0', '--after', '2')).toMatchObject({
+    edit: { kind: 'update', before: 0, after: 2 },
+  });
+  expect(edits('insert', '--key', '99', '--after', '15')).toMatchObject({
+    edit: { kind: 'insert', key: 99, value: 15 },
+  });
+  for (const args of [
+    ['update', '--key', '1'],
+    ['update', '--confirm', 'delete-one'],
+    ['delete', '--after', '3'],
+    ['insert', '--before', '0'],
+    ['insert', '--confirm', 'delete-one'],
+  ])
+    refused(() => edits(...args));
+  for (const args of [
+    ['db', 'rows', id],
+    ['db', 'query', id, '--filter', 'amount'],
+    ['db', 'query', id, '--equals', '2'],
+    ['rerun', id],
+    ['env', 'compare', id],
+    ['checkpoint', 'create', id],
+  ])
+    refused(() => project(args));
+  const query = project([
+    'db',
+    'query',
+    id,
+    '--table',
+    'orders',
+    '--sort',
+    'desc',
+    '--cursor',
+    'next',
+    '--filter',
+    'amount_cents',
+    '--equals',
+    '7',
+    '--limit',
+    '1',
+  ]);
+  expect(query).toEqual({
+    command: 'db query',
+    target: id,
+    query: {
+      table: 'orders',
+      direction: 'desc',
+      limit: 1,
+      cursor: 'next',
+      filter: { field: 'amount_cents', equals: '7' },
+    },
+  });
+  expect(project(['db', 'rows', id, '--table', 'inventory'])).toMatchObject({
+    query: { limit: 10, direction: 'asc' },
+  });
+  expect(project(['env', 'reset', id, '--source', other, '--loss', 'discard'])).toMatchObject({
+    source: other,
+    loss: 'discard',
+  });
+  expect(project(['env', 'reset', id])).toMatchObject({ source: 'original', loss: 'safety' });
+  expect(project(['checkpoint', 'create', id, '--label', 'sample'])).toMatchObject({
+    label: 'sample',
+  });
+  expect(project(['checkpoint', 'compare', id, '--other', other])).toMatchObject({ other });
+  expect(project(['app', 'replace', id, '--build', other])).toMatchObject({ build: other });
+  expect(project(['app', 'preview', id])).toMatchObject({ browser: 'chromium' });
+  expect(project(['app', 'interact', id, '--browser', 'debug'])).toMatchObject({
+    browser: 'debug',
+  });
+  expect(project(['rerun', id, '--from', 'clean'])).toMatchObject({
+    browser: 'chromium',
+    from: 'clean',
+  });
+  expect(project(['rerun', id, '--from', 'captured', '--browser', 'headed'])).toMatchObject({
+    browser: 'headed',
+    from: 'captured',
+  });
+  expect(project(['rerun', 'compare', id, '--run', other])).toMatchObject({ run: other });
+  const finding = [
+    'finding',
+    'record',
+    id,
+    '--experiment',
+    other,
+    '--observation',
+    'attempt',
+    '--hypothesis',
+    'state',
+    '--review',
+    'inconclusive',
+  ];
+  expect(project(finding)).toMatchObject({ experiment: other, counterevidence: null });
+  const peer = randomUUID();
+  expect(project([...finding, '--counterevidence', peer])).toMatchObject({
+    experiment: other,
+    counterevidence: peer,
+  });
 });

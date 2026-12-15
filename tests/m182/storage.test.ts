@@ -3,7 +3,12 @@ import { type Study } from '@freezeci/contracts/v1';
 import { reviewTarget } from '../../packages/storage-local/src/capture/profile.ts';
 import { active } from '../../packages/storage-local/src/lab/generations.ts';
 import { reviewStudy, resources } from '../../packages/storage-local/src/lab/operations.ts';
-import { reduceStudy } from '../../packages/storage-local/src/lab/state.ts';
+import {
+  dependents,
+  reduceStudy,
+  type Snapshot,
+  type StudyEvent,
+} from '../../packages/storage-local/src/lab/state.ts';
 import { hashRows } from '../../packages/storage-local/src/lab/checkpoints.ts';
 import { prepareEdit } from '../../packages/storage-local/src/lab/edits.ts';
 import { browse, compare } from '../../packages/storage-local/src/lab/explorer.ts';
@@ -1665,4 +1670,125 @@ it('Q5 rejects unknown generations and closed restoration handles before any res
     }
     expect(await inventory(o)).toEqual(before);
   });
+});
+
+it('Q6 preserves checkpoint dependencies, guards build reuse and validates generation ownership before committing', async () => {
+  await nativeStore(async (o) =>
+    access(o, false, async (s) => {
+      const current = modelCapture(s, projects.checkout);
+      const { capture, copy, machine, manifest, profile, facts, image } = current;
+      const state = s.state;
+      const seed = randomUUID();
+      const root: Snapshot = {
+        schema: 'freezeci.checkpoint/1',
+        id: seed,
+        library: s.id,
+        label: 'baseline',
+        capture,
+        manifest,
+        machine,
+        profile,
+        facts,
+        image,
+        source: { copy, generation: 1, revision: 0, operation: seed, checkpoint: null },
+        epoch: 1,
+        mode: 'full',
+        configuration: current.schemaDigest,
+        bytes: 64,
+        seal: 'a'.repeat(128),
+        digest: sha('model'),
+        build: null,
+        created: Date.now(),
+        omissions: [],
+      };
+      const retain = (snapshot: Snapshot) => ({ type: 'retain' as const, snapshot });
+      const child = { ...root, id: randomUUID(), source: { ...root.source, checkpoint: root.id } };
+      const fail = (event: StudyEvent, reason: RegExp) => {
+        const before = structuredClone([state.snapshots, state.notes, state.builds, state.work]);
+        for (const check of [true, false]) {
+          expect(() => reduceStudy(state, event, check)).toThrow(reason);
+          expect([state.snapshots, state.notes, state.builds, state.work]).toEqual(before);
+        }
+      };
+      const commit = (event: StudyEvent) => {
+        const before = structuredClone([state.snapshots, state.notes, state.builds, state.work]);
+        reduceStudy(state, event, true);
+        expect([state.snapshots, state.notes, state.builds, state.work]).toEqual(before);
+        reduceStudy(state, event, false);
+      };
+      fail(retain(child), /^conflict$/);
+      fail(retain({ ...root, capture: randomUUID() }), /^conflict$/);
+      state.dead.add(capture);
+      fail(retain(root), /^conflict$/);
+      state.dead.delete(capture);
+      commit(retain(root));
+      fail(retain(root), /^conflict$/);
+      commit(retain(child));
+      const forget = { type: 'forget' as const, id: root.id };
+      fail(forget, /^pinned$/);
+      const slot = randomUUID(),
+        clone = modelWork(capture);
+      const publish = { type: 'publish' as const, slot, copy: clone.copy, previous: 0 };
+      fail(publish, /^conflict$/);
+      state.work.set(slot, { ...clone, slot, side: 'candidate', parent: child.source });
+      commit(publish);
+      expect(state.work.has(slot)).toBe(false);
+      expect(dependents(state, seed)).toEqual([clone.copy, child.id]);
+      const preview = (a: Study) => reviewStudy(s, a, randomUUID()).details;
+      const branch = preview({ command: 'checkpoint branch', target: seed });
+      expect(branch.dependents).toEqual([clone.copy, child.id]);
+      expect(branch.destination).toMatchObject({ generation: 1, peakBytes: 1073741824 });
+      expect(preview({ command: 'checkpoint restore', target: seed }).effects).toContain(
+        'separate persistent',
+      );
+      expect(
+        preview({ command: 'checkpoint compare', target: seed, other: child.id }).other?.id,
+      ).toBe(child.id);
+      expect(
+        preview({ command: 'env reset', target: copy, source: seed, loss: 'safety' }).other?.id,
+      ).toBe(seed);
+      expect(
+        preview({ command: 'env compare', target: copy, other: clone.copy }).second?.copy,
+      ).toBe(clone.copy);
+      commit({ type: 'forget', id: child.id });
+      fail(forget, /^pinned$/);
+      state.work.get(clone.copy)!.phase = 'removed';
+      expect(dependents(state, seed)).toEqual([]);
+      commit(forget);
+      fail(forget, /^pinned$/);
+      expect(state.snapshots.size).toBe(0);
+      const build = {
+        id: randomUUID(),
+        capture,
+        image: sha('candidate'),
+        original: image,
+        source: sha('source'),
+        revision: '0'.repeat(40),
+        recipe: sha('recipe'),
+        manifest,
+        config: sha('config'),
+        bundle: sha('bundle'),
+        layers: [sha('layer')],
+      };
+      commit({ type: 'build', build });
+      fail({ type: 'build', build }, /^conflict$/);
+      const change = preview({ command: 'app replace', target: copy, build: build.id });
+      expect(change.build).toEqual(build);
+      expect(change.destination).toMatchObject({ copy, generation: 2 });
+      const note = {
+        kind: 'finding' as const,
+        capture,
+        copy,
+        generation: 1,
+        id: randomUUID(),
+        revision: 0,
+        fields: { review: 'open' },
+        at: Date.now(),
+      };
+      commit({ type: 'note', note });
+      fail({ type: 'note', note: { ...note, fields: { review: 'superseded' } } }, /^conflict$/);
+      expect(state.notes.get(note.id)).toEqual(note);
+      expect(active(s, copy)).toEqual(current);
+    }),
+  );
 });
