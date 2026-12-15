@@ -1,4 +1,13 @@
-import { Response, type Envelope } from '@freezeci/contracts/v1';
+import { join, basename } from 'node:path';
+import { homedir } from 'node:os';
+import { existsSync, lstatSync, renameSync, writeFileSync, unlinkSync } from 'node:fs';
+import { sample } from '../fixtures/library-sample.ts';
+import { library } from '../../packages/storage-local/dist/index.js';
+import { access } from '../../packages/storage-local/dist/developer/plans.js';
+import { push, put, history } from '../../packages/storage-local/dist/developer/records.js';
+import { transaction } from '../../packages/storage-local/dist/database.js';
+import { sha } from '../../packages/storage-local/dist/keys.js';
+import { Notice, Response, type Envelope } from '@freezeci/contracts/v1';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { openService } from '@freezeci/local';
@@ -129,6 +138,172 @@ export async function previews(home: string, plan: Envelope) {
     assert.equal(answer.problem?.reason, 'denied');
     assert.equal((await api.activity()).data?.total, 0);
     assert.equal((await api.grants()).data?.total, 0);
+  } finally {
+    api.close();
+  }
+}
+
+// The child receives only the synthetic test vault on its existing
+// protected descriptor. The two pending rows are test data, never commands.
+export async function watchReceipts(home: string) {
+  const o = { home, provider: 'protected-file' as const };
+  const api = openService(o);
+  const instant = Date.now();
+  const [elapsed, open] = [randomUUID(), randomUUID()] as const;
+  const before = await access(o, true, async (s) => {
+    for (const id of [elapsed, open]) {
+      const ended = id === elapsed;
+      const created = ended ? instant - 360000 : instant;
+      transaction(s.db, () =>
+        put(s, {
+          kind: 'operation',
+          id,
+          command: 'storage reconcile',
+          digest: sha(id),
+          scope: s.id,
+          created,
+          expires: created + 300000,
+          cancel: false,
+          events: [],
+          result: null,
+        }),
+      );
+      push(
+        s,
+        Notice.parse({
+          schema: 'freezeci.progress/1',
+          operation: id,
+          stream: id,
+          sequence: 1,
+          elapsedMs: 0,
+          stage: 'authorized',
+          terminal: false,
+          result: null,
+        }),
+      );
+    }
+    return { hash: s.state.hash, history: history(s) };
+  });
+  const now = Date.now;
+  try {
+    const missing = randomUUID();
+    try {
+      const denied = await api.recoverKeys(missing, {
+        confirm: async (review) => {
+          assert.equal(review.target, missing);
+          Date.now = () => review.expires;
+          return true;
+        },
+      });
+      assert.equal(denied.problem?.reason, 'expired');
+      assert.equal(denied.data, null);
+    } finally {
+      Date.now = now;
+    }
+    for (const test of ['expired', 'deadline', 'once', 'close']) {
+      const id = test === 'expired' ? elapsed : open;
+      const stream = api.watch(id, { follow: test !== 'once' });
+      const first = await stream.next();
+      assert(!first.done);
+      assert.equal(first.value.event?.operation, id);
+      assert.equal(first.value.event?.stage, 'authorized');
+      assert(first.value.cursor);
+      assert.equal(first.value.error, null);
+      if (test === 'deadline') Date.now = () => instant + 360000;
+      if (test === 'close') api.close();
+      try {
+        const next = await stream.next();
+        if (test === 'once') assert(next.done);
+        else {
+          assert(!next.done);
+          assert.equal(next.value.event, null);
+          assert.equal(next.value.cursor, null);
+          assert.equal(
+            next.value.error?.problem?.reason,
+            test === 'close' ? 'cancelled' : 'outcome-unknown',
+          );
+          assert((await stream.next()).done);
+        }
+      } finally {
+        Date.now = now;
+        await stream.return(undefined);
+      }
+    }
+    await access(o, false, async (s) => {
+      assert.equal(s.state.hash, before.hash);
+      assert.deepEqual(history(s), before.history);
+    });
+  } finally {
+    Date.now = now;
+    api.close();
+  }
+}
+
+// Only the synthetic vault created in this child is in scope. Preserve
+// its signed object on a separate inode while testing a bad replacement.
+export async function quarantine(home: string) {
+  const o = { home, provider: 'protected-file' as const };
+  const fixture = sample('service-quarantine', 16);
+  const vault = library(o);
+  try {
+    const proposal = await vault.plan(fixture.input);
+    await vault.execute(proposal, async (p) => p.digest === proposal.digest, fixture.parts);
+  } finally {
+    vault.close();
+  }
+  const api = openService(o);
+  try {
+    const initial = await api.verify(fixture.id);
+    assert.equal(initial.data?.status, 'verified');
+    const health = await api.health();
+    assert.equal(health.data?.healthy, true);
+    const original = await access(o, false, async (s) => {
+      const ref = s.state.captures.get(fixture.id)!.parts.find((p) => p.role === 'manifest')!;
+      assert.equal(ref.file, basename(ref.file));
+      return join(s.root, 'objects', ref.file);
+    });
+    const backup = join(homedir(), randomUUID());
+    assert.equal(existsSync(backup), false);
+    const n = lstatSync(original);
+    assert(n.isFile() && n.nlink === 1 && n.size > 0 && n.size < 300000);
+    renameSync(original, backup);
+    try {
+      writeFileSync(original, Buffer.alloc(n.size), { mode: 0o600, flag: 'wx' });
+      const replacement = lstatSync(original);
+      try {
+        const rejected = await api.verify(fixture.id);
+        assert.equal(rejected.ok, false);
+        assert.equal(rejected.problem?.reason, 'corrupt');
+        assert.equal(rejected.data?.status, 'corrupt');
+        const page = await api.overview(fixture.id);
+        assert.equal(page.problem?.reason, 'corrupt');
+        assert.equal(page.data?.manifest, null);
+        assert.deepEqual(page.data?.components, []);
+        const failed = await api.health();
+        assert.equal(failed.problem?.reason, 'incomplete');
+        assert.equal(failed.data?.healthy, false);
+        assert.deepEqual(failed.data?.quarantine, [{ id: fixture.id, reason: 'corrupt' }]);
+      } finally {
+        const current = lstatSync(original);
+        assert(
+          current.isFile() &&
+            current.nlink === 1 &&
+            current.dev === replacement.dev &&
+            current.ino === replacement.ino,
+        );
+        unlinkSync(original);
+      }
+    } finally {
+      assert.equal(existsSync(original), false);
+      const saved = lstatSync(backup);
+      assert(saved.ino === n.ino && saved.dev === n.dev && saved.nlink === 1);
+      renameSync(backup, original);
+    }
+    assert.deepEqual((await api.verify(fixture.id)).data, initial.data);
+    const after = await api.health();
+    assert.equal(after.data?.healthy, true);
+    assert.equal(after.data?.head, health.data?.head);
+    assert.equal(existsSync(backup), false);
   } finally {
     api.close();
   }

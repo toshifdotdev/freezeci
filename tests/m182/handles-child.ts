@@ -67,6 +67,12 @@ await withProvider(o.provider, async () => {
   const plan = Envelope.parse(doc.plan);
   const grant = String(doc.grant),
     receipt = String(doc.receipt);
+  if (op === 'watch') {
+    const { watchReceipts, quarantine } = await import('./route-child.ts');
+    await watchReceipts(o.home);
+    await quarantine(o.home);
+    return;
+  }
   if (op === 'routes') {
     const { previews } = await import('./route-child.ts');
     await previews(o.home, plan);

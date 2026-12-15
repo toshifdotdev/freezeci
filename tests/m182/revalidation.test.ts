@@ -1,3 +1,5 @@
+import * as age from '../../packages/storage-local/src/exchange/age.ts';
+import * as operations from '../../packages/storage-local/src/exchange/operations.ts';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -211,5 +213,111 @@ it('Q8 observes cancellation written between start and notification and refuses 
     await expect(applyPlan(o, p, decide)).rejects.toMatchObject({ reason: 'replayed' });
     expect(decide.mock.calls.length).toBe(0);
     expect(await inventory(o)).toEqual(before);
+  });
+});
+it('Q8 requires a fresh operation identity before exchange setup and again at the write boundary', async () => {
+  await isolated(async (o) => {
+    const base = await inventory(o);
+    const blocked = vi.spyOn(age, 'initialize').mockImplementation(() => {
+      throw Error('unexpected key setup');
+    });
+    const action = { command: 'exchange init' } as const;
+    const abort = new AbortController();
+    abort.abort();
+    await expect(proposeChange(o, action, randomUUID(), abort.signal)).rejects.toMatchObject({
+      reason: 'cancelled',
+    });
+    for (const boundary of [false, true]) {
+      for (const fault of [
+        'missing',
+        'crossed',
+        'cancel',
+        ...(boundary ? ['signal', 'deadline'] : []),
+      ]) {
+        const p = await proposeChange(o, action, randomUUID());
+        const controller = new AbortController();
+        const save = records.start,
+          read = records.get,
+          real = operations.exchange;
+        let initial: Parameters<typeof read>[0] | undefined;
+        const start = vi.spyOn(records, 'start').mockImplementation((s, ...rest) => {
+          save(s, ...rest);
+          initial = s;
+        });
+        let inExchange = false;
+        let triggered = 0,
+          reads = 0;
+        // Simulate a changed view in the *second* session only. The signed
+        // record in the owner session must retain the observed refusal.
+        const observe = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+          const row = read(s, id);
+          if (
+            !initial ||
+            s === initial ||
+            id !== p.id ||
+            row?.kind !== 'operation' ||
+            boundary !== inExchange
+          )
+            return row;
+          reads++;
+          if (triggered) return row;
+          if (fault === 'signal' && reads === 1) return row;
+          triggered++;
+          if (fault === 'missing') return undefined;
+          if (fault === 'crossed') return { ...row, digest: sha('changed') };
+          if (fault === 'cancel') return { ...row, cancel: true };
+          if (fault === 'signal') controller.abort();
+          return row;
+        });
+        const clock = Date.now;
+        const execute = vi.spyOn(operations, 'exchange').mockImplementation(async (...args) => {
+          inExchange = true;
+          const time =
+            fault === 'deadline' ? vi.spyOn(Date, 'now').mockReturnValue(p.expires) : null;
+          if (time) triggered++;
+          try {
+            return await real(...args);
+          } finally {
+            time?.mockRestore();
+            inExchange = false;
+          }
+        });
+        const result = await perform(
+          o,
+          p,
+          { signal: controller.signal, decide: async (v) => v.digest === p.digest },
+          () => {
+            throw Error('unexpected success');
+          },
+          (err) =>
+            failure(
+              p.action.command,
+              p.id,
+              err instanceof StorageError ? new PackagedError(err.reason) : err,
+              true,
+            ),
+        );
+        expect(Date.now).toBe(clock);
+        expect(triggered, fault).toBe(1);
+        expect(reads).toBe(fault === 'signal' ? 2 : fault === 'deadline' ? 0 : 1);
+        expect(start.mock.calls.length).toBe(1);
+        expect(execute.mock.calls.length).toBe(Number(boundary));
+        expect(blocked.mock.calls.length).toBe(0);
+        expect(result).toMatchObject({
+          ok: false,
+          requestId: p.id,
+          problem: { reason: fault === 'deadline' ? 'expired' : 'cancelled' },
+        });
+        start.mockRestore();
+        execute.mockRestore();
+        observe.mockRestore();
+        const page = await events(o, p.id);
+        expect(page.result).toEqual(result);
+        expect(page.events.map((v) => v.stage)).toEqual(['authorized', 'finished']);
+        await expect(applyPlan(o, p)).rejects.toMatchObject({ reason: 'replayed' });
+        expect(await inventory(o)).toEqual(base);
+        expect(existsSync(o.home + '.exchange')).toBe(false);
+      }
+    }
   });
 });

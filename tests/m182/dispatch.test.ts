@@ -4,7 +4,7 @@ import { success, failure } from '../../packages/local/src/outcomes.ts';
 import * as consent from '../../packages/storage-local/src/authorization.ts';
 import { update } from '../../packages/storage-local/src/catalog.ts';
 import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
-import type * as Evidence from '../../packages/storage-local/src/evidence.ts';
+import * as Evidence from '../../packages/storage-local/src/evidence.ts';
 import { afterEach, it, expect, vi } from 'vitest';
 import { mkdtempSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -904,4 +904,104 @@ it('Q6 withholds pin success without a native commit and distinguishes a failed 
       expect(await native.read(id)).toEqual(baseline);
     }
   }
+});
+it('Q4 discards the dispatch view if its vault identity, head or key ring drifts while checking metadata', async () => {
+  const { store, pick, native, open, audit, before } = await create();
+  await expect(
+    openDispatch(store, { ...pick, project: 'foreign' as typeof pick.project }, outcome),
+  ).rejects.toMatchObject({ reason: 'denied' });
+  const verify = Evidence.verifyCapture;
+  for (const fault of ['library', 'head', 'epoch']) {
+    // Only the read session changes. A new authenticated read must be clean.
+    const inspect = vi.spyOn(Evidence, 'verifyCapture').mockImplementationOnce(async (s, c) => {
+      const doc = await verify(s, c);
+      if (fault === 'library') Object.assign(s, { id: randomUUID() });
+      if (fault === 'head')
+        s.state.hash = (s.state.hash.startsWith('0') ? '1' : '0') + s.state.hash.slice(1);
+      if (fault === 'epoch') s.ring.epoch++;
+      return doc;
+    });
+    try {
+      await expect(open()).rejects.toMatchObject({ reason: 'conflict' });
+      expect(inspect.mock.calls.length).toBe(1);
+    } finally {
+      inspect.mockRestore();
+    }
+    expect(await audit()).toEqual(before);
+    expect(await native.list()).toEqual([]);
+    expect((await (await open()).check()).reason).toBe('ready');
+  }
+});
+it('Q5 checks the clock and queue identity again after planning, before cancellation and at withdrawal', async () => {
+  const { native, pin, audit, before, store } = await create();
+  const guard = vi.fn();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const instant = Date.now();
+  const waiting = await native.prepare(pin);
+  vi.setSystemTime(instant - 1);
+  await expect(waiting.claim(true, guard)).rejects.toMatchObject({ reason: 'expired' });
+  expect(guard.mock.calls.length).toBe(0);
+  vi.setSystemTime(instant);
+  expect(await native.list()).toEqual([]);
+  const ticket = await native.prepare(pin);
+  const queued = await ticket.claim(true, guard);
+  const subject = ticket.request.operation;
+  const cancel = await native.prepare({ ...pin, action: 'cancel', subject });
+  const row = await access(store, false, async (s) => get(s, subject));
+  if (row?.kind !== 'operation' || !row.dispatch) throw Error('missing row');
+  const write = (v: Activity) =>
+    access(store, true, async (s) => transaction(s.db, () => put(s, v)));
+  await write({ ...row, expires: row.expires - 1 });
+  try {
+    await expect(cancel.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard.mock.calls.length).toBe(1);
+    expect(await native.list()).toEqual([queued]);
+  } finally {
+    await write(row);
+  }
+  const crossed = { ...row, dispatch: { ...row.dispatch, digest: '0'.repeat(64) } };
+  await write(crossed);
+  try {
+    await ticket.withdraw();
+    expect(await access(store, false, async (s) => get(s, subject))).toEqual(crossed);
+  } finally {
+    await write(row);
+  }
+  await expect(
+    cancel.claim(true, () => {
+      vi.setSystemTime(cancel.challenge.expires);
+    }),
+  ).rejects.toMatchObject({ reason: 'expired' });
+  expect(await native.list()).toMatchObject([
+    { operation: subject, state: 'uncertain', receipt: null, recoverable: true },
+  ]);
+  expect(await audit()).toEqual(before);
+  await ticket.withdraw();
+  expect((await native.read(subject)).status).toMatchObject({
+    state: 'abandoned',
+    receipt: { exit: 130 },
+  });
+  expect(await audit()).toEqual(before);
+});
+it('Q6 refuses an out-of-date recovery decision when an absent writer is followed by its committed claim', async () => {
+  const { operation, native, recover, event, claim, audit } = await interrupted();
+  const repair = await recover();
+  expect(repair.challenge.subject).toMatchObject({ id: operation, disposition: 'absent' });
+  await event({ type: 'claim', claim });
+  await event({ type: 'finish', nonce: claim.nonce });
+  const after = await audit();
+  expect(after).toMatchObject({ pins: 1, claims: 1 });
+  const guard = vi.fn();
+  await expect(repair.claim(true, guard)).rejects.toMatchObject({ reason: 'expired' });
+  expect(guard.mock.calls.length).toBe(0);
+  expect(await native.list()).toMatchObject([{ operation, state: 'uncertain', recoverable: true }]);
+  const fresh = await recover();
+  expect(fresh.challenge.subject).toMatchObject({ id: operation, disposition: 'committed' });
+  expect(await fresh.claim(true, guard)).toMatchObject({ state: 'complete', action: 'reconcile' });
+  expect((await native.read(operation)).status).toMatchObject({
+    state: 'complete',
+    receipt: { exit: 0 },
+  });
+  expect(await audit()).toEqual(after);
+  expect(guard.mock.calls.length).toBe(1);
 });

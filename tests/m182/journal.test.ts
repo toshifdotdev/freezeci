@@ -651,6 +651,7 @@ it('Q4 authenticates independent protected handles, denies unsafe descriptors an
     run('mismatch', other);
     run('consume');
     run('replay');
+    run('watch');
   } finally {
     rmSync(root, { recursive: true, force: true });
     expect(existsSync(root)).toBe(false);
