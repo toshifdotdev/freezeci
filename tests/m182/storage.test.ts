@@ -1,3 +1,6 @@
+import { Readable, PassThrough } from 'node:stream';
+import { parse as parseCli, transport } from '../../apps/cli/src/interface.ts';
+import * as records from '../../packages/storage-local/src/developer/records.ts';
 import { execute as runRestore } from '../../packages/storage-local/src/restore/execute.ts';
 import { propose, claimFor, request } from '../../packages/storage-local/src/authorization.ts';
 import { custody, retention } from '../../packages/storage-local/src/retention.ts';
@@ -41,7 +44,10 @@ import {
   qualify,
   loaded,
 } from '../../packages/storage-local/src/restore/eligibility.ts';
-import { StorageError as PackagedError } from '@freezeci/storage-local';
+import {
+  StorageError as PackagedError,
+  Rejection as PackagedRejection,
+} from '@freezeci/storage-local';
 import { StorageError as NativeError } from '../../packages/storage-local/src/errors.ts';
 import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -87,6 +93,7 @@ import {
   proposeChange,
   policyView,
   storageHealth,
+  Rejection as PlanRejection,
   enroll,
   control,
   perform,
@@ -511,11 +518,155 @@ function run(o: Store, p: Envelope, r: Run) {
       failure(
         p.action.command,
         p.id,
-        error instanceof NativeError ? new PackagedError(error.reason) : error,
+        error instanceof NativeError
+          ? new PackagedError(error.reason)
+          : error instanceof PlanRejection
+            ? new PackagedRejection(error.reason)
+            : error,
         true,
       ),
   );
 }
+it('Q4 accepts only the approved signed plan from a private file or a bounded noninteractive stream', async () => {
+  await nativeStore(async (o) => {
+    const original = await inventory(o);
+    const action = {
+      command: 'capture run' as const,
+      project: 'checkout' as const,
+      revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      retries: 1,
+      shard: 'single',
+    };
+    const plan = await proposeChange(o, action, randomUUID());
+    const bytes = Buffer.from(JSON.stringify(plan));
+    const args = (profile = 'checkout', digest = plan.digest) => [
+      'operation',
+      'apply',
+      '--non-interactive',
+      '--apply',
+      '--profile',
+      profile,
+      '--request-id',
+      plan.id,
+      '--approve-plan',
+      digest,
+      '--grant',
+      randomUUID(),
+    ];
+    const file = join(o.home, '..', 'review');
+    const signal = new AbortController().signal;
+    const fileInput = parseCli([...args(), '--plan-file', file]);
+    writeFileSync(file, bytes, { flag: 'wx', mode: 0o600 });
+    const parsed = await transport(fileInput, signal);
+    expect(parsed).toEqual(plan);
+    await access(o, false, async (s) => validate(s, parsed));
+    linkSync(file, file + '.alias');
+    await expect(transport(fileInput, signal)).rejects.toMatchObject({ reason: 'unsafe-input' });
+    unlinkSync(file + '.alias');
+    chmodSync(file, 0o644);
+    await expect(transport(fileInput, signal)).rejects.toMatchObject({ reason: 'unsafe-input' });
+    unlinkSync(file);
+    mkdirSync(file, { mode: 0o700 });
+    await expect(transport(fileInput, signal)).rejects.toMatchObject({ reason: 'unsafe-input' });
+    // Parse only. This fixture never passes the plan or synthetic grant to an executor.
+    async function stream(input: Readable, flags = args(), abort = false) {
+      vi.stubGlobal('process', Object.create(process, { stdin: { value: input } }));
+      try {
+        const c = new AbortController();
+        const result = transport(parseCli([...flags, '--plan-stdin']), c.signal);
+        if (abort) c.abort();
+        return await result;
+      } finally {
+        vi.unstubAllGlobals();
+        if (!abort) input.destroy();
+      }
+    }
+    const split = () => Readable.from([bytes.subarray(0, 6), bytes.subarray(6)]);
+    expect(await stream(split())).toEqual(plan);
+    await expect(stream(split(), args('reservation'))).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    await expect(stream(split(), args('checkout', sha('other')))).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    await expect(
+      stream(Readable.from([Buffer.alloc(262144), Buffer.alloc(1)])),
+    ).rejects.toMatchObject({ reason: 'unsafe-input' });
+    const waiting = new PassThrough();
+    try {
+      await expect(stream(waiting, args(), true)).rejects.toMatchObject({ reason: 'cancelled' });
+      expect(waiting.destroyed).toBe(true);
+    } finally {
+      waiting.destroy();
+    }
+    await expect(stream(Object.assign(split(), { isTTY: true }))).rejects.toMatchObject({
+      reason: 'denied',
+    });
+    const altered = await stream(
+      Readable.from([Buffer.from(JSON.stringify({ ...plan, action: { ...action, retries: 2 } }))]),
+    );
+    await expect(access(o, false, async (s) => validate(s, altered))).rejects.toMatchObject({
+      reason: 'untrusted',
+    });
+    await expect(control(o, 'cancel', plan.id, async () => true, signal)).rejects.toMatchObject({
+      reason: 'unavailable',
+    });
+    expect(await inventory(o)).toEqual(original);
+  });
+});
+it('Q8 reports a lost terminal write separately from a committed change or cancellation and refuses replay', async () => {
+  for (const cancelled of [false, true]) {
+    await nativeStore(async (o) => {
+      const original = await inventory(o);
+      const p = await proposeChange(o, change, randomUUID());
+      const controller = new AbortController();
+      const decide = vi.fn(async () => true);
+      const persist = records.push;
+      const fault = vi.spyOn(records, 'push').mockImplementation((s, n) => {
+        if (n.terminal) throw Error('private fault');
+        return persist(s, n);
+      });
+      try {
+        const result = await run(o, p, {
+          signal: controller.signal,
+          decide,
+          onEvent: (n) => {
+            if (cancelled && n.stage === 'authorized') controller.abort();
+          },
+        });
+        expect(result).toMatchObject({
+          status: 'degraded',
+          ok: false,
+          problem: { reason: 'receipt-recovery', recovery: true },
+        });
+        expect(JSON.stringify(result)).not.toContain('private fault');
+        expect(fault.mock.calls.map(([, n]) => n.stage)).toEqual(['authorized', 'finished']);
+        const originalAnswer = fault.mock.calls.at(-1)![1].result!;
+        expect(originalAnswer.ok).toBe(!cancelled);
+        expect(originalAnswer.exit).toBe(cancelled ? 130 : 0);
+        expect(result.data).toEqual(originalAnswer.data);
+        if (cancelled) expect(result.exit).toBe(130);
+        else expect(result.exit).toBeGreaterThan(0);
+      } finally {
+        fault.mockRestore();
+      }
+      const state = await inventory(o);
+      expect(state.records).toHaveLength(1);
+      expect(state.records[0]).toMatchObject({
+        events: [{ stage: 'authorized', terminal: false }],
+        result: null,
+      });
+      expect(state.limits).toEqual(cancelled ? original.limits : change.limits);
+      expect(state.head === original.head).toBe(cancelled);
+      expect(state.catalog).toBe('ok');
+      await expect(
+        run(o, p, { signal: new AbortController().signal, decide }),
+      ).rejects.toMatchObject({ reason: 'replayed' });
+      expect(decide).toHaveBeenCalledOnce();
+      expect(await inventory(o)).toEqual(state);
+    });
+  }
+});
 it('Q4 authenticates a plan before approval and rejects a valid signature bound to another home', async () => {
   await nativeStore(async (o) => {
     const original = await inventory(o);

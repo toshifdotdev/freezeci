@@ -151,8 +151,8 @@ function tests() {
     assert.equal(fresh, manifest.added);
     assert.equal(data.numTotalTests, old + fresh);
     assert.equal(data.numPassedTests, old + fresh);
-    assert.equal(data.numTotalTestSuites, 56);
-    assert.equal(data.numPassedTestSuites, 56);
+    assert.equal(data.numTotalTestSuites, 57);
+    assert.equal(data.numPassedTestSuites, 57);
     for (const tag of [
       'numPendingTests',
       'numFailedTests',
