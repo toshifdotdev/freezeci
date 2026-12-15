@@ -1,6 +1,17 @@
+import { custody, retention } from '../../packages/storage-local/src/retention.ts';
 import { execFileSync } from 'node:child_process';
 import { type Study } from '@freezeci/contracts/v1';
-import { reviewTarget } from '../../packages/storage-local/src/capture/profile.ts';
+import {
+  captureSample,
+  previewCapture,
+  type SampleOptions,
+  type SampleReview,
+} from '../../packages/storage-local/src/capture/sample.ts';
+import {
+  reviewTarget,
+  origin,
+  type Target,
+} from '../../packages/storage-local/src/capture/profile.ts';
 import { active } from '../../packages/storage-local/src/lab/generations.ts';
 import { reviewStudy, resources } from '../../packages/storage-local/src/lab/operations.ts';
 import {
@@ -46,10 +57,17 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fresh, sha, signature } from '../../packages/storage-local/src/keys.ts';
+import { fresh, sha, signature, validateRing } from '../../packages/storage-local/src/keys.ts';
 import { block, plaintext, store, verifyObject } from '../../packages/storage-local/src/objects.ts';
 import fc from 'fast-check';
-import { Manifest, canonical, type Envelope } from '@freezeci/contracts/v1';
+import {
+  Manifest,
+  Component,
+  completeness,
+  matchesPolicy,
+  canonical,
+  type Envelope,
+} from '@freezeci/contracts/v1';
 import { sample } from '../fixtures/library-sample.ts';
 import { environments } from '../../packages/storage-local/src/restore/api.ts';
 import { verifyCapture } from '../../packages/storage-local/src/evidence.ts';
@@ -61,6 +79,8 @@ import {
   access,
   validate,
   proposeChange,
+  policyView,
+  storageHealth,
   enroll,
   control,
   perform,
@@ -2210,3 +2230,430 @@ it('Q5 consumes scoped stop and recovery plans on refusal, tamper, cancellation 
     }
   });
 });
+
+it('Q4 fences damaged key rings, signer substitution and missing wrapping epochs before any evidence is opened', () => {
+  const original = fresh(),
+    other = fresh();
+  validateRing(original);
+  for (const patch of [{ schema: 2 }, { epoch: 0 }, { epoch: 1025 }, { epoch: 1.5 }])
+    expect(() => validateRing({ ...original, ...patch })).toThrow(/^unsupported$/);
+  expect(() => validateRing({ ...original, signer: { ...original.signer, private: '' } })).toThrow(
+    /^lost-signer$/,
+  );
+  for (const entries of [
+    { [other.signer.id]: original.signer.pub },
+    { [original.ledger.id]: original.ledger.pub },
+    { [other.signer.id]: other.signer.pub },
+    { invalid: other.signer.pub },
+  ])
+    expect(() => validateRing({ ...original, public: entries })).toThrow(/^untrusted$/);
+  expect(() =>
+    validateRing({ ...original, ledger: { ...original.ledger, id: other.ledger.id } }),
+  ).toThrow(/^lost-signer$/);
+  expect(() =>
+    validateRing({ ...original, signer: { ...original.signer, private: other.signer.private } }),
+  ).toThrow(/^lost-signer$/);
+  expect(() => validateRing({ ...original, epoch: 2 })).toThrow(/^missing-key$/);
+  validateRing(original);
+});
+
+it('Q6 keeps incomplete transfers, unverified bytes and modified generations out of automatic retention', async () => {
+  await nativeStore(async (o) => {
+    const id = await publishFixture(o, 'custody');
+    const before = await inventory(o);
+    const policy = await policyView(o);
+    expect(policy).toMatchObject({ total: 1, unattended: false, warning: 80, critical: 95 });
+    expect(policy.investigations[0]).toMatchObject({
+      capture: id,
+      expired: false,
+      eligible: false,
+      protected: [],
+    });
+    await expect(
+      proposeChange(o, { command: 'storage sweep', target: id }, randomUUID()),
+    ).rejects.toThrow(/^protected$/);
+    expect(await storageHealth(o)).toMatchObject({
+      inventoryHealthy: true,
+      operations: [],
+      transfers: [],
+    });
+    const work = { ...modelWork(id), dirty: true };
+    await access(o, true, async (s) => {
+      const capture = s.state.captures.get(id)!;
+      const part = capture.parts[0]!;
+      const file = join(s.root, 'objects', part.file);
+      const displaced = join(s.root, 'staging', randomUUID());
+      const stamp = custody(s.root, part.file);
+      const eligible = retention(s, { ...capture, created: 1 });
+      expect(eligible).toMatchObject({ eligible: true, protected: [] });
+      expect(eligible.reclaimable).toBeGreaterThan(0);
+      renameSync(file, displaced);
+      try {
+        expect(() => custody(s.root, part.file)).toThrow(/^incomplete$/);
+        const review = retention(s, { ...capture, created: 1 });
+        expect(review).toMatchObject({ eligible: false, protected: ['missing-or-wrong-length'] });
+        expect(review.objects[0]).toMatchObject({ present: false, reclaimable: 0 });
+        expect((await storageHealth(o)).inventoryHealthy).toBe(false);
+      } finally {
+        renameSync(displaced, file);
+      }
+      expect(stamp).toMatch(/^[a-f0-9]{64}$/);
+      expect(retention(s, capture).reclaimable).toBe(eligible.reclaimable);
+      expect(await inventory(o)).toEqual(before);
+      append(s, { type: 'work', value: work });
+      update(s.root, s.state);
+      const t = record(s, {
+        id: randomUUID(),
+        capture: id,
+        peak: 0,
+        files: { [part.file]: 'pending' },
+        direction: 'import',
+      });
+      const blocked = retention(s, { ...capture, created: 1 });
+      expect(blocked).toMatchObject({
+        eligible: false,
+        reclaimable: 0,
+        protected: ['working-copy', 'modified-or-pending', 'operation'],
+      });
+      expect(() => recovery(s, t.id, true)).toThrow(/^protected$/);
+      expect(existsSync(file)).toBe(true);
+      expect(await storageHealth(o)).toMatchObject({
+        inventoryHealthy: false,
+        advice: 'Review exact transfer recovery.',
+      });
+      await expect(proposeChange(o, change, randomUUID())).rejects.toThrow(/^incomplete$/);
+      append(s, { type: 'exchange', closed: t.id });
+      update(s.root, s.state);
+      await expect(
+        proposeChange(o, { command: 'cleanup', target: id }, randomUUID()),
+      ).rejects.toThrow(/^pinned$/);
+      expect(await verifyCapture(s, capture)).toMatchObject({ attempt: { captureId: id } });
+    });
+    expect((await inventory(o)).captures).toBe(1);
+    expect((await overview(o, id)).integrity).toBe('verified');
+  });
+});
+
+it('Q4 checks canonical service order, exact image and build custody and required dependencies independently of policy matching', async () => {
+  const { full, database } = restoreShape();
+  if (full.recipe.mode !== 'full' || full.build.state !== 'verified') throw Error('full fixture');
+  const [db, app] = full.recipe.services;
+  if (!db || !app) throw Error('missing services');
+  const mock = { ...app, name: 'fixture', role: 'mock' as const, dependsOn: [] };
+  const policy = {
+    ...full.policy,
+    application: { ...full.policy.application, mocks: [mock.name] },
+  };
+  const wired = { ...app, dependsOn: [db.name, mock.name] };
+  const recipe = full.recipe;
+  const valid = Manifest.parse({
+    ...full,
+    policy,
+    recipe: { ...recipe, services: [db, mock, wired] },
+  });
+  expect(await matchesPolicy(valid)).toBe(false);
+  expect(await matchesPolicy(full)).toBe(true);
+  const refused = (value: unknown) => {
+    const r = Manifest.safeParse(value);
+    expect(r.success).toBe(false);
+    expect(r.error?.issues).toContainEqual(expect.objectContaining({ code: 'custom', path: [] }));
+  };
+  for (const services of [
+    [db, db, app],
+    [db, { ...app, dependsOn: [db.name, db.name] }],
+    [app, db],
+    [{ ...db, name: 'other' }, app],
+    [db, { ...app, name: 'other' }],
+    [db, { ...app, image: sha('substitution') }],
+    [db, { ...app, dependsOn: [] }],
+    [db, mock, app],
+    [db],
+  ])
+    refused({ ...full, recipe: { ...recipe, services } });
+  for (const services of [
+    [mock, { ...db, dependsOn: [mock.name] }, wired],
+    [db, mock, app],
+    [mock],
+  ])
+    refused({ ...valid, recipe: { ...recipe, services } });
+  refused({ ...database, recipe: { ...recipe, mode: 'database-only' } });
+  refused({ ...database, recipe });
+  refused({ ...full, build: { ...full.build, service: 'other' } });
+  refused({ ...full, build: database.build });
+  expect(Manifest.parse(full)).toEqual(full);
+});
+
+it('Q4 distinguishes missing exports, policy exclusions, impossible timing and explicitly compared retries', () => {
+  const { full } = restoreShape();
+  const { timing, components, policy } = full;
+  const invalid = (patch: object, path: string[] = []) => {
+    const result = Manifest.safeParse({ ...full, ...patch });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues).toContainEqual(expect.objectContaining({ code: 'custom', path }));
+  };
+  for (const patch of [
+    { exportStart: null },
+    { exportStart: null, snapshotAt: timing.detectedAt },
+    { exportEnd: null },
+    { cleanupStart: null },
+    { cleanupStart: null, cleanupEnd: null, cleanup: 'unknown' },
+    { cleanupEnd: null },
+    { before: false },
+    { after: true },
+    { cleanup: 'failed' },
+  ])
+    invalid({ timing: { ...timing, ...patch } }, ['timing']);
+  invalid({
+    timing: { ...timing, order: 'unproved', exportStart: null, exportEnd: null },
+    completeness: 'partial',
+  });
+  invalid({ createdAt: '2026-12-14T00:00:00.000Z' });
+  invalid({ finalizedAt: '2026-12-12T00:00:00.000Z' });
+  invalid({ timing: { ...timing, order: 'manual' }, completeness: 'partial' });
+  invalid({
+    policy: { ...policy, capture: { ...policy.capture, framework: 'manual', boundary: 'manual' } },
+  });
+  invalid({ attempt: { ...full.attempt, browser: null } });
+  invalid({ attempt: { ...full.attempt, project: 'unrelated' } });
+  const comparison = {
+    outcome: { ...full.outcome, status: 'passed', assertion: 'matched' },
+    comparisonOf: randomUUID(),
+  };
+  const retryPolicy = { ...policy, capture: { ...policy.capture, retryComparison: true } };
+  invalid(comparison);
+  invalid({ ...comparison, policy: retryPolicy });
+  const retry = {
+    ...full,
+    ...comparison,
+    policy: retryPolicy,
+    attempt: { ...full.attempt, retry: 1 },
+  };
+  expect(Manifest.parse(retry).comparisonOf).toBe(comparison.comparisonOf);
+  const trace = components.find((c) => c.role === 'trace')!;
+  const failed = { state: 'failed' as const, reason: 'missing' as const };
+  const forgery = { ...trace, result: failed };
+  invalid({
+    components: components.map((c) => (c === trace ? forgery : c)),
+    completeness: 'partial',
+  });
+  for (const role of ['log', 'screenshot'])
+    invalid({
+      components: [...components, { ...forgery, id: randomUUID(), role }],
+      completeness: 'partial',
+    });
+  const lost = components.map((c) => (c.role === 'trace' ? c : { ...c, result: failed }));
+  expect(completeness({ timing, components: lost })).toBe('failed');
+  expect(Manifest.parse({ ...full, components: lost, completeness: 'failed' }).completeness).toBe(
+    'failed',
+  );
+  invalid({ components: lost, completeness: 'partial' });
+  for (const part of components.filter((c) => c.role !== 'trace')) {
+    expect(Component.safeParse({ ...part, result: trace.result }).success).toBe(false);
+    expect(Component.safeParse({ ...part, requiredFor: 'optional' }).success).toBe(false);
+  }
+});
+
+it('Q4 rejects interrupted OCI streams, ambiguous references and mismatched config identity before releasing a manifest', () => {
+  const blob = (digest: string) => 'blobs/sha256/' + digest.slice(7);
+  const config = Buffer.from(
+    JSON.stringify({ os: 'linux', architecture: 'amd64', rootfs: { diff_ids: [] } }),
+  );
+  const configDigest = 'sha256:' + sha(config);
+  const layers = Array.from({ length: 6 }, (_, i) => Buffer.from('layer-' + i));
+  const entries = layers.map((data) => ({ digest: 'sha256:' + sha(data), size: data.length }));
+  const manifest = Buffer.from(
+    JSON.stringify({ config: { digest: configDigest, size: config.length }, layers: entries }),
+  );
+  const digest = 'sha256:' + sha(manifest);
+  const legacy = { Config: blob(configDigest), Layers: entries.map((entry) => blob(entry.digest)) };
+  const reference = { digest, size: manifest.length };
+  const index = { schemaVersion: 2, manifests: [reference] };
+  const prepared = {
+    image: digest,
+    config: configDigest,
+    manifest: digest,
+    layers: entries.map((x) => x.digest),
+    daemon: '28',
+    compose: '2',
+    database: 'fixture',
+    bundle: sha('test'),
+    inputs: sha('source'),
+  };
+  const tar = (front: unknown = index, old: unknown = [legacy], layout = '1.0.0', extra = false) =>
+    Buffer.concat([
+      imageRecord('index.json', Buffer.from(JSON.stringify(front))),
+      imageRecord('manifest.json', Buffer.from(JSON.stringify(old))),
+      imageRecord('oci-layout', Buffer.from(JSON.stringify({ imageLayoutVersion: layout }))),
+      imageRecord(blob(digest), manifest),
+      imageRecord(blob(configDigest), config),
+      ...layers.map((data, i) => imageRecord(blob(entries[i]!.digest), data)),
+      ...(extra ? [imageRecord('blobs/sha256/' + sha('other'), Buffer.from('other'))] : []),
+      Buffer.alloc(1024),
+    ]);
+  const never = vi.fn();
+  const refuse = (
+    bytes: Buffer,
+    overrides: Partial<typeof prepared> = {},
+    reachesPlatform = false,
+  ) => {
+    const parser = new ArchiveCheck();
+    parser.push(bytes);
+    // A linked control reaches the diff-ID comparison. Every broken link must
+    // stop earlier, even though both failures are reported as "archive".
+    const observed = vi.fn(() => prepared.layers);
+    const input = {
+      ...prepared,
+      ...overrides,
+      get layers() {
+        return observed();
+      },
+    };
+    expect(() => parser.finish(input, never)).toThrow(/^archive$/);
+    expect(observed).toHaveBeenCalledTimes(reachesPlatform ? 1 : 0);
+    expect(never).not.toHaveBeenCalled();
+  };
+  const unqualified = tar();
+  for (const cut of [1, 512, 513, 520, 1024, unqualified.length - 512])
+    refuse(unqualified.subarray(0, cut));
+  for (const invalid of [
+    { ...index, schemaVersion: 1 },
+    { ...index, manifests: [] },
+    { ...index, manifests: [{ digest: 'bad' }] },
+  ])
+    refuse(tar(invalid));
+  for (const old of [
+    [],
+    [{ ...legacy, RepoTags: ['unapproved'] }],
+    [{ ...legacy, Config: 'other' }],
+    [{ ...legacy, Layers: legacy.Layers.slice().reverse() }],
+  ])
+    refuse(tar(index, old));
+  refuse(tar(index, [legacy], '1.1.0'));
+  refuse(tar(index, [legacy], '1.0.0', true));
+  for (const name of ['manifest', 'image', 'config'])
+    refuse(unqualified, { [name]: 'sha256:' + sha('wrong') });
+  // Even correctly digested and linked members cannot authorize an incomplete platform config.
+  refuse(unqualified, {}, true);
+});
+
+it('Q4 identifies each historical synthetic workflow from inert reported metadata and refuses malformed profile input', async () => {
+  const revision = 'a'.repeat(40);
+  const input = {
+    mode: 'ci' as const,
+    project: 'checkout',
+    revision,
+    retries: 1,
+    shard: 'history',
+  };
+  for (const workflow of ['m1-3', 'm1-5', 'm1-6', 'm1-7', 'm1-9a']) {
+    // Pure parser inputs only. Never set the actual runner environment.
+    const metadata = {
+      GITHUB_REPOSITORY_ID: '1494777878',
+      GITHUB_RUN_ID: '11',
+      GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_JOB: 'check',
+      GITHUB_ACTIONS: 'true',
+      RUNNER_ENVIRONMENT: 'github-hosted',
+      GITHUB_REPOSITORY: 'toshifdotdev/freezeci',
+      GITHUB_ACTOR_ID: '222249489',
+      GITHUB_REF: 'refs/heads/main',
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_SHA: revision,
+      FREEZECI_APPROVED_SHA: revision,
+      GITHUB_WORKFLOW_REF:
+        'toshifdotdev/freezeci/.github/workflows/' + workflow + '.yml@refs/heads/main',
+    };
+    expect(origin(input, metadata)).toMatchObject({
+      kind: 'github-actions',
+      authority: 'runner-reported',
+      workflow: workflow + '.yml',
+      workflowAttempt: 1,
+      runId: '11',
+    });
+    expect(() => origin({ ...input, mode: 'other' } as unknown as Target, metadata)).toThrow(
+      /^origin$/,
+    );
+  }
+  for (const patch of [
+    { project: 1 },
+    { revision: null },
+    { shard: [] },
+    { omitComparison: false },
+    { omitImage: false },
+  ])
+    await expect(reviewTarget({ ...input, ...patch } as unknown as Target)).rejects.toThrow(
+      /^profile$/,
+    );
+  const options = { ...input, home: '/unused', provider: 'disposable' as const, enabled: false };
+  for (const patch of [
+    { home: 'relative' },
+    { home: '/bad\0path' },
+    { home: false },
+    { enabled: 0 },
+    { provider: 'env' },
+  ])
+    await expect(
+      previewCapture({ ...options, ...patch } as unknown as SampleOptions),
+    ).rejects.toThrow(/^profile$/);
+});
+it('Q5 distinguishes a disabled capture, a blocked catalog and refusal after review without launching a producer', async () => {
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  await nativeStore(async (o) => {
+    const input = {
+      ...o,
+      mode: 'local' as const,
+      project: 'checkout',
+      revision,
+      shard: 'refusal',
+      retries: 1,
+    };
+    const before = await inventory(o);
+    const see: SampleReview[] = [];
+    const decline = async (review: SampleReview) => {
+      see.push(review);
+      return false;
+    };
+    await expect(captureSample({ ...input, enabled: false }, decline)).rejects.toThrow(
+      /^approval$/,
+    );
+    expect(see[0]).toMatchObject({
+      enabled: false,
+      head: null,
+      epoch: null,
+      principal: 'test-only',
+      signer: 'none',
+      library: 'none',
+      blocked: null,
+      permissions: ['isolated-build', 'run-synthetic-test', 'remove-owned-services'],
+    });
+    const controller = new AbortController();
+    await expect(
+      captureSample(
+        { ...input, enabled: true },
+        async (r) => {
+          see.push(r);
+          controller.abort();
+          return true;
+        },
+        controller.signal,
+      ),
+    ).rejects.toThrow(/^approval$/);
+    expect(see[1]).toMatchObject({ enabled: true, head: before.head, blocked: null });
+    expect(await inventory(o)).toEqual(before);
+    await access(o, true, async (s) =>
+      append(s, { type: 'exchange', trust: { scope: sha('other'), allowed: true } }),
+    );
+    const stale = await inventory(o);
+    expect(stale.catalog).toBe('drift');
+    await expect(captureSample({ ...input, enabled: true }, decline)).rejects.toThrow(/^approval$/);
+    expect(see).toHaveLength(3);
+    expect(see[2]).toMatchObject({
+      enabled: false,
+      library: 'none',
+      head: null,
+      blocked: 'incomplete',
+      permissions: see[0]!.permissions,
+    });
+    expect(await inventory(o)).toEqual(stale);
+  });
+}, 30000);

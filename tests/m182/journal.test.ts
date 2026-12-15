@@ -1,9 +1,19 @@
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, existsSync } from 'node:fs';
+import {
+  chmodSync,
+  linkSync,
+  openSync,
+  closeSync,
+  writeFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  existsSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, randomBytes } from 'node:crypto';
 import {
   backup,
   verifyBackup,
@@ -574,3 +584,74 @@ it('Q8 exercises installation, interrupted links, rollback and unsafe workspaces
     expect(existsSync(root)).toBe(false);
   }
 }, 20000);
+
+it('Q4 authenticates independent protected handles, denies unsafe descriptors and consumes the scoped grant once', () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-handles-'));
+  try {
+    const create = (name: string, length = 32) => {
+      const key = randomBytes(length);
+      try {
+        writeFileSync(join(root, name), key, { mode: 0o600, flag: 'wx' });
+      } finally {
+        key.fill(0);
+      }
+      return join(root, name);
+    };
+    const master = create('master'),
+      recovery = create('backup'),
+      grant = create('grant'),
+      other = create('other');
+    const unsafe = create('unsafe'),
+      short = create('short', 31),
+      linked = create('linked');
+    chmodSync(unsafe, 0o640);
+    linkSync(linked, join(root, 'second'));
+    const run = (op: string, fifth = grant, fourth = recovery) => {
+      const fds: number[] = [];
+      try {
+        for (const name of [master, fourth, fifth]) fds.push(openSync(name, 'r'));
+        const result = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', resolve('tests/m182/handles-child.ts'), op],
+          {
+            env: { HOME: root },
+            stdio: ['ignore', 'pipe', 'pipe', ...fds],
+            encoding: 'utf8',
+            timeout: 8000,
+            maxBuffer: 16384,
+          },
+        );
+        expect(result.error, op).toBeUndefined();
+        expect(result.signal, op).toBeNull();
+        if (result.status !== 0) {
+          // Supply only an allowlisted source coordinate, never the exception, key material or payload.
+          const frame = /\/(tests\/m182\/(?:handles|route)-child\.ts:[0-9]{1,6}):/.exec(
+            String(result.stderr),
+          );
+          if (frame) throw Error('isolated check failed ' + frame[1]);
+        }
+        expect(result.status, op).toBe(0);
+        expect(result.stdout, op).toBe('verified');
+      } finally {
+        for (const fd of fds) closeSync(fd);
+      }
+    };
+    run('init');
+    run('routes');
+    run('deny-backup', grant, master);
+    run('backup');
+    run('wrong-backup', grant, other);
+    run('verify');
+    run('recover');
+    for (const invalid of [unsafe, short, master, linked, root]) run('deny', invalid);
+    run('enroll');
+    run('duplicate');
+    run('repeat-plan');
+    run('mismatch', other);
+    run('consume');
+    run('replay');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
+}, 60000);

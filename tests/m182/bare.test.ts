@@ -1,3 +1,8 @@
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { display, size } from '../../apps/cli/src/display.ts';
@@ -336,3 +341,82 @@ it('Q5 translates only exact study flags and refuses mismatched row edits before
     counterevidence: peer,
   });
 });
+
+// Use a real, disposable Linux terminal, separate from the sealed consumer.
+// No success token is supplied for a storage write. Only menu choices and
+// explicit refusals are sent. The process receives no user provider or CI state.
+it('Q5 requires an exact terminal choice and keeps refused setup out of the filesystem', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-choice-'));
+  const cli = resolve('apps/cli/dist/main.js'),
+    home = join(root, 'vault');
+  const terminal = async (args: string[], answers: string[], exit: number, match: RegExp) => {
+    const pieces = [process.execPath, cli, ...args];
+    expect(pieces.every((v) => /^[a-zA-Z0-9_./-]+$/.test(v))).toBe(true);
+    const child = spawn('/usr/bin/script', ['-qefc', 'exec ' + pieces.join(' '), '/dev/null'], {
+      cwd: join(root, 'work'),
+      env: {
+        HOME: root,
+        PATH: '/usr/bin:/bin',
+        NO_COLOR: '1',
+        TERM: 'dumb',
+        COLUMNS: '110',
+        LANG: 'C.UTF-8',
+      },
+      timeout: 8000,
+    });
+    const replies = answers.slice();
+    let transcript = '',
+      consumed = 0,
+      overrun = false;
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (overrun) return;
+      transcript += chunk.toString();
+      if (transcript.length > 65536) {
+        overrun = true;
+        child.kill();
+        return;
+      }
+      if (
+        replies.length &&
+        /(?:to approve|Enter to cancel) >/.test(
+          stripVTControlCharacters(transcript.slice(consumed)),
+        )
+      ) {
+        consumed = transcript.length;
+        child.stdin.write(replies.shift() + '\n');
+      }
+    });
+    child.stderr.resume();
+    let failedWrite = false;
+    child.stdin.on('error', () => {
+      failedWrite = true;
+    });
+    const code = await new Promise<number | null>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', resolve);
+    });
+    expect(overrun || failedWrite).toBe(false);
+    expect(code).toBe(exit);
+    expect(replies).toEqual([]);
+    expect(match.test(stripVTControlCharacters(transcript))).toBe(true);
+    expect(existsSync(home)).toBe(false);
+  };
+  try {
+    mkdirSync(join(root, 'work'), { mode: 0o700 });
+    await terminal([], ['1'], 0, /Explore local investigations/);
+    await terminal([], ['help db'], 0, /Explore local investigations/);
+    await terminal([], ['help'], 2, /Explore local investigations/);
+    await terminal([], ['100'], 2, /Explore local investigations/);
+    await terminal([], [''], 130, /Explore local investigations/);
+    await terminal(['capture', 'run'], ['q'], 130, /Select a synthetic project/);
+    await terminal(
+      ['storage', 'init', '--home', home, '--apply'],
+      ['decline'],
+      3,
+      /Type initialize to approve[\s\S]*\/ denied\b/,
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
+}, 65000);

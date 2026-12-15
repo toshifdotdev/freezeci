@@ -105,6 +105,137 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('Q4 closes a session whose deadline has already passed and ignores delayed pairing and refresh', async () => {
+  const { ui, port, reset, received } = create();
+  port.deadline.mockReturnValue(0);
+  await ui.checkOutcome();
+  await ui.pair('expired');
+  expect(reset).toHaveBeenCalledOnce();
+  expect(received).toHaveLength(0);
+  expect(port.renew).not.toHaveBeenCalled();
+  expect(port.list).not.toHaveBeenCalled();
+  await ui.refresh();
+  ui.end();
+  expect(reset).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q7 recovers a lost response through an authenticated record and clears it if the refresh loses authority', async () => {
+  const { ui, port, reset, last, plan, caps } = create();
+  await ui.pair('synthetic');
+  await ui.checkOutcome();
+  expect(port.status).not.toHaveBeenCalled();
+  await ui.plan(null);
+  await vi.advanceTimersByTimeAsync(500);
+  const completed = row();
+  completed.operation = plan.operation;
+  completed.receipt!.id = plan.operation;
+  port.submit.mockRejectedValueOnce(new wire.Refused(503));
+  port.status.mockResolvedValueOnce(completed);
+  port.list.mockResolvedValueOnce({ items: [completed], next: null });
+  await ui.submit();
+  expect(last()).toMatchObject({
+    selected: completed,
+    unresolved: null,
+    message: 'Reply interrupted. Showing the retained local record.',
+  });
+  expect(port.watch).not.toHaveBeenCalled();
+  await ui.submit();
+  expect(port.submit).toHaveBeenCalledOnce();
+  expect(port.status).toHaveBeenCalledOnce();
+  port.renew.mockResolvedValueOnce({ ...caps, epoch: 'd'.repeat(64) });
+  port.status.mockRejectedValueOnce(new wire.Refused(0));
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(port.renew).toHaveBeenLastCalledWith([plan.operation]);
+  expect(reset).toHaveBeenCalledOnce();
+  expect(port.submit).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q7 drops successful and failed late submission replies after explicit revocation', async () => {
+  for (const lost of [true, false]) {
+    const { ui, port, mask, reset, item, received } = create();
+    await ui.pair('synthetic');
+    await ui.plan(null);
+    await vi.advanceTimersByTimeAsync(500);
+    let release!: () => void;
+    port.submit.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          release = () => (lost ? reject(new wire.Refused(503)) : resolve(item));
+        }),
+    );
+    const pending = ui.submit();
+    expect(port.submit).toHaveBeenCalledOnce();
+    await ui.close();
+    const count = received.length;
+    release();
+    await pending;
+    expect(mask).toHaveBeenCalledOnce();
+    expect(reset).toHaveBeenCalledExactlyOnceWith('This tab was revoked.');
+    expect(port.status).not.toHaveBeenCalled();
+    expect(port.list).toHaveBeenCalledOnce();
+    expect(received).toHaveLength(count);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+it('Q7 rechecks interruptions once and stops on invalid status authority without replay or retry', async () => {
+  for (const phase of ['receipt', 'revoked', 'connection'] as const) {
+    const { ui, port, reset, item, last } = create();
+    const completed = row();
+    completed.operation = item.operation;
+    completed.receipt!.id = item.operation;
+    port.status.mockResolvedValueOnce(item);
+    if (phase === 'revoked') port.status.mockRejectedValueOnce(new wire.Refused(0));
+    else port.status.mockResolvedValueOnce(completed);
+    if (phase === 'connection') port.watch.mockRejectedValueOnce(Error('transport'));
+    await ui.pair('synthetic');
+    await ui.select(item.operation);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(port.watch).toHaveBeenCalledOnce();
+    expect(port.status).toHaveBeenCalledTimes(2);
+    expect(port.submit).not.toHaveBeenCalled();
+    if (phase === 'revoked') expect(reset).toHaveBeenCalledOnce();
+    else {
+      expect(last()).toMatchObject({
+        selected: completed,
+        message: 'Live updates were interrupted. Showing the latest local record.',
+      });
+      expect(reset).not.toHaveBeenCalled();
+    }
+    ui.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+it('Q4 fails closed when a decision check or explicit outcome lookup loses authority', async () => {
+  for (const stage of ['decision', 'status', 'outcome', 'list'] as const) {
+    const { ui, port, reset, received } = create();
+    await ui.pair('synthetic');
+    await ui.plan(null);
+    if (stage === 'decision') port.decision.mockRejectedValueOnce(new wire.Refused(503));
+    await vi.advanceTimersByTimeAsync(500);
+    if (stage === 'status') port.status.mockRejectedValueOnce(new wire.Refused(0));
+    if (stage === 'outcome')
+      port.status
+        .mockRejectedValueOnce(new wire.Refused(503))
+        .mockRejectedValueOnce(new wire.Refused(0));
+    if (stage === 'list') port.list.mockRejectedValueOnce(new wire.Refused(0));
+    await ui.submit();
+    if (stage === 'outcome') await ui.checkOutcome();
+    expect(reset).toHaveBeenCalledOnce();
+    const count = received.length;
+    await ui.submit();
+    await ui.refresh();
+    expect(received).toHaveLength(count);
+    expect(port.submit).toHaveBeenCalledTimes(Number(stage !== 'decision'));
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
 it('Q6 holds preknown identity through a lost reply, missing receipt and an explicit check', async () => {
   const { ui, port, plan, item, last, approved } = create();
   await ui.pair('synthetic');
