@@ -518,3 +518,41 @@ it('Q6 verifies publication after a cut at the final link and never deletes an a
     });
   });
 });
+
+it('Q4 detects an input switch and a short read during inspection without closing the caller handle', async () => {
+  await temporary(async (dir) => {
+    const input = join(dir, 'input'),
+      other = join(dir, 'other');
+    const bytes = Buffer.alloc(age.wireSize(2));
+    write(input, bytes);
+    write(other, bytes);
+    const h = files.openInput(input, archiveLimits.wire);
+    try {
+      const guard = vi.fn();
+      expect(() => age.inspectWire(other, guard, h)).toThrow(/^ownership$/);
+      expect(guard).not.toHaveBeenCalled();
+      for (const size of [167, 0]) {
+        truncateSync(input, bytes.length);
+        let visits = 0;
+        expect(() =>
+          age.inspectWire(
+            input,
+            () => {
+              visits++;
+              truncateSync(input, size);
+            },
+            h,
+          ),
+        ).toThrow(size === 0 ? /^archive-truncated$/ : /^archive-format$/);
+        expect(visits).toBe(1);
+        expect(fstatSync(h.fd).size).toBe(size);
+        expect(readFileSync(other)).toEqual(bytes);
+      }
+    } finally {
+      closeSync(h.fd);
+    }
+    files.erase(input);
+    files.erase(other);
+    expect(readdirSync(dir)).toEqual([]);
+  });
+});

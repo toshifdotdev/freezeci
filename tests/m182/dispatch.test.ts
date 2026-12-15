@@ -1005,3 +1005,80 @@ it('Q6 refuses an out-of-date recovery decision when an absent writer is followe
   expect(await audit()).toEqual(after);
   expect(guard.mock.calls.length).toBe(1);
 });
+
+it('Q5 rechecks the pin deadline before starting and after measuring available space', async () => {
+  const { native, store, pin, pick, audit, before } = await create();
+  const ticket = await native.prepare(pin);
+  const queued = await ticket.claim(true, () => {});
+  const id = ticket.request.operation;
+  const guard = vi.fn(() => {
+    throw Error('hold for review');
+  });
+  const start = vi.spyOn(records, 'start');
+  const permit = await (async () => {
+    try {
+      await expect(ticket.start(guard)).rejects.toThrow(/^hold for review$/);
+      expect(start.mock.calls.length).toBe(1);
+      return start.mock.calls[0]![3]!;
+    } finally {
+      start.mockRestore();
+    }
+  })();
+  guard.mockClear();
+  await access(store, true, async (s) => {
+    const initial = get(s, id);
+    if (initial?.kind !== 'operation' || !initial.dispatch) throw Error('queue missing');
+    const early = initial.dispatch.instant - 1;
+    const late = ticket.challenge.expires;
+    const begin = () => permit.start(s, initial);
+    const clock = vi.spyOn(Date, 'now');
+    try {
+      for (const boundary of [early, late]) {
+        clock.mockReturnValue(boundary);
+        expect(begin).toThrow(/^conflict$/);
+      }
+    } finally {
+      clock.mockRestore();
+    }
+    s.state.pins.add(pick.capture);
+    try {
+      expect(begin).toThrow(/^conflict$/);
+    } finally {
+      s.state.pins.delete(pick.capture);
+    }
+    expect(guard).not.toHaveBeenCalled();
+    expect(get(s, id)).toEqual(initial);
+    const write = (item: Activity) => transaction(s.db, () => put(s, item));
+    const running = structuredClone(initial);
+    running.dispatch!.phase = 'started';
+    write(running);
+    try {
+      const effect = () => permit.effect(s);
+      const capacity = records.capacity;
+      for (const boundary of [early, late]) {
+        const now = vi.spyOn(Date, 'now');
+        const space = vi.spyOn(records, 'capacity').mockImplementationOnce((...args) => {
+          const measured = capacity(...args);
+          now.mockReturnValue(boundary);
+          return measured;
+        });
+        try {
+          expect(effect).toThrow(/^expired$/);
+          expect(space.mock.calls.length).toBe(1);
+        } finally {
+          space.mockRestore();
+          now.mockRestore();
+        }
+        expect(get(s, id)).toEqual(running);
+      }
+      expect(effect()).toBeUndefined();
+    } finally {
+      write(initial);
+    }
+  });
+  expect(await audit()).toEqual(before);
+  expect((await native.read(id)).status).toEqual(queued);
+  await ticket.withdraw();
+  expect((await native.read(id)).status.state).toBe('abandoned');
+  expect(await audit()).toEqual(before);
+});

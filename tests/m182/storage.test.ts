@@ -1,3 +1,5 @@
+import { openService, type LocalOptions } from '../../packages/local/src/service.ts';
+import * as sampleCapture from '../../packages/storage-local/src/capture/sample.ts';
 import { Readable, PassThrough } from 'node:stream';
 import { parse as parseCli, transport } from '../../apps/cli/src/interface.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
@@ -111,6 +113,7 @@ import {
   type Store,
 } from '../../packages/storage-local/src/developer/plans.ts';
 import {
+  page as readPage,
   activity,
   events,
   recovery as planRecovery,
@@ -3247,7 +3250,7 @@ function lifecycle(ctx: ReturnType<typeof resourceModel>) {
     }
     return original(args, ...rest);
   });
-  return { removed, stopped, ids, volumes, names, fault };
+  return { running, removed, stopped, ids, volumes, names, fault };
 }
 it('Q6 resumes each lost removal receipt from its signed checkpoint without repeating an acknowledged daemon effect', async () => {
   for (const cut of ['app', 'db', 'volume'] as const)
@@ -3809,5 +3812,251 @@ it('Q6 identifies an interrupted reset by its safety checkpoint and rejects a ch
       expect(s.state.ops.size).toBe(0);
     });
     expect(await inventory(o)).toEqual(original);
+  });
+});
+
+it('Q4 separates automation grants, request identities and dispatch permits before asking for a decision', async () => {
+  await nativeStore(async (o) => {
+    const action = {
+      command: 'capture run' as const,
+      project: 'checkout' as const,
+      revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+      retries: 1,
+      shard: 'single',
+    };
+    const p = await proposeChange(o, action, randomUUID());
+    const collision = await proposeChange(o, change, randomUUID());
+    const initial = await inventory(o);
+    // Insert a signed but unusable test record under the other operation ID.
+    // No key proof, descriptor or authorization is created.
+    const row = {
+      kind: 'grant' as const,
+      id: collision.id,
+      digest: p.digest,
+      command: p.action.command,
+      project: p.project,
+      principal: p.principal,
+      scope: p.scope,
+      created: p.created,
+      expires: p.expires,
+      proof: sha('unused'),
+      state: 'revoked' as const,
+    };
+    await access(o, true, async (s) => transaction(s.db, () => put(s, row)));
+    const expected = { ...initial, records: [row] };
+    expect(await inventory(o)).toEqual(expected);
+    const signal = new AbortController().signal;
+    const decide = vi.fn(async () => false);
+    const blocked = vi.fn(() => {
+      throw Error('unexpected entry');
+    });
+    const permit = { digest: p.digest, start: blocked, effect: blocked };
+    const invoke = (r: Run) => perform(o, p, r, blocked, blocked, permit);
+    await expect(invoke({ signal, grant: row.id })).rejects.toMatchObject({ reason: 'conflict' });
+    await expect(invoke({ signal, decide })).rejects.toMatchObject({ reason: 'conflict' });
+    await expect(run(o, collision, { signal, decide })).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    expect(decide).not.toHaveBeenCalled();
+    expect(blocked).not.toHaveBeenCalled();
+    expect(await inventory(o)).toEqual(expected);
+  });
+});
+
+it('Q6 rechecks a still present resource after an interrupted removal and never restarts a stopped service', async () => {
+  for (const cut of ['app', 'db', 'volume'] as const) {
+    await nativeStore(async (o) => {
+      const capture = await publishFixture(o, 'retire-' + cut);
+      await inspectModel(async (ctx) => {
+        const { w, db, app, vol } = ctx;
+        const { running, ids, volumes, removed, stopped } = lifecycle(ctx);
+        w.capture = capture;
+        w.manifest = await access(o, false, async (s) => s.state.captures.get(capture)!.manifest);
+        running.clear();
+        app.State.Running = false;
+        db.State.Running = false;
+        w.phase = 'removing';
+        w.deleting = true;
+        w.action = 'recover';
+        w.detach = cut;
+        w.volumeCleared = cut !== 'app';
+        if (cut !== 'app') {
+          ids.delete(app.Id);
+          w.app = '';
+        }
+        if (cut === 'volume') {
+          ids.delete(db.Id);
+          w.db = '';
+        }
+        const prior = await inventory(o);
+        const desired = [app.Id, db.Id, vol.Name].slice(['app', 'db', 'volume'].indexOf(cut));
+        // A remaining volume needs both a cleared database and a valid ownership seal.
+        if (cut === 'volume') {
+          for (const patch of [{ sealed: false }, { volumeCleared: false }]) {
+            await access(o, true, async (s) => {
+              await expect(removeResources(s, { ...w, ...patch })).rejects.toMatchObject({
+                issue: 'ownership',
+              });
+            });
+            expect(await inventory(o)).toEqual(prior);
+            expect(removed).toEqual([]);
+          }
+        }
+        const result = await access(o, true, async (s) =>
+          runRestore(s, w, undefined, new AbortController().signal, performance.now()),
+        );
+        expect(result).toMatchObject({
+          phase: 'removed',
+          result: 'complete',
+          reason: null,
+          ready: false,
+          persistent: false,
+        });
+        expect(removed).toEqual(desired);
+        expect(stopped).toEqual([]);
+        expect(ids.size + volumes.size).toBe(0);
+        const after = await access(o, false, async (s) => {
+          await verifyCapture(s, s.state.captures.get(capture)!);
+          return s.state.work.get(w.copy);
+        });
+        expect(after).toMatchObject({
+          owner: w.owner,
+          operation: w.operation,
+          phase: 'removed',
+          intent: 'receipt',
+          detach: null,
+          volumeStamp: '',
+          app: '',
+          db: '',
+        });
+      }, true);
+    });
+  }
+});
+
+it('Q4 rejects invalid SDK settings and mismatched command scopes before asking for credentials or approval', async () => {
+  await nativeStore(async (o) => {
+    const original = await inventory(o);
+    for (const invalid of [
+      { provider: 'unknown', home: o.home },
+      { provider: 'headless', home: 42 },
+      { provider: 'headless', home: o.home + '\u0000' },
+    ]) {
+      const service = openService(invalid as unknown as LocalOptions);
+      try {
+        expect(await service.initialize()).toMatchObject({
+          exit: 2,
+          status: 'blocked',
+          problem: { reason: 'usage' },
+          data: null,
+        });
+      } finally {
+        service.close();
+      }
+    }
+    const p = await proposeChange(o, change, randomUUID());
+    const service = openService({ home: o.home, provider: 'headless' });
+    const decide = vi.fn(async () => false);
+    try {
+      for (const scope of ['capture', 'env'] as const) {
+        const response = await service.apply(p, { decide }, scope);
+        expect(response).toMatchObject({
+          command: change.command,
+          requestId: p.id,
+          status: 'blocked',
+          problem: { reason: 'denied' },
+        });
+      }
+      const different = randomUUID();
+      const action = {
+        command: 'capture run' as const,
+        project: 'checkout' as const,
+        revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+        retries: 1,
+        shard: 'single',
+      };
+      const approved = await proposeChange(o, action, randomUUID());
+      expect(
+        await service.apply(approved, { requestId: different, decide }, 'capture'),
+      ).toMatchObject({
+        requestId: approved.id,
+        status: 'conflict',
+        problem: { reason: 'conflict' },
+      });
+      expect(decide).not.toHaveBeenCalled();
+      const actual = sampleCapture.previewCapture;
+      const preview = vi
+        .spyOn(sampleCapture, 'previewCapture')
+        .mockImplementationOnce(async (options) => ({
+          ...(await actual(options)),
+          home: join(o.home, 'foreign'),
+        }));
+      try {
+        await expect(proposeChange(o, action, randomUUID())).rejects.toMatchObject({
+          reason: 'denied',
+        });
+      } finally {
+        preview.mockRestore();
+      }
+      // The qualification job is deliberately outside the historic CI capture allowlist.
+      await expect(
+        proposeChange(o, { ...action, command: 'ci run' }, randomUUID()),
+      ).rejects.toMatchObject({ reason: 'origin' });
+    } finally {
+      service.close();
+    }
+    expect(await inventory(o)).toEqual(original);
+  });
+}, 20000);
+it('Q4 rejects signed out-of-range cursors and malformed input without changing the selected page', async () => {
+  await nativeStore(async (o) => {
+    const before = await inventory(o);
+    await access(o, false, async (s) => {
+      const rows = ['a', 'b'];
+      const read = (cursor?: string) =>
+        readPage(s, rows, 'samples', { limit: 1, ...(cursor === undefined ? {} : { cursor }) });
+      const first = read();
+      const raw = Buffer.from(first.next!.split('.')[0]!, 'base64url').toString().split('/');
+      raw[4] = '3';
+      const bytes = Buffer.from(raw.join('/'));
+      const crossed = bytes.toString('base64url') + '.' + signature(s.ring.ledger.private, bytes);
+      for (const value of [crossed, 'x'.repeat(513), 123 as unknown as string]) {
+        expect(() => read(value)).toThrow(/^cursor$/);
+      }
+      expect(read(first.next!).items).toEqual(['b']);
+    });
+    expect(await inventory(o)).toEqual(before);
+  });
+});
+it('Q4 never counts a directory or a replacement file as owned output after the original name disappeared', async () => {
+  await exchangeFixture((s) => {
+    const dir = s.root + '.exchange';
+    mkdirSync(dir, { mode: 0o700 });
+    append(s, { type: 'exchange', directory: directory(s.root) });
+    const { src, id, target } = staged(s, 'review.freezeci');
+    const t = s.state.transfers.get(id)!;
+    const held = src + '.held';
+    const original = s.state.hash;
+    renameSync(src, held);
+    const verify = () => {
+      expect(externalStage(s.root, s.state, t)).toBe(0);
+      expect(() => recovery(s, id, true)).toThrow(/^ownership$/);
+      expect(s.state.hash).toBe(original);
+      expect(readFileSync(held, 'utf8')).toBe('synthetic');
+    };
+    mkdirSync(target, { mode: 0o700 });
+    verify();
+    rmdirSync(target);
+    writeFileSync(target, 'replacement', { mode: 0o600, flag: 'wx' });
+    verify();
+    expect(readFileSync(target, 'utf8')).toBe('replacement');
+    renameSync(held, src);
+    expect(recovery(s, id, true)).toMatchObject({
+      state: 'aborted',
+      externalCollisionPreserved: true,
+      reclaimed: 9,
+    });
+    expect(readFileSync(target, 'utf8')).toBe('replacement');
+    unlinkSync(target);
   });
 });

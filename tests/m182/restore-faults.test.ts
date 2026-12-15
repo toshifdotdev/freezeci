@@ -1,3 +1,9 @@
+import * as engine from '../../packages/storage-local/src/restore/execute.ts';
+import * as profileSource from '../../packages/storage-local/src/capture/profile.ts';
+import * as archiveSource from '../../packages/storage-local/src/capture/archive.ts';
+import { trusted, files as appFiles } from '../../packages/storage-local/src/lab/application.ts';
+import * as runner from '../../packages/storage-local/src/lab/browser.ts';
+import * as database from '../../packages/storage-local/src/restore/database.ts';
 import { environments } from '../../packages/storage-local/src/restore/api.ts';
 import { connect } from 'node:net';
 import { execFileSync } from 'node:child_process';
@@ -49,6 +55,7 @@ import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 import { freshWork } from '../../packages/storage-local/src/restore/new.ts';
 import { execute } from '../../packages/storage-local/src/restore/execute.ts';
 import {
+  active,
   reconcile,
   publish,
   residuals,
@@ -1497,5 +1504,579 @@ it('Q8 never stops a busy or inactive generation and refuses a watch that loses 
     } finally {
       api.close();
     }
+  });
+});
+
+// Exercise application study after preflight with a real reviewed checkout.
+// This is an in-memory projection only. The admitted fixture stays unchanged.
+function checkoutProjection(h: Harness, selection: Awaited<ReturnType<typeof enrollment>>) {
+  const { e, w } = h;
+  const doc = {
+    ...e.doc,
+    policy: selection.policy,
+    profileDigest: selection.profileDigest,
+    attempt: { ...e.doc.attempt, origin: selection.origin },
+  };
+  w.profile = selection.profileDigest;
+  return { ...h, e: { ...e, doc } };
+}
+it('Q6 refuses stale application provenance and checks prepared image identity before recording a build', async () => {
+  const selected = await enrollment();
+  await scenario(async (h) => {
+    const { s, w, build, calls } = h;
+    const mapped = checkoutProjection(h, selected);
+    const { issue, writes, unexpected } = study(mapped);
+    const plan = { command: 'app prepare', target: w.copy } as const;
+    const review = vi.spyOn(profileSource, 'reviewTarget').mockResolvedValue(selected);
+    const stage = vi.spyOn(archiveSource, 'prepare').mockRejectedValue(Error('unexpected build'));
+    const original = s.state.hash;
+    await expect(trusted(h.e)).rejects.toMatchObject({ issue: 'provenance' });
+    expect(review).not.toHaveBeenCalled();
+    for (const mismatch of [
+      { ...selected, profileDigest: sha('foreign profile') },
+      {
+        ...selected,
+        policy: {
+          ...selected.policy,
+          capture: { ...selected.policy.capture, selector: 'foreign-test' },
+        },
+      },
+      { ...selected, source: Buffer.from('different') },
+    ]) {
+      review.mockResolvedValueOnce(mismatch);
+      expect(await issue(plan)).toMatchObject({ issue: 'provenance', payload: {} });
+    }
+    expect(stage).not.toHaveBeenCalled();
+    const directories: string[] = [];
+    for (const image of [h.e.image, build.image]) {
+      stage.mockImplementationOnce(async (_subject, path) => {
+        directories.push(path);
+        return {
+          image,
+          database: h.e.db,
+          manifest: build.manifest,
+          config: build.config,
+          layers: build.layers,
+          bundle: build.bundle,
+          daemon: '28.1.0',
+          compose: '2.29.0',
+          inputs: sha('input'),
+        };
+      });
+      const answer = await issue(plan);
+      expect(answer.issue).toBe('image');
+      expect(answer.payload).toEqual({});
+      expect(s.state.hash).toBe(original);
+      expect(s.state.builds.size).toBe(0);
+    }
+    expect(directories).toHaveLength(2);
+    for (const path of directories) expect(existsSync(path)).toBe(false);
+    expect(calls.filter((c) => c.startsWith('image '))).toEqual(['image ls -aq --no-trunc']);
+    expect(review.mock.calls.map(([request]) => request)).toEqual(Array(5).fill(selected.target));
+    expect(writes).toEqual([]);
+    expect(unexpected).toEqual([]);
+  });
+});
+it('Q6 compares the approved digest against the selected bundle and returns only fixed application metadata', async () => {
+  await scenario(async ({ e, w, build, s, calls }) => {
+    if (e.doc.build.state !== 'verified') throw Error('fixture');
+    const original = e.doc.build.context;
+    const head = s.state.hash;
+    const app = sha('container');
+    const cmd = vi.mocked(processTools.docker);
+    cmd.mockClear();
+    expect(build.bundle).not.toBe(original);
+    for (const replacement of [false, true]) {
+      const source = replacement ? { ...w, app, build, image: build.image } : { ...w, app };
+      const expected = replacement ? build.bundle : original;
+      cmd
+        .mockResolvedValueOnce(replacement ? original : build.bundle)
+        .mockResolvedValueOnce(expected);
+      await expect(appFiles(source, e)).rejects.toMatchObject({ issue: 'image' });
+      expect(await appFiles(source, e)).toEqual({
+        file: '/app.cjs',
+        digest: expected,
+        entry: 'node',
+        access: 'digest-only',
+        source: e.approved.source,
+        scope: 'fixed reviewed application file',
+      });
+    }
+    expect(cmd.mock.calls).toHaveLength(4);
+    for (const [args] of cmd.mock.calls) {
+      expect(args.slice(0, 4)).toEqual(['exec', app, 'node', '-e']);
+      expect(args[4]).toContain('lstatSync');
+      expect(args[4]).toContain("createHash('sha256')");
+    }
+    expect(calls).toHaveLength(1);
+    expect(s.state.hash).toBe(head);
+  });
+});
+
+it('Q6 accepts only completed active copies and keeps unfinished replacements out of service', async () => {
+  await scenario(async ({ s, w, e }) => {
+    const { c } = generation(s, w, e);
+    const available = () => active(s, w.copy);
+    expect(available).toThrow(/^state$/);
+    for (const patch of [
+      { phase: 'stopped' as const },
+      { result: 'degraded' as const },
+      { slot: randomUUID(), side: 'candidate' as const },
+    ]) {
+      s.state.work.set(w.copy, { ...w, phase: 'running', result: 'complete', ...patch });
+      try {
+        expect(available).toThrow(/^state$/);
+      } finally {
+        s.state.work.delete(w.copy);
+      }
+    }
+    Object.assign(w, { phase: 'running', result: 'complete' });
+    restore.checkpoint(s, w, 'receipt');
+    const before = structuredClone(available());
+    const slot = randomUUID();
+    const other = randomUUID();
+    const inactive = {
+      ...w,
+      slot,
+      side: 'candidate' as const,
+      generation: 2,
+      operation: randomUUID(),
+      owner: other,
+      volume: 'fz15-' + w.copy + '-' + other + '-data',
+    };
+    restore.checkpoint(s, inactive, 'interrupted');
+    expect(available).toThrow(/^busy$/);
+    const head = s.state.hash;
+    c.action = { command: 'env reconcile', target: w.copy };
+    const receipt = s.state.work.get(slot)!;
+    delete receipt.side;
+    try {
+      await expect(reconcile(c)).rejects.toMatchObject({ issue: 'ownership' });
+    } finally {
+      receipt.side = 'candidate';
+    }
+    expect(s.state.hash).toBe(head);
+    expect(s.state.work.get(w.copy)).toEqual(before);
+    const answer = await investigate(c);
+    expect(answer).toMatchObject({ issue: null, payload: { removed: 1, active: 1 } });
+    expect(available()).toEqual(before);
+    expect(residuals(s)).toEqual([]);
+  });
+});
+it('Q8 keeps an orphan visible when cleanup fails before publication and allows an explicit reconciliation without any active copy', async () => {
+  await scenario(async (h) => {
+    const { s, e, w, build } = h;
+    const { c, source } = generation(s, w, e);
+    const remove = vi
+      .spyOn(resources, 'remove')
+      .mockRejectedValueOnce(new restore.RestoreFault('cleanup'));
+    await expect(publish(c, { ...source, build })).rejects.toMatchObject({ issue: 'cleanup' });
+    const [orphan] = residuals(s, c.id);
+    expect(orphan).toMatchObject({
+      phase: 'attention',
+      side: 'candidate',
+      copy: c.id,
+      result: 'failed',
+      reason: 'image',
+    });
+    expect(s.state.work.has(c.id)).toBe(false);
+    const { c: repair } = generation(s, w, e);
+    repair.action = { command: 'env reconcile', target: c.id };
+    expect(reviewStudy(s, repair.action, repair.id).details.inactive).toHaveLength(1);
+    expect(await investigate(repair)).toMatchObject({
+      issue: null,
+      payload: { removed: 1, active: null },
+    });
+    expect(remove.mock.calls.length).toBe(2);
+    expect(s.state.work.get(orphan!.slot!)).toMatchObject({
+      phase: 'removed',
+      owner: orphan!.owner,
+      operation: repair.id,
+    });
+    expect(s.state.work.has(c.id)).toBe(false);
+    expect(residuals(s)).toEqual([]);
+  });
+});
+// Stop between startup and the switch. Model only a ready startup
+// receipt, then exercise real ownership checks and resource retirement.
+it('Q8 retires a cancelled successor only while its slot is still an owned candidate', async () => {
+  await scenario(async ({ s, e, w, calls }) => {
+    Object.assign(w, { phase: 'running', result: 'complete' });
+    restore.checkpoint(s, w, 'receipt');
+    const original = structuredClone(s.state.work.get(w.copy));
+    const launched = vi.spyOn(engine, 'execute').mockImplementation(async (session, work) => {
+      Object.assign(work, { phase: 'running', result: 'complete', verified: true });
+      restore.checkpoint(session, work, 'receipt');
+      return engine.summary(work);
+    });
+    const remove = vi.spyOn(resources, 'remove');
+    for (const condition of ['ours', 'replaced', 'other-role', 'missing']) {
+      const { c, source } = generation(s, w, e);
+      let slot = '',
+        owner = '',
+        head = '';
+      c.check = () => {
+        const work = residuals(s, w.copy).find((r) => r.operation === c.id);
+        if (!work) return;
+        slot = work.slot!;
+        owner = work.owner;
+        head = s.state.hash;
+        // A transient view fault must never authorize deleting another owner.
+        if (condition === 'replaced') s.state.work.set(slot, { ...work, owner: randomUUID() });
+        if (condition === 'other-role') s.state.work.set(slot, { ...work, side: 'temporary' });
+        if (condition === 'missing') s.state.work.delete(slot);
+        restore.refuse('cancelled');
+      };
+      const before = remove.mock.calls.length;
+      await expect(publish(c, source, w)).rejects.toMatchObject({ issue: 'cancelled' });
+      const created = launched.mock.calls.at(-1)![1];
+      expect(created).toMatchObject({
+        copy: w.copy,
+        slot,
+        owner,
+        revision: 1,
+        generation: 2,
+        side: 'candidate',
+      });
+      expect(slot).toBeTruthy();
+      expect(s.state.work.get(w.copy)).toEqual(original);
+      if (condition === 'ours') expect(remove.mock.calls.length).toBe(before + 1);
+      else {
+        expect(remove.mock.calls.length).toBe(before);
+        expect(s.state.hash).toBe(head);
+        s.state.work.set(slot, structuredClone(created));
+        const { c: retry } = generation(s, w, e);
+        retry.action = { command: 'env reconcile', target: w.copy };
+        expect(await investigate(retry)).toMatchObject({
+          issue: null,
+          payload: { removed: 1, active: 1 },
+        });
+      }
+      expect(s.state.work.get(slot)).toMatchObject({
+        phase: 'removed',
+        owner,
+        intent: 'discarded',
+      });
+      expect(residuals(s)).toEqual([]);
+      expect(active(s, w.copy)).toEqual(original);
+    }
+    expect(remove.mock.calls.length).toBe(4);
+    expect(
+      calls.every(
+        (call) =>
+          call.startsWith('info ') ||
+          call.startsWith('ps ') ||
+          call.startsWith('volume ls') ||
+          call.startsWith('compose version'),
+      ),
+    ).toBe(true);
+  });
+});
+
+it('Q4 refuses occupied resource names and incomplete detach receipts before allocating or deleting anything', async () => {
+  await scenario(async ({ s, w, calls }) => {
+    const before = s.state.hash;
+    const docker = vi.mocked(processTools.docker);
+    docker.mockClear();
+    for (const patch of [{ volumeStamp: 'existing' }, { app: sha('app') }, { db: sha('db') }]) {
+      await expect(resources.allocate(s, { ...w, ...patch })).rejects.toMatchObject({
+        issue: 'collision',
+      });
+    }
+    await expect(
+      resources.application(s, { ...w, mode: 'database-only' }, '0'.repeat(48), false),
+    ).rejects.toMatchObject({ issue: 'mode' });
+    await expect(resources.application(s, w, '', false)).rejects.toMatchObject({ issue: 'mode' });
+    expect(docker.mock.calls).toHaveLength(0);
+    docker.mockResolvedValueOnce(w.volume);
+    await expect(resources.allocate(s, w)).rejects.toMatchObject({ issue: 'collision' });
+    docker.mockResolvedValueOnce('').mockResolvedValueOnce(sha('peer'));
+    await expect(resources.allocate(s, w)).rejects.toMatchObject({ issue: 'collision' });
+    const name = 'fz15-' + w.copy + '-db';
+    docker.mockResolvedValueOnce('').mockResolvedValueOnce('').mockResolvedValueOnce(name);
+    await expect(resources.allocate(s, w)).rejects.toMatchObject({ issue: 'collision' });
+    for (const patch of [
+      { db: sha('attached'), volumeCleared: true },
+      { db: '', volumeCleared: false },
+    ]) {
+      const copy: restore.Work = { ...w, ...patch, detach: 'volume', volumeStamp: 'existing' };
+      await expect(resources.remove(s, copy)).rejects.toMatchObject({ issue: 'ownership' });
+      expect(copy.volumeStamp).toBe('existing');
+      expect(copy.detach).toBe('volume');
+    }
+    expect(docker.mock.calls.map(([args]) => args[0])).toEqual([
+      'volume',
+      'volume',
+      'ps',
+      'volume',
+      'ps',
+      'ps',
+      'info',
+      'volume',
+      'info',
+      'volume',
+    ]);
+    expect(docker.mock.calls.every(([args]) => args[0] !== 'volume' || args[1] === 'ls')).toBe(
+      true,
+    );
+    expect(s.state.hash).toBe(before);
+    expect(s.state.work.size).toBe(0);
+    expect(calls.filter((v) => v.startsWith('volume '))).toEqual(['volume ls -q', 'volume ls -q']);
+  });
+});
+it('Q4 rejects malformed disk and machine reports and rejects unsupported daemon reports before checking Compose', async () => {
+  await scenario(async ({ s, w, calls }) => {
+    const before = s.state.hash;
+    const docker = vi.mocked(processTools.docker);
+    docker.mockClear();
+    const db = sha('db');
+    for (const input of ['0', '-5', 'NaN', 'Infinity', '9007199254740991']) {
+      docker.mockResolvedValueOnce(input);
+      await expect(resources.disk({ ...w, db })).rejects.toMatchObject({ issue: 'capacity' });
+    }
+    docker.mockResolvedValueOnce('12\t/data');
+    expect(await resources.disk({ ...w, db })).toBe(12288);
+    expect(
+      docker.mock.calls.every(([args]) => args[0] === 'exec' && args[1] === db && args[2] === 'du'),
+    ).toBe(true);
+    docker.mockClear();
+    const valid = {
+      ID: 'synthetic',
+      DockerRootDir: s.root,
+      OSType: 'linux',
+      Architecture: 'x86_64',
+      ServerVersion: '28.0.0',
+      DriverStatus: [['driver-type', 'io.containerd.snapshotter.v1']],
+    };
+    for (const patch of [
+      { OSType: 'other' },
+      { Architecture: 'other' },
+      { ID: '' },
+      { DockerRootDir: '' },
+      { ServerVersion: '27.0.0' },
+      { DriverStatus: [] },
+    ]) {
+      docker.mockResolvedValueOnce(JSON.stringify({ ...valid, ...patch }));
+      await expect(machine(true)).rejects.toMatchObject({
+        issue: 'OSType' in patch || 'Architecture' in patch ? 'platform' : 'daemon',
+      });
+    }
+    expect(docker.mock.calls).toHaveLength(6);
+    expect(docker.mock.calls.every(([a]) => a.join(' ') === 'info --format {{json .}}')).toBe(true);
+    expect(s.state.hash).toBe(before);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+// Exercise the study dispatcher, temporary-copy lifecycle, and signed note
+// writer with simulated startup and browser outcomes. No application,
+// browser or Docker process is launched by this fixture.
+it('Q8 preserves a failed or interrupted child outcome across temporary copy retirement', async () => {
+  const selected = await enrollment();
+  await scenario(async (h) => {
+    const mapped = checkoutProjection(h, selected);
+    const { s, w, e, build } = mapped;
+    Object.assign(w, {
+      build,
+      image: build.image,
+      revision: 3,
+      dirty: true,
+      edits: [
+        { id: randomUUID(), revision: 3, kind: 'update', outcome: 'committed', at: Date.now() },
+      ],
+    });
+    const { issue, rows, writes, unexpected } = study(mapped);
+    const target = w.copy;
+    const previous = structuredClone(s.state.work.get(target));
+    vi.spyOn(profileSource, 'reviewTarget').mockResolvedValue(selected);
+    const marker = rows.get('orders')![0]!.split('\t')[0]!;
+    const columns: Record<string, string> = { ...e.approved.columns, consistency_probe: 'id' };
+    const archived = readRows(
+      e.approved,
+      Object.entries({
+        orders: marker + '\tpending\t2400',
+        payments: marker + '\tsucceeded\tevent184',
+        deliveries: marker + '\t1\n' + marker + '\t2',
+        consistency_probe: '1',
+      })
+        .map(
+          ([table, data]) =>
+            'COPY sales.' + table + ' (' + columns[table] + ') FROM stdin;\n' + data + '\n\\.',
+        )
+        .join('\n'),
+      false,
+    );
+    const decode = vi.spyOn(database, 'decode').mockResolvedValue(archived);
+    const start = vi.spyOn(engine, 'execute').mockImplementation(async (session, work) => {
+      Object.assign(work, { phase: 'running', result: 'complete', verified: true });
+      restore.checkpoint(session, work, 'receipt');
+      return engine.summary(work);
+    });
+    const observe = vi.spyOn(runner, 'browser').mockRejectedValue(Error('unexpected browser'));
+    for (const [kind, classification, reason] of [
+      ['clean', 'interrupted', 'cancelled'],
+      ['captured', 'unable-to-run', 'provenance'],
+      ['current', 'unable-to-run', 'smoke'],
+      ['current', 'interrupted', 'cancelled'],
+    ] as const) {
+      const interact = kind === 'current';
+      const view = interact ? 'interact' : 'test';
+      const expected =
+        kind === 'clean'
+          ? new Map<string, string[]>([
+              ['orders', []],
+              ['payments', []],
+              ['deliveries', []],
+              ['consistency_probe', ['1']],
+            ])
+          : interact
+            ? rows
+            : archived;
+      const seed = sha(JSON.stringify([...expected]));
+      const probe: Awaited<ReturnType<typeof runner.browser>> = {
+        exit:
+          classification === 'interrupted'
+            ? host.childResult(null, 'SIGTERM')
+            : host.childResult(2, null),
+        status: 'missing',
+        classification,
+        signature: {
+          version: 1,
+          test: e.approved.selector,
+          baseline: 'main-text',
+          observed: 'unknown',
+        },
+        browser: null,
+        view,
+        source: selected.target.revision,
+        profile: w.profile,
+        build: w.image,
+      };
+      observe.mockResolvedValueOnce(probe);
+      const { c } = generation(s, w, e);
+      c.action = Study.parse(
+        interact
+          ? { command: 'app interact', target, browser: 'chromium' }
+          : { command: 'rerun', target, browser: 'chromium', from: kind },
+      );
+      const plan = reviewStudy(s, c.action, c.id);
+      expect(plan.details.destination).toMatchObject({ copy: c.id, generation: 1 });
+      const receipt = { ...(await investigate(c)), id: c.id };
+      expect(receipt).toMatchObject({
+        issue: reason,
+        payload: {
+          ...probe,
+          seed,
+          startedFrom: kind,
+          owner: receipt.id,
+          mutableRevision: 3,
+          initialEvidence: e.c.manifest,
+          isolated: true,
+          retained: false,
+          appChanged: true,
+          sourceDirty: true,
+          parent: { copy: target, generation: 1, revision: 3, operation: receipt.id },
+        },
+      });
+      const candidate = start.mock.calls.at(-1)![1],
+        initial = start.mock.calls.at(-1)![5];
+      expect(initial).toEqual(expected);
+      expect(candidate).toMatchObject({
+        copy: receipt.id,
+        side: 'temporary',
+        build,
+        image: build.image,
+      });
+      const [, observed, , , purpose] = observe.mock.calls.at(-1)!;
+      expect(observed.owner).toBe(candidate.owner);
+      expect(purpose).toBe(interact ? 'interact' : undefined);
+      expect(s.state.notes.get(receipt.id)).toMatchObject({
+        kind: 'experiment',
+        copy: target,
+        generation: 1,
+        revision: 3,
+        fields: { ...probe, seed },
+      });
+      expect(s.state.work.get(candidate.slot!)).toMatchObject({
+        owner: candidate.owner,
+        phase: 'removed',
+        intent: 'discarded',
+      });
+      expect(s.state.work.get(target)).toEqual(previous);
+      expect(residuals(s)).toEqual([]);
+    }
+    expect(start.mock.calls).toHaveLength(4);
+    expect(observe.mock.calls).toHaveLength(4);
+    expect(decode.mock.calls).toHaveLength(1);
+    expect(await issue({ target, command: 'app inspect' })).toMatchObject({
+      issue: null,
+      payload: { replacement: build, image: build.image, original: e.image },
+    });
+    expect(await issue({ target, command: 'db history' })).toMatchObject({
+      issue: null,
+      payload: { edits: w.edits, pending: null },
+    });
+    expect(writes).toEqual([]);
+    expect(unexpected).toEqual([]);
+  });
+}, 20000);
+
+it('Q8 preserves the active generation and the selected safety policy when a replacement cannot start', async () => {
+  await scenario(async (h) => {
+    const { s, w, build, calls } = h;
+    w.revision = 4;
+    w.dirty = true;
+    const { issue, rows, writes, unexpected } = study(h);
+    const target = w.copy;
+    const before = structuredClone(active(s, target));
+    commit(s, { type: 'build', build });
+    const checkpoint = retain(
+      s,
+      { ...w, image: build.image, build },
+      rows,
+      'example',
+      randomUUID(),
+      () => {},
+    );
+    for (const action of [
+      { command: 'app replace', target, build: build.id },
+      { command: 'env reset', target, source: checkpoint.id, loss: 'discard' },
+      { command: 'env reset', target, source: 'original', loss: 'safety' },
+    ] as const) {
+      const original = action.command === 'env reset' && action.source === 'original';
+      const outcome = await issue(action);
+      expect(outcome.plan.details.destination).toMatchObject({ copy: target, generation: 2 });
+      expect(outcome.issue).toBe('startup');
+      expect(outcome.payload).toEqual(original ? { safety: outcome.id } : {});
+      const attempted = [...s.state.work.values()].filter((item) => item.operation === outcome.id);
+      expect(attempted).toMatchObject([
+        {
+          copy: target,
+          generation: 2,
+          revision: 5,
+          mode: 'full',
+          image: original ? w.image : build.image,
+          dirty: !original,
+          side: 'candidate',
+          result: 'failed',
+          phase: 'removed',
+          reason: original ? 'mode' : 'image',
+        },
+      ]);
+      expect(attempted[0]!.build).toEqual(original ? undefined : build);
+      expect(active(s, target)).toEqual(before);
+      expect(residuals(s)).toEqual([]);
+      expect(s.state.snapshots.has(outcome.id)).toBe(original);
+      if (original)
+        expect(openSnapshot(s, outcome.id)).toMatchObject({
+          snapshot: { source: { copy: target, revision: 4 }, image: w.image, build: null },
+          rows,
+        });
+    }
+    expect(calls.filter((cmd) => cmd.startsWith('image ls '))).toHaveLength(2);
+    expect(openSnapshot(s, checkpoint.id)).toMatchObject({ snapshot: checkpoint, rows });
+    expect(auditSnapshots(s)).toMatchObject({ healthy: true, stored: 2 });
+    expect(writes).toEqual([]);
+    expect(unexpected).toEqual([]);
   });
 });
