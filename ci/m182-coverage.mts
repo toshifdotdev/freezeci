@@ -228,7 +228,7 @@ const runner = resolve('node_modules/.bin/vitest');
 let complete = false;
 let componentsComplete = false;
 let componentFailure: unknown;
-let suiteEnd = 0;
+let suiteEnd;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
