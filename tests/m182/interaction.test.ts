@@ -105,6 +105,93 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+it('Q5 never submits a waiting plan consumed elsewhere, even after a repeated approval poll', async () => {
+  const { caps, ui, port, approved, plan, last, reset } = create();
+  try {
+    await ui.pair('synthetic');
+    expect(ui.alive(caps.epoch)).toBe(true);
+    expect(ui.alive('e'.repeat(64))).toBe(false);
+    port.decision
+      .mockResolvedValueOnce(plan)
+      .mockResolvedValueOnce(approved)
+      .mockResolvedValueOnce(approved)
+      .mockResolvedValueOnce({ ...plan, decision: 'consumed' });
+    await ui.plan(null);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(last().plan?.decision).toBe('waiting');
+    await ui.submit();
+    expect(port.submit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(last().plan?.decision).toBe('approved');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(last().plan?.decision).toBe('consumed');
+    expect(last().message).toContain('no longer available');
+    await ui.submit();
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(port.decision).toHaveBeenCalledTimes(4);
+    expect(port.submit).not.toHaveBeenCalled();
+    expect(port.list).toHaveBeenCalledOnce();
+    expect(reset).not.toHaveBeenCalled();
+  } finally {
+    ui.stop();
+  }
+});
+it('Q4 discards a late pairing reply after the view is unmounted', async () => {
+  const h = create();
+  let accept!: () => void;
+  h.port.pair.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        accept = resolve;
+      }),
+  );
+  const pending = h.ui.pair('synthetic');
+  h.ui.stop();
+  accept();
+  await pending;
+  expect(h.port.renew).not.toHaveBeenCalled();
+  expect(h.port.list).not.toHaveBeenCalled();
+  expect(h.received).toEqual([]);
+  expect(h.ui.alive(h.caps.epoch)).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q7 masks an uncertain operation and discards a late list failure during revocation', async () => {
+  const { port, ui, plan, item, last, received, reset, mask } = create();
+  await ui.pair('synthetic');
+  await ui.plan(null);
+  await vi.advanceTimersByTimeAsync(500);
+  port.status.mockResolvedValueOnce({ ...item, state: 'uncertain', cancellable: false });
+  let reject!: (error: Error) => void;
+  port.list.mockImplementationOnce(
+    () =>
+      new Promise((_, fail) => {
+        reject = fail;
+      }),
+  );
+  const pending = ui.submit();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(port.status).toHaveBeenCalledExactlyOnceWith(plan.operation);
+  expect(last().selected?.state).toBe('uncertain');
+  let close!: () => void;
+  port.close.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        close = resolve;
+      }),
+  );
+  const closing = ui.close();
+  const count = received.length;
+  reject(new wire.Refused(503));
+  await pending;
+  expect(mask).toHaveBeenCalledOnce();
+  expect(reset).not.toHaveBeenCalled();
+  expect(received).toHaveLength(count);
+  close();
+  await closing;
+  expect(reset).toHaveBeenCalledExactlyOnceWith('This tab was revoked.');
+  expect(port.submit).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it('Q7 rechecks a complete record after stream close and also closes the reader on explicit logout', async () => {
   for (const final of ['receipt', 'revoked'] as const) {

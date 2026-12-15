@@ -244,3 +244,155 @@ it('Q4/Q6 reports only native state, maps bounded reasons and fail-closes an int
   await expect(failed.api.close()).rejects.toMatchObject({ status: 503 });
   expect(failed.start).not.toHaveBeenCalled();
 });
+it('Q5 expires late terminal decisions after revocation or foreground loss without a second native claim', async () => {
+  for (const phase of ['revoke', 'foreground'] as const) {
+    let release!: (v: boolean) => void;
+    const h = await harness(
+      async () =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    );
+    try {
+      const plan = await h.plan();
+      expect(plan.decision).toBe('waiting');
+      if (phase === 'revoke') h.api.revoke(h.gate.session);
+      else h.trusted(false);
+      release(true);
+      await flush();
+      h.trusted(true);
+      if (phase === 'revoke')
+        expect(() => h.api.decision(h.gate, plan.plan)).toThrow(
+          expect.objectContaining({ status: 404 }),
+        );
+      else expect(h.api.decision(h.gate, plan.plan).decision).toBe('expired');
+      await expect(h.submit()).rejects.toMatchObject({ status: phase === 'revoke' ? 404 : 409 });
+      expect(h.claim.mock.calls.map((v) => v[0])).toEqual(['expired']);
+      expect(h.start).not.toHaveBeenCalled();
+    } finally {
+      release?.(false);
+      await h.api.close();
+    }
+    expect(h.claim).toHaveBeenCalledOnce();
+  }
+});
+it('Q5 rechecks shutdown and foreground ownership after native preparation and enforces four distinct sessions with approved plans', async () => {
+  for (const phase of ['closing', 'lost'] as const) {
+    const answer = vi.fn(async () => true);
+    const h = await harness(answer);
+    try {
+      vi.mocked(h.port.prepare).mockImplementationOnce(async () => {
+        if (phase === 'closing') await h.api.close();
+        else h.trusted(false);
+        return h.ticket;
+      });
+      await expect(h.plan()).rejects.toMatchObject({ status: 503 });
+      expect(answer).not.toHaveBeenCalled();
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.start).not.toHaveBeenCalled();
+    } finally {
+      await h.api.close();
+    }
+  }
+  const h = await harness();
+  try {
+    vi.mocked(h.port.prepare).mockImplementation(async (intent) => {
+      const request = {
+        ...h.request,
+        operation: randomUUID(),
+        submission: randomUUID(),
+        plan: randomUUID(),
+      };
+      return {
+        ...h.ticket,
+        request,
+        challenge: { ...h.ticket.challenge, ...request, session: intent.session },
+      };
+    });
+    const gates = Array.from({ length: 5 }, () => ({ ...h.gate, session: randomUUID() }));
+    for (const gate of gates.slice(0, 4)) {
+      const plan = await h.api.preview(gate, 'pin', null, 0);
+      await flush();
+      expect(h.api.decision(gate, plan.plan).decision).toBe('approved');
+    }
+    await expect(h.api.preview(gates[4]!, 'pin', null, 0)).rejects.toMatchObject({ status: 429 });
+    expect(h.port.prepare).toHaveBeenCalledTimes(4);
+    h.api.revoke(gates[1]!.session);
+    await h.api.preview(gates[4]!, 'pin', null, 0);
+    await flush();
+    expect(h.port.prepare).toHaveBeenCalledTimes(5);
+  } finally {
+    await h.api.close();
+  }
+  expect(h.claim.mock.calls.map((v) => v[0])).toEqual(Array(5).fill('expired'));
+  expect(h.start).not.toHaveBeenCalled();
+});
+it('Q6 consumes a cancellation without starting a pin and fences an earlier approval after a failed decline receipt', async () => {
+  const h = await harness();
+  try {
+    const subject = randomUUID();
+    const completed = {
+      ...h.expected,
+      action: 'cancel' as const,
+      cancellable: false,
+      subject,
+      state: 'complete' as const,
+      receipt: {
+        id: h.request.operation,
+        result: 'complete' as const,
+        reason: 'none' as const,
+        exit: 0,
+      },
+    };
+    h.claim.mockImplementationOnce(async (accept, guard) => {
+      if (accept !== true) throw Error('not approved');
+      guard();
+      return completed;
+    });
+    const preview = await h.api.preview(h.gate, 'cancel', subject, 0);
+    await flush();
+    expect(preview).toMatchObject({ action: 'cancel', subject });
+    expect(h.port.prepare).toHaveBeenCalledExactlyOnceWith({
+      session: h.gate.session,
+      action: 'cancel',
+      subject,
+      sequence: 0,
+    });
+    expect(await h.submit()).toEqual({ status: completed, fresh: true });
+    await expect(h.submit()).rejects.toMatchObject({ status: 409 });
+  } finally {
+    await h.api.close();
+  }
+  expect(h.claim).toHaveBeenCalledOnce();
+  expect(h.start).not.toHaveBeenCalled();
+  expect(h.withdraw).not.toHaveBeenCalled();
+  let approve = true;
+  const held = await harness(async () => approve);
+  const earlier = await held.plan();
+  await flush();
+  expect(held.api.decision(held.gate, earlier.plan).decision).toBe('approved');
+  approve = false;
+  const other = { ...held.gate, session: randomUUID() };
+  vi.mocked(held.port.prepare).mockImplementationOnce(async (intent) => {
+    const request = {
+      ...held.request,
+      operation: randomUUID(),
+      submission: randomUUID(),
+      plan: randomUUID(),
+    };
+    return {
+      ...held.ticket,
+      request,
+      challenge: { ...held.ticket.challenge, ...request, session: intent.session },
+    };
+  });
+  held.claim.mockRejectedValueOnce(new StorageError('quota'));
+  await held.api.preview(other, 'pin', null, 0);
+  await flush();
+  expect((await held.api.check()).reason).toBe('hold');
+  await expect(held.submit()).rejects.toMatchObject({ status: 503 });
+  expect(held.claim.mock.calls.map((c) => c[0])).toEqual([false]);
+  await expect(held.api.close()).rejects.toMatchObject({ status: 503 });
+  expect(held.claim.mock.calls.map((c) => c[0])).toEqual([false, 'expired']);
+  expect(held.start).not.toHaveBeenCalled();
+});

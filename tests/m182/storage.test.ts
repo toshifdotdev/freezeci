@@ -624,6 +624,86 @@ it('Q4 accepts only the approved signed plan from a private file or a bounded no
     expect(await inventory(o)).toEqual(original);
   });
 });
+it('Q4 rejects unsafe transfer handles and revalidates ownership after the last recovery decision', async () => {
+  await exchangeFixture((s) => {
+    for (const fault of ['directory', 'public', 'alias']) {
+      const id = randomUUID(),
+        file = sha(id);
+      record(s, {
+        id,
+        capture: randomUUID(),
+        peak: 128,
+        files: { [file]: 'pending' },
+        direction: 'import',
+      });
+      const path = join(s.root, 'staging', id + '-' + file),
+        alias = path + '.link';
+      const fd =
+        fault === 'directory'
+          ? openSync(join(s.root, 'staging'), 'r')
+          : openSync(path, 'wx', 0o600);
+      try {
+        if (fault === 'alias') linkSync(path, alias);
+        if (fault === 'public') chmodSync(path, 0o644);
+        const before = s.state.hash;
+        expect(() => track(s, id, fd, file)).toThrow(/^ownership$/);
+        expect(s.state.hash).toBe(before);
+        expect(s.state.transfers.get(id)?.files[file]).toBe('pending');
+      } finally {
+        closeSync(fd);
+      }
+      if (fault === 'alias') unlinkSync(alias);
+      if (fault !== 'directory') unlinkSync(path);
+      expect(recovery(s, id, true)).toMatchObject({ state: 'aborted', reclaimed: 0 });
+    }
+    for (const race of ['missing', 'substituted']) {
+      const { src, id } = staged(s);
+      const previous = s.state.hash;
+      const guard = vi.fn(() => {
+        renameSync(src, src + '.held');
+        if (race === 'substituted') writeFileSync(src, 'replacement', { mode: 0o600, flag: 'wx' });
+      });
+      expect(() => recovery(s, id, true, guard)).toThrow(/^ownership$/);
+      expect(guard).toHaveBeenCalledExactlyOnceWith(true);
+      expect(s.state.hash).toBe(previous);
+      expect(s.state.transfers.has(id)).toBe(true);
+      expect(readFileSync(src + '.held', 'utf8')).toBe('synthetic');
+      unlinkSync(src + '.held');
+      if (race === 'substituted') {
+        expect(readFileSync(src, 'utf8')).toBe('replacement');
+        unlinkSync(src);
+      }
+      expect(recovery(s, id, true)).toMatchObject({ state: 'aborted', reclaimed: 0 });
+    }
+  });
+});
+it('Q4 rejects crossed restore modes and unexpected evidence before any application access', () => {
+  const { full, database, db } = restoreShape();
+  const original = structuredClone([full, database]);
+  const noImage = structuredClone(full);
+  noImage.components = noImage.components.filter((x) => x.role !== 'image');
+  const noDb = structuredClone(full);
+  noDb.components = noDb.components.filter((x) => x.role !== 'database');
+  const extra = structuredClone(full);
+  const trace = extra.components.find((x) => x.role === 'trace')!;
+  trace.result = { state: 'saved', bytes: 12, sha256: sha('unexpected') };
+  expect(() => qualify(noImage, 'full', db)).toThrow(/^image$/);
+  for (const value of [noDb, extra]) expect(() => qualify(value, 'full', db)).toThrow(/^dump$/);
+  const absent = { ...full, recipe: { mode: 'absent' as const, reason: 'unavailable' as const } };
+  expect(() => qualify(absent, 'full', db)).toThrow(/^graph$/);
+  expect(() => qualify({ ...database, build: full.build }, 'database-only', db)).toThrow(/^graph$/);
+  const unsafe = structuredClone(database);
+  if (unsafe.build.state !== 'unavailable') throw Error('fixture');
+  unsafe.build.reason = 'unsafe';
+  expect(() => qualify(unsafe, 'database-only', db)).toThrow(/^graph$/);
+  expect(() => qualify({ ...database, components: full.components }, 'database-only', db)).toThrow(
+    /^graph$/,
+  );
+  expect(() => qualify({ ...full, build: database.build }, 'full', db)).toThrow(/^image$/);
+  expect([full, database]).toEqual(original);
+  expect(() => qualify(full, 'full', db)).not.toThrow();
+  expect(() => qualify(database, 'database-only', db)).not.toThrow();
+});
 it('Q8 reports a lost terminal write separately from a committed change or cancellation and refuses replay', async () => {
   for (const cancelled of [false, true]) {
     await nativeStore(async (o) => {
