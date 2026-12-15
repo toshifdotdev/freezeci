@@ -1,5 +1,5 @@
 {
-  "added": 127,
+  "added": 128,
   "files": [
     "tests/boundary.test.ts",
     "tests/bridge.test.ts",
@@ -63,7 +63,7 @@
     "tests/m182/events.test.ts": 5,
     "tests/m182/http.test.ts": 9,
     "tests/m182/interaction.test.ts": 12,
-    "tests/m182/journal.test.ts": 11,
+    "tests/m182/journal.test.ts": 12,
     "tests/m182/pack.test.ts": 1,
     "tests/m182/sessions.test.ts": 6,
     "tests/m182/storage.test.ts": 42,

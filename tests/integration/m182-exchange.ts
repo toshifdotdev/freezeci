@@ -15,6 +15,7 @@ import { openLocal, unwrap, type Exchange, type LocalClient, type Response } fro
 import { access } from '../../packages/storage-local/dist/developer/plans.js';
 import { find, verifyCapture } from '../../packages/storage-local/dist/evidence.js';
 import { sha } from '../../packages/storage-local/dist/keys.js';
+import { databaseLifecycle } from './m182-lifecycle.ts';
 import { cases, mutations, verifyReports } from './m19-faults.ts';
 
 function denied(r: Response, reason: string) {
@@ -40,6 +41,8 @@ export async function localArchive(sender: LocalClient, home: string, target: st
   assert.equal(dirname(root), process.env.TMPDIR);
   const st = lstatSync(root);
   assert(st.isDirectory() && st.uid === process.getuid!() && (st.mode & 0o777) === 0o700);
+  // Exercise and fully retire database-only copies before archiving the same original.
+  await databaseLifecycle(sender, target);
   const from = { home, provider: 'secret-service' as const };
   const to = { ...from, home: join(root, 'recipient') };
   const receiver = openLocal(to);

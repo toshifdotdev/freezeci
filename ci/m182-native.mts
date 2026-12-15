@@ -168,6 +168,8 @@ export function nativeHits(files: string[], probes: Probe[], family?: Family) {
           'packages/sdk/src/index.ts',
           'packages/storage-local/src/developer/dispatch.ts',
           'packages/storage-local/src/lab/checkpoints.ts',
+          'packages/storage-local/src/lab/generations.ts',
+          'packages/storage-local/src/lab/edits.ts',
           'packages/storage-local/src/exchange/proof.ts',
           'packages/storage-local/src/exchange/incoming.ts',
           ...['capture/host', 'restore/execute', 'lab/operations'].map(

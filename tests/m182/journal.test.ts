@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
   chmodSync,
+  copyFileSync,
   linkSync,
   openSync,
   closeSync,
@@ -655,3 +656,37 @@ it('Q4 authenticates independent protected handles, denies unsafe descriptors an
     expect(existsSync(root)).toBe(false);
   }
 }, 60000);
+
+it('Q5 binds SDK setup, rollback and migration to a separate synthetic config and an exact owner decision', () => {
+  const root = mkdtempSync(join(tmpdir(), 'm182-project-'));
+  try {
+    const project = join(root, 'checkout');
+    const home = join(root, 'home');
+    for (const directory of [project, home]) mkdirSync(directory, { mode: 0o700 });
+    for (const file of ['package.json', 'compose.yaml'])
+      copyFileSync(join('tests/config/checkout', file), join(project, file));
+    const result = spawnSync(
+      process.execPath,
+      ['--experimental-strip-types', resolve('tests/m182/project-child.ts')],
+      {
+        env: { HOME: home },
+        cwd: project,
+        timeout: 10000,
+        encoding: 'utf8',
+        maxBuffer: 16384,
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    if (result.status !== 0) {
+      const coordinate = /\/(tests\/m182\/project-child\.ts:[0-9]{1,6}):/.exec(result.stderr);
+      if (coordinate) throw Error('setup check failed ' + coordinate[1]);
+    }
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('verified');
+    expect(existsSync(join(home, 'unused'))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    expect(existsSync(root)).toBe(false);
+  }
+}, 15000);
