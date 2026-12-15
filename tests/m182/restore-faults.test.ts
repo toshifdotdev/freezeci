@@ -1,3 +1,10 @@
+import { environments } from '../../packages/storage-local/src/restore/api.ts';
+import { connect } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { reviewTarget } from '../../packages/storage-local/src/capture/profile.ts';
+import * as host from '../../packages/storage-local/src/capture/host.ts';
+import { browser } from '../../packages/storage-local/src/lab/browser.ts';
+import { type Key } from '../../packages/storage-local/src/capture/join.ts';
 import { importRows, rows as readRows } from '../../packages/storage-local/src/restore/database.ts';
 import * as postgres from '../../packages/storage-local/src/capture/postgres.ts';
 import * as resources from '../../packages/storage-local/src/restore/resources.ts';
@@ -1074,4 +1081,421 @@ it('Q6 requires ordered original checks and rejects database-only or already pro
       expect(unexpected).toEqual([]);
     });
   }
+});
+
+// Use the actual bounded local socket protocol. Only the Playwright peer and
+// provider responses are modeled. Never invoke a real browser or application.
+function requestFrame(wire: string, body: object) {
+  return new Promise<string>((resolve, reject) => {
+    const peer = connect(wire);
+    let value = '';
+    peer.setTimeout(2000, () => peer.destroy(Error('read timeout')));
+    peer.once('error', reject);
+    peer.once('connect', () => peer.write(JSON.stringify(body) + '\n'));
+    peer.on('data', (chunk: Buffer) => {
+      value += chunk.toString();
+      if (value.length > 128) peer.destroy(Error('response too large'));
+    });
+    peer.once('end', () => {
+      peer.destroy();
+      resolve(value);
+    });
+    peer.once('close', () => reject(Error('closed before response')));
+  });
+}
+async function enrollment() {
+  return reviewTarget({
+    project: 'checkout',
+    revision: execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+    mode: 'local',
+    shard: 'study',
+    retries: 0,
+  });
+}
+it('Q4 confines preview to a single ready check and refuses crossed attempts, duplicate replies and unsigned handles', async () => {
+  const subject = await enrollment();
+  await scenario(async ({ s, w, e, calls }) => {
+    const { c } = generation(s, w, e);
+    c.action = { command: 'app preview', target: w.copy, browser: 'chromium' };
+    const version = e.doc.runtime.browser + '.1';
+    const local = { ...e, c: { ...e.c, browserVersion: version } };
+    const isolate = vi.spyOn(resources, 'isolated').mockResolvedValue(undefined);
+    const ready = vi.spyOn(resources, 'probe').mockResolvedValue(true);
+    const peer = vi.spyOn(host, 'child').mockRejectedValue(Error('unexpected browser child'));
+    const head = s.state.hash;
+    for (const fault of [
+      'ok',
+      'version',
+      'retry',
+      'project',
+      'selector',
+      'repeat',
+      'begin',
+      'handle',
+      'key',
+      'submit',
+      'before',
+      'report',
+      'join',
+      'health',
+    ]) {
+      const key = {
+        project: 'chromium',
+        testId: randomUUID(),
+        selector: e.approved.selector,
+        retry: 0,
+        repeat: 0,
+        worker: 0,
+      } satisfies Key;
+      const early = ['version', 'retry', 'project', 'selector', 'repeat'].includes(fault);
+      ready.mockClear().mockResolvedValue(fault !== 'health');
+      const paths: string[] = [];
+      peer.mockImplementationOnce(async (enrolled, dir, wire, _signal, view) => {
+        expect(enrolled === subject && view === 'preview').toBe(true);
+        paths.push(dir, wire);
+        const ask = (body: object) => requestFrame(wire, body);
+        const start = { kind: 'begin', key, browser: version };
+        const crossed = { ...key, testId: randomUUID() };
+        const fields: Record<string, Partial<Key>> = {
+          retry: { retry: 1 },
+          project: { project: 'other' },
+          selector: { selector: 'different' },
+          repeat: { repeat: 1 },
+        };
+        const reply = await ask({
+          ...start,
+          browser: fault === 'version' ? '9.9.9.9' : version,
+          key: { ...key, ...fields[fault] },
+        });
+        if (early) {
+          expect(reply).toBe('error');
+          return host.childResult(1, null);
+        }
+        expect(reply).toMatch(/^ok:[a-f0-9-]{36}$/);
+        const handle = reply.slice(3),
+          submit = { kind: 'submit', key, handle };
+        if (fault === 'begin') expect(await ask(start)).toBe('error');
+        if (fault === 'handle')
+          expect(await ask({ ...submit, handle: randomUUID() })).toBe('error');
+        if (fault === 'key') expect(await ask({ ...submit, key: crossed })).toBe('error');
+        expect(await ask(submit)).toBe(fault === 'health' ? 'error' : 'ok:<main>ready</main>');
+        if (fault === 'submit') expect(await ask(submit)).toBe('error');
+        const before = {
+          kind: 'before',
+          key,
+          handle,
+          status: 'passed',
+          expected: 'passed',
+          remaining: 0,
+          manual: false,
+        };
+        const report = {
+          kind: 'report',
+          key,
+          status: fault === 'join' ? 'failed' : 'passed',
+          expected: 'passed',
+          attachment: 'excluded',
+        };
+        expect(await ask(before)).toBe('ok:');
+        if (fault === 'before') expect(await ask(before)).toBe('error');
+        expect(await ask(report)).toBe('ok:');
+        if (fault === 'report') expect(await ask(report)).toBe('error');
+        return host.childResult(0, null);
+      });
+      const observed = await browser(c, w, local, subject, 'preview');
+      const status = fault === 'ok' ? 'passed' : fault === 'join' ? 'unknown' : 'missing';
+      const classification =
+        fault === 'ok' ? 'passed' : fault === 'join' ? 'inconclusive' : 'unable-to-run';
+      expect(observed, fault).toMatchObject({
+        status,
+        classification,
+        view: 'preview',
+        browser: early ? null : version,
+        signature: { observed: 'unknown' },
+      });
+      expect(paths).toHaveLength(2);
+      expect(paths.some((v) => existsSync(v))).toBe(false);
+      expect(ready.mock.calls.length).toBe(Number(!early));
+    }
+    const count = peer.mock.calls.length;
+    await expect(browser(c, w, local, subject, 'interact')).rejects.toMatchObject({
+      issue: 'authority',
+    });
+    await expect(
+      browser(c, { ...w, mode: 'database-only' }, local, subject, 'preview'),
+    ).rejects.toMatchObject({ issue: 'mode' });
+    expect(peer.mock.calls.length).toBe(count);
+    expect(isolate.mock.calls.length).toBe(count + 1);
+    expect(calls).toHaveLength(1);
+    expect(s.state.hash).toBe(head);
+  });
+}, 20000);
+
+it('Q7 distinguishes rejected submissions, duplicate traffic and malformed responses on temporary copies only', async () => {
+  const subject = await enrollment();
+  await scenario(async ({ s, w, e, calls }) => {
+    const version = e.doc.runtime.browser + '.1';
+    const local = { ...e, c: { ...e.c, browserVersion: version } };
+    const copy = {
+      ...w,
+      side: 'temporary' as const,
+      slot: randomUUID(),
+      db: sha('db'),
+      app: sha('app'),
+    };
+    const { c } = generation(s, w, e);
+    const head = s.state.hash;
+    const isolate = vi.spyOn(resources, 'isolated').mockResolvedValue(undefined);
+    const apply = vi.spyOn(resources, 'application').mockResolvedValue(undefined);
+    const query = vi.spyOn(postgres, 'query').mockResolvedValue('');
+    const child = vi.spyOn(host, 'child').mockRejectedValue(Error('unexpected browser child'));
+    const run = vi.mocked(processTools.docker);
+    for (const fault of [
+      'ok',
+      'text',
+      'rejected',
+      'interactive',
+      'invalid',
+      'duplicate',
+      'interrupted',
+    ]) {
+      const interactive = fault === 'interactive';
+      const rejected = interactive || fault === 'rejected';
+      c.action = interactive
+        ? { command: 'app interact', target: w.copy, browser: 'chromium' }
+        : { command: 'rerun', target: w.copy, browser: 'chromium', from: 'clean' };
+      query.mockClear();
+      run.mockClear();
+      apply.mockClear();
+      isolate.mockClear();
+      const answer = rejected
+        ? 'rejected'
+        : fault === 'invalid'
+          ? '<invalid>'
+          : fault === 'ok'
+            ? '<main>confirmed</main>'
+            : '<main>pending</main>';
+      run.mockResolvedValueOnce('').mockResolvedValueOnce(answer);
+      let path = '';
+      child.mockImplementationOnce(async (_enrolled, dir, wire) => {
+        path = dir;
+        const ask = (body: object) => requestFrame(wire, body);
+        const key = {
+          testId: randomUUID(),
+          selector: e.approved.selector,
+          project: 'chromium',
+          repeat: 0,
+          retry: 0,
+          worker: 0,
+        } satisfies Key;
+        const begin = await ask({ kind: 'begin', key, browser: version });
+        expect(begin).toMatch(/^ok:[a-f0-9-]{36}$/);
+        const handle = begin.slice(3);
+        const submit = { kind: 'submit', key, handle };
+        expect(await ask(submit)).toBe(
+          rejected ? 'ok:<main>rejected</main>' : fault === 'invalid' ? 'error' : 'ok:' + answer,
+        );
+        if (fault === 'duplicate') expect(await ask(submit)).toBe('error');
+        const status =
+          fault === 'interrupted'
+            ? 'interrupted'
+            : fault === 'ok' || interactive
+              ? 'passed'
+              : 'failed';
+        const fields = { key, status, expected: 'passed' };
+        expect(await ask({ ...fields, kind: 'before', handle, remaining: 0, manual: false })).toBe(
+          'ok:',
+        );
+        expect(
+          await ask({
+            ...fields,
+            kind: 'report',
+            attachment: 'excluded',
+            check: status === 'failed' ? 'main-text' : 'unknown',
+          }),
+        ).toBe('ok:');
+        return host.childResult(status === 'passed' ? 0 : 1, null);
+      });
+      const result = await browser(c, copy, local, subject, interactive ? 'interact' : undefined);
+      const classification =
+        fault === 'ok'
+          ? 'passed'
+          : fault === 'text'
+            ? 'matching-failure'
+            : fault === 'rejected'
+              ? 'different-failure'
+              : fault === 'interrupted'
+                ? 'interrupted'
+                : 'unable-to-run';
+      expect(result.classification, fault).toBe(classification);
+      expect(result.signature.observed).toBe(
+        rejected ? 'submit-rejected' : fault === 'text' ? 'main-text' : 'unknown',
+      );
+      expect(result.view).toBe(interactive ? 'interact' : 'test');
+      expect(path).toBeTruthy();
+      expect(existsSync(path)).toBe(false);
+      expect(isolate.mock.calls.length).toBe(3);
+      expect(query.mock.calls.length).toBe(2);
+      expect(
+        query.mock.calls[0]![1].includes('REVOKE ALL ON sales.consistency_probe FROM sample_app'),
+      ).toBe(true);
+      expect(apply.mock.calls.length).toBe(1);
+      expect(run.mock.calls.length).toBe(2);
+      expect(run.mock.calls[0]![0]).toEqual(['stop', '--time', '2', copy.app]);
+      expect(run.mock.calls[1]![0].slice(0, 4)).toEqual(['exec', copy.app, 'node', '-e']);
+      expect(run.mock.calls[1]![0][4]).toContain(
+        "fetch('http://127.0.0.1:3000/submit',{method:'POST'",
+      );
+      expect(s.state.hash).toBe(head);
+    }
+    expect(calls).toHaveLength(1);
+  });
+}, 20000);
+it('Q5 binds promotion to the failed full sample and displays an omitted image only on a database-only preview', async () => {
+  await scenario(async ({ s, e, w, calls }) => {
+    Object.assign(w, { phase: 'running', result: 'complete', verified: true });
+    restore.checkpoint(s, w, 'receipt');
+    const api = environments({ home: s.root, provider: 'disposable' });
+    const saved = s.state.hash;
+    const promote = { action: 'promote', copy: w.copy, generation: w.generation } as const;
+    const stop = vi.fn(async () => false);
+    try {
+      expect(await api.preview(promote)).toMatchObject({ result: 'blocked', reason: 'provenance' });
+      // Synthetic post-preflight projections, never eligible fixture originals.
+      const inspect = vi.spyOn(eligibility, 'preflight');
+      for (const fault of ['partial', 'passing', 'ok']) {
+        const model = structuredClone(e);
+        if (fault === 'partial') model.doc.completeness = 'partial';
+        if (fault === 'passing') model.doc.outcome.status = 'passed';
+        inspect.mockResolvedValueOnce(model);
+        const review = await api.preview(promote);
+        if (fault !== 'ok')
+          expect(review).toMatchObject({ result: 'blocked', reason: 'authority' });
+        else {
+          if (review.result !== 'preview') throw Error('no preview');
+          expect(review.plan).toMatchObject({
+            action: 'promote',
+            copy: w.copy,
+            capture: w.capture,
+            mode: 'full',
+            effect: 'scoped-promote',
+            evidenceImage: 'included-and-authenticated',
+          });
+          expect(await api.apply(review.plan, stop)).toMatchObject({
+            result: 'blocked',
+            reason: 'approval',
+          });
+          expect(await api.apply(review.plan, stop)).toMatchObject({
+            result: 'blocked',
+            reason: 'stale',
+          });
+        }
+      }
+      inspect.mockResolvedValueOnce({ ...e, image: '', config: '', manifest: '' });
+      const db = await api.preview({
+        action: 'restore',
+        capture: w.capture,
+        mode: 'database-only',
+      });
+      if (db.result !== 'preview') throw Error('no database preview');
+      expect(db.plan).toMatchObject({
+        idleMinutes: 0,
+        resources: { application: null },
+        services: ['postgres'],
+        evidenceImage: 'deliberately-omitted',
+      });
+      expect(db.plan.warnings).toContain('image-omitted');
+      expect(await api.apply(db.plan, stop)).toMatchObject({
+        result: 'blocked',
+        reason: 'approval',
+      });
+      expect(stop.mock.calls.length).toBe(2);
+      expect(inspect.mock.calls.length).toBe(4);
+      expect(calls.every((x) => x.startsWith('info ') || x.startsWith('compose '))).toBe(true);
+      expect(
+        await access(
+          { home: s.root, provider: 'disposable' },
+          false,
+          async (current) => current.state.hash,
+        ),
+      ).toBe(saved);
+      expect(await api.status()).toMatchObject({
+        result: 'status',
+        copies: [{ copy: w.copy, ready: false, samplePromoted: false }],
+      });
+    } finally {
+      api.close();
+    }
+  });
+});
+it('Q8 never stops a busy or inactive generation and refuses a watch that loses its review deadline', async () => {
+  await scenario(async ({ s, w, calls }) => {
+    Object.assign(w, {
+      phase: 'running',
+      result: 'complete',
+      db: sha('db'),
+      app: sha('app'),
+      idleMinutes: 1,
+      lastActive: Date.now() - 120000,
+    });
+    restore.checkpoint(s, w, 'receipt');
+    const saved = s.state.hash;
+    const api = environments({ home: s.root, provider: 'disposable' });
+    const abort = new AbortController(),
+      deny = vi.fn(async () => false);
+    try {
+      expect(await api.watch(w.copy, w.generation, deny, abort.signal)).toMatchObject({
+        result: 'blocked',
+        reason: 'approval',
+      });
+      expect(deny.mock.calls.length).toBe(1);
+      const time = vi.spyOn(Date, 'now');
+      try {
+        const r = await api.watch(
+          w.copy,
+          w.generation,
+          async (p) => {
+            time.mockReturnValue(p.expires);
+            return true;
+          },
+          abort.signal,
+        );
+        expect(r).toMatchObject({ result: 'blocked', reason: 'expiry' });
+      } finally {
+        time.mockRestore();
+      }
+      const inventory = vi.spyOn(resources, 'inventory').mockResolvedValue({ db: true, app: true });
+      const query = vi.spyOn(postgres, 'query').mockResolvedValue('1');
+      const busy = await api.watch(
+        w.copy,
+        w.generation,
+        async (p) => p.copy === w.copy && p.action === 'idle-stop',
+        abort.signal,
+      );
+      expect(busy).toMatchObject({ result: 'blocked', reason: 'busy' });
+      expect(inventory.mock.calls.length).toBe(1);
+      expect(query.mock.calls[0]![0]).toBe(w.db);
+      expect(query.mock.calls.length).toBe(1);
+      expect(query.mock.calls[0]![1]).toContain('pg_stat_activity');
+      expect(calls.some((v) => v.startsWith('stop '))).toBe(false);
+      expect(await api.status()).toMatchObject({
+        result: 'status',
+        copies: [{ copy: w.copy, phase: 'running' }],
+      });
+      abort.abort();
+      expect(await api.watch(w.copy, w.generation, deny, abort.signal)).toMatchObject({
+        result: 'inactive',
+      });
+      expect(deny.mock.calls.length).toBe(1);
+      expect(
+        await access(
+          { home: s.root, provider: 'disposable' },
+          false,
+          async (current) => current.state.hash,
+        ),
+      ).toBe(saved);
+    } finally {
+      api.close();
+    }
+  });
 });

@@ -105,6 +105,123 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+it('Q7 clears an expired live record once and ignores a later timeout on a superseded subscription', async () => {
+  const { ui, port, item, received, last, reset } = create();
+  const first = new AbortController(),
+    second = new AbortController();
+  const deadline = vi
+    .spyOn(AbortSignal, 'timeout')
+    .mockReturnValueOnce(first.signal)
+    .mockReturnValueOnce(second.signal);
+  const watches: AbortSignal[] = [];
+  port.watch.mockImplementation(
+    (_id, _cursor, signal) =>
+      new Promise((_resolve, reject) => {
+        watches.push(signal);
+        signal.addEventListener('abort', () => reject(Error('closed')), { once: true });
+      }),
+  );
+  await ui.pair('synthetic');
+  await ui.select(item.operation);
+  const next = { ...item, operation: randomUUID() };
+  port.status.mockResolvedValueOnce(next);
+  await ui.select(next.operation);
+  expect(watches).toHaveLength(2);
+  expect(watches[0]!.aborted).toBe(true);
+  const count = received.length;
+  first.abort();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(received).toHaveLength(count);
+  expect(last().selected).toEqual(next);
+  second.abort();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(watches[1]!.aborted).toBe(true);
+  expect(deadline.mock.calls).toEqual([[120000], [120000]]);
+  expect(last()).toMatchObject({
+    selected: null,
+    unresolved: next.operation,
+    page: { items: [], next: null },
+  });
+  expect(last().message).toContain('Live updates stopped');
+  expect(received.filter((v) => v.unresolved === next.operation)).toHaveLength(1);
+  expect(port.status).toHaveBeenCalledTimes(2);
+  expect(reset).not.toHaveBeenCalled();
+  await ui.plan(null);
+  expect(port.preview).not.toHaveBeenCalled();
+  await ui.close();
+  expect(port.submit).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q4 drops late status and renewal failures during close and ignores repeated close and navigation', async () => {
+  const { ui, port, caps, received, reset, mask } = create();
+  await ui.pair('synthetic');
+  await ui.plan(null);
+  await vi.advanceTimersByTimeAsync(500);
+  let rejectStatus!: (e: Error) => void, rejectRenew!: (e: Error) => void;
+  port.status.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectStatus = reject;
+      }),
+  );
+  port.renew.mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectRenew = reject;
+      }),
+  );
+  const pending = ui.submit();
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(port.renew).toHaveBeenCalledTimes(2);
+  expect(port.status).toHaveBeenCalledOnce();
+  let finish!: () => void;
+  port.close.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  const closing = ui.close();
+  expect(ui.alive(caps.epoch)).toBe(false);
+  const count = received.length;
+  await ui.refresh();
+  await ui.close();
+  rejectStatus(new wire.Refused(403));
+  rejectRenew(new wire.Refused(401));
+  await pending;
+  await vi.advanceTimersByTimeAsync(3200);
+  expect(mask).toHaveBeenCalledOnce();
+  expect(port.renew).toHaveBeenCalledTimes(2);
+  expect(port.close).toHaveBeenCalledOnce();
+  expect(reset).not.toHaveBeenCalled();
+  expect(received).toHaveLength(count);
+  finish();
+  await closing;
+  expect(reset).toHaveBeenCalledExactlyOnceWith('This tab was revoked.');
+  expect(port.submit).toHaveBeenCalledOnce();
+  expect(port.list).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('Q4 fails closed on an untyped refresh failure and never reopens a revoked tab on a second pair request', async () => {
+  const { ui, port, caps, reset, received } = create();
+  await ui.refresh();
+  expect(port.list).not.toHaveBeenCalled();
+  await ui.pair('synthetic');
+  port.list.mockRejectedValueOnce(Error('no authenticated response'));
+  await ui.refresh();
+  expect(reset).toHaveBeenCalledExactlyOnceWith(
+    'Session closed. Pair again to check the latest records.',
+  );
+  const before = received.length;
+  expect(ui.alive(caps.epoch)).toBe(false);
+  await ui.pair('synthetic');
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(port.renew).toHaveBeenCalledOnce();
+  expect(port.list).toHaveBeenCalledTimes(2);
+  expect(received).toHaveLength(before);
+  expect(port.submit).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
 it('Q5 never submits a waiting plan consumed elsewhere, even after a repeated approval poll', async () => {
   const { caps, ui, port, approved, plan, last, reset } = create();
   try {

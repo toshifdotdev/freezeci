@@ -33,6 +33,7 @@ import {
   history,
   scan,
   brief,
+  push,
   mark,
   capacity,
   type Activity,
@@ -691,3 +692,59 @@ it('Q5 binds SDK setup, rollback and migration to a separate synthetic config an
     expect(existsSync(root)).toBe(false);
   }
 }, 15000);
+it('Q4 rejects a well signed oversized activity and out-of-order or unsolicited notifications without committing them', async () => {
+  await vault(async (open) => {
+    const record = await open((s) => {
+      const row = sample(s);
+      transaction(s.db, () => put(s, row));
+      const extended = JSON.stringify({ ...row, scope: 'x'.repeat(524289) });
+      const seal = signature(
+        s.ring.ledger.private,
+        Buffer.from('freezeci.dispatch-activity/1/' + s.id + '/' + s.principal + '/' + extended),
+      );
+      s.db.exec('BEGIN IMMEDIATE');
+      try {
+        s.db.prepare('UPDATE activity SET data=?, proof=? WHERE id=?').run(extended, seal, row.id);
+        expect(() => get(s, row.id)).toThrow(/^untrusted$/);
+        expect(() => history(s)).toThrow(/^untrusted$/);
+      } finally {
+        s.db.exec('ROLLBACK');
+      }
+      const absent = randomUUID();
+      const notify = (operation: string, sequence: number) =>
+        push(s, {
+          schema: 'freezeci.progress/1',
+          stage: 'authorized',
+          operation,
+          stream: operation,
+          elapsedMs: 0,
+          sequence,
+          terminal: false,
+          result: null,
+        });
+      expect(() => notify(absent, 1)).toThrow(/^conflict$/);
+      expect(() => notify(row.id, 2)).toThrow(/^conflict$/);
+      const decision = () => {
+        throw Error('unexpected review');
+      };
+      expect(() => mark(s, absent, 'cancel', row.digest, decision)).toThrow(/^conflict$/);
+      const seq = s.state.seq;
+      s.state.seq = 20000;
+      try {
+        expect(() =>
+          append(s, { type: 'exchange', trust: { scope: row.scope, allowed: true } }),
+        ).toThrow(/^quota$/);
+      } finally {
+        s.state.seq = seq;
+      }
+      expect(history(s)).toEqual([row]);
+      return row;
+    });
+    await open((s) => {
+      expect(history(s)).toEqual([record]);
+      expect(s.state.hash).toBe(record.owner!.revision);
+      expect(s.state.seq).toBe(0);
+      expect(s.state.trusted.size).toBe(0);
+    });
+  });
+});

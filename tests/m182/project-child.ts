@@ -53,6 +53,36 @@ try {
     { ci: true },
   ])
     assert.equal((await project.init(change)).problem?.reason, 'conflicting-policy');
+  // Syntax validity alone cannot establish that a file describes
+  // the application and database selected by project discovery.
+  for (const [from, to, config] of [
+    ['project: checkout', 'project: other', 'freezeci.identity.yaml'],
+    ['service: store', 'service: another-app', 'freezeci.app.yaml'],
+    ['service: orders', 'service: another-db', 'freezeci.database.yaml'],
+  ] as const) {
+    const changed = expected.replace(from, to);
+    assert.notEqual(changed, expected);
+    writeFileSync(config, changed, { flag: 'wx', mode: 0o600 });
+    let decisions = 0;
+    const settings = { ...options, config };
+    const mismatch = await project.init(settings, {
+      confirm: async () => {
+        decisions++;
+        return false;
+      },
+    });
+    assert.equal(mismatch.problem?.reason, 'conflicting-policy');
+    assert.equal(decisions, 0);
+    const status = await project.doctor(settings);
+    assert.equal(status.problem?.reason, 'unsupported');
+    assert.equal(status.data?.exit, 2);
+    assert(
+      status.data && 'captureReady' in status.data.data && status.data.data.captureReady === false,
+    );
+    assert('restoreAuthorized' in status.data.data && status.data.data.restoreAuthorized === false);
+    assert.equal(readFileSync(config, 'utf8'), changed);
+    assert.equal(readFileSync(path, 'utf8'), expected);
+  }
   const preview = unwrap(await project.recover(operation));
   assert.deepEqual(preview.data, {
     state: 'rollback',
