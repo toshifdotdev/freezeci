@@ -1,5 +1,5 @@
 {
-  "added": 93,
+  "added": 100,
   "files": [
     "tests/boundary.test.ts",
     "tests/bridge.test.ts",
@@ -66,7 +66,7 @@
     "tests/m182/journal.test.ts": 7,
     "tests/m182/pack.test.ts": 1,
     "tests/m182/sessions.test.ts": 6,
-    "tests/m182/storage.test.ts": 21,
+    "tests/m182/storage.test.ts": 28,
     "tests/m182/terminal.test.ts": 4,
     "tests/m182/workflow.test.ts": 2
   }

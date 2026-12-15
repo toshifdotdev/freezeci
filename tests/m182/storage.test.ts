@@ -12,7 +12,13 @@ import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 import { ArchiveCheck } from '../../packages/storage-local/src/capture/archive.ts';
 import * as engine from '../../packages/storage-local/src/capture/process.ts';
 import { inventory as verifyInventory } from '../../packages/storage-local/src/restore/resources.ts';
-import { machine, verifyHeader } from '../../packages/storage-local/src/restore/eligibility.ts';
+import {
+  machine,
+  verifyHeader,
+  authenticate,
+  qualify,
+  loaded,
+} from '../../packages/storage-local/src/restore/eligibility.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { StorageError as NativeError } from '../../packages/storage-local/src/errors.ts';
 import { expect, it, vi } from 'vitest';
@@ -29,6 +35,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -37,8 +44,11 @@ import { tmpdir } from 'node:os';
 import { fresh, sha, signature } from '../../packages/storage-local/src/keys.ts';
 import { block, plaintext, store, verifyObject } from '../../packages/storage-local/src/objects.ts';
 import fc from 'fast-check';
-import { canonical, type Envelope } from '@freezeci/contracts/v1';
-import { initialize } from '../../packages/storage-local/src/index.ts';
+import { Manifest, canonical, type Envelope } from '@freezeci/contracts/v1';
+import { sample } from '../fixtures/library-sample.ts';
+import { environments } from '../../packages/storage-local/src/restore/api.ts';
+import { verifyCapture } from '../../packages/storage-local/src/evidence.ts';
+import { initialize, library } from '../../packages/storage-local/src/index.ts';
 import { append, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { transaction } from '../../packages/storage-local/src/database.ts';
 import { drift } from '../../packages/storage-local/src/catalog.ts';
@@ -55,6 +65,8 @@ import {
 import {
   events,
   recovery as planRecovery,
+  overview,
+  investigations,
 } from '../../packages/storage-local/src/developer/views.ts';
 import {
   directory,
@@ -1341,5 +1353,316 @@ it('Q6 rejects policy drift, unexpected mounts and stopped namespace sharers wit
     external.mode = 'none';
     expect(await verifyInventory(w)).toEqual({ db: true, app: true });
     expect(w).toEqual(original);
+  });
+});
+
+// Structural preflight only. Signing, provenance and real database checks are
+// separate, and this manifest is never admitted for execution.
+function restoreShape() {
+  const m = Manifest.parse(JSON.parse(readFileSync('docs/examples/capture.json', 'utf8')));
+  if (m.recipe.mode !== 'full') throw Error('full fixture required');
+  const recipe = {
+    ...m.recipe,
+    services: m.recipe.services.map((s) => ({
+      ...s,
+      pids: 96,
+      cpuMilli: 1000,
+      memoryBytes: s.role === 'database' ? 402653184 : 201326592,
+    })),
+  };
+  const runtime = {
+    ...m.runtime,
+    server: '17.11',
+    exportTool: '17.11',
+    importTool: '17.11',
+    engine: '0.1.0-m1.3',
+    adapter: '0.1.0-m1.3',
+    integration: '1.66.0',
+  };
+  const full = Manifest.parse({ ...m, runtime, recipe });
+  const database = Manifest.parse({
+    ...full,
+    recipe: { ...recipe, mode: 'database-only', services: [recipe.services[0]] },
+    build: { state: 'unavailable', reason: 'missing' },
+    components: full.components.map((c) =>
+      c.role === 'image' ? { ...c, result: { state: 'failed', reason: 'missing' } } : c,
+    ),
+    completeness: 'partial',
+  });
+  return { full, database, db: 'sha256:' + recipe.services[0]!.image };
+}
+it('Q4 checks the restore graph, distinguishes missing from interrupted images and refuses full mode for a partial capture', () => {
+  const { full, database, db } = restoreShape();
+  expect(() => qualify(full, 'full', db)).not.toThrow();
+  expect(() => qualify(full, 'database-only', db)).not.toThrow();
+  expect(() => qualify(database, 'database-only', db)).not.toThrow();
+  expect(() => qualify(database, 'full', db)).toThrow(/^mode$/);
+  for (const doc of [full, database]) {
+    expect(() => qualify(doc, 'database-only', 'sha256:' + sha('different'))).toThrow(/^graph$/);
+    if (doc.recipe.mode === 'absent') throw Error('fixture');
+    for (const service of doc.recipe.services) {
+      for (const field of ['memoryBytes', 'cpuMilli', 'pids'] as const) {
+        const copy = structuredClone(doc);
+        if (copy.recipe.mode === 'absent') throw Error('fixture');
+        copy.recipe.services.find((s) => s.name === service.name)![field]++;
+        expect(() => qualify(Manifest.parse(copy), 'database-only', db)).toThrow(/^graph$/);
+      }
+    }
+  }
+  const interrupted = Manifest.parse({
+    ...database,
+    components: database.components.map((c) =>
+      c.role === 'image' ? { ...c, result: { state: 'failed', reason: 'interrupted' } } : c,
+    ),
+  });
+  expect(() => qualify(interrupted, 'database-only', db)).toThrow(/^graph$/);
+  const mismatch = Manifest.parse({ ...full, build: { ...full.build, platform: 'linux-arm64' } });
+  expect(() => qualify(mismatch, 'full', db)).toThrow(/^image$/);
+});
+it('Q4 refuses drift in restore timing, export and import tools, adapter and data encoding', () => {
+  const { full, db } = restoreShape();
+  const unproved = Manifest.parse({
+    ...full,
+    timing: { ...full.timing, before: null, order: 'unproved' },
+    completeness: 'partial',
+  });
+  expect(() => qualify(unproved, 'full', db)).toThrow(/^timing$/);
+  for (const field of [
+    'server',
+    'exportTool',
+    'importTool',
+    'integration',
+    'engine',
+    'adapter',
+    'host',
+    'locale',
+    'encoding',
+  ]) {
+    const changed = Manifest.parse({ ...full, runtime: { ...full.runtime, [field]: '2.9.9' } });
+    expect(() => qualify(changed, 'full', db)).toThrow(/^tools$/);
+  }
+  expect(() =>
+    qualify({ ...full, runtime: { ...full.runtime, extensions: ['other'] } }, 'full', db),
+  ).toThrow(/^extensions$/);
+});
+it('Q6 checks a cached application against manifest identity, platform, runtime user, entrypoint and layer order before reuse', async () => {
+  const e = {
+    image: 'sha256:' + sha('image'),
+    config: 'sha256:' + sha('config'),
+    manifest: 'sha256:' + sha('manifest'),
+    layers: [sha('base'), sha('app')],
+  };
+  const image = {
+    Id: e.image,
+    Os: 'linux',
+    Architecture: 'amd64',
+    Config: { User: '1000:1000', Entrypoint: ['node', '/app.cjs'] },
+    RootFS: { Layers: e.layers },
+  };
+  const list = vi.spyOn(engine, 'docker').mockResolvedValue('sha256:' + sha('unrelated'));
+  try {
+    const probe = vi.spyOn(engine, 'inspect').mockResolvedValue(image);
+    expect(await loaded(e)).toBe(false);
+    expect(probe).not.toHaveBeenCalled();
+    for (const ref of [e.image, e.config, e.manifest]) {
+      list.mockResolvedValue(ref);
+      expect(await loaded(e)).toBe(true);
+      expect(probe).toHaveBeenLastCalledWith('image', e.manifest);
+    }
+    for (const patch of [
+      { Id: e.config },
+      { Os: 'other' },
+      { Architecture: 'arm64' },
+      { Config: { ...image.Config, User: 'root' } },
+      { Config: { ...image.Config, Entrypoint: ['sh'] } },
+      { RootFS: { Layers: [...e.layers].reverse() } },
+    ]) {
+      probe.mockResolvedValueOnce({ ...image, ...patch });
+      await expect(loaded(e)).rejects.toMatchObject({ issue: 'image' });
+    }
+    expect(list.mock.calls.every(([args]) => args.join(' ') === 'image ls -aq --no-trunc')).toBe(
+      true,
+    );
+  } finally {
+    vi.restoreAllMocks();
+  }
+});
+
+async function publishFixture(o: Store, key: string) {
+  const vault = library(o);
+  try {
+    const { id, input, parts } = sample(key);
+    const plan = await vault.plan(input);
+    expect(await vault.execute(plan, async () => true, parts)).toMatchObject({
+      status: 'committed',
+    });
+    return id;
+  } finally {
+    vault.close();
+  }
+}
+it('Q4 binds investigation cursors to page, project, row set and authenticated history across two libraries', async () => {
+  await nativeStore(async (o) => {
+    const one = await publishFixture(o, 'first');
+    const two = await publishFixture(o, 'second');
+    const page = await investigations(o, { limit: 1 });
+    expect(page.total).toBe(2);
+    const cursor = page.next;
+    if (!cursor) throw Error('missing cursor');
+    const next = await investigations(o, { limit: 1, cursor });
+    expect(next.next).toBeNull();
+    expect([page.items[0]!.id, next.items[0]!.id].sort()).toEqual([one, two].sort());
+    for (const item of [...page.items, ...next.items]) {
+      expect(item).toMatchObject({ origin: 'fixture', integrity: 'verified', pinned: false });
+      expect(await overview(o, item.id)).toMatchObject({
+        eligible: 'blocked',
+        origin: 'fixture',
+        retries: [],
+      });
+    }
+    const before = await inventory(o);
+    const project = page.items[0]!.projectId;
+    expect((await investigations(o, { project })).total).toBe(2);
+    expect((await investigations(o, { project: randomUUID() })).total).toBe(0);
+    for (const opts of [
+      { limit: 2, cursor },
+      { limit: 1, cursor, project },
+      { limit: 1, cursor: 'invalid' },
+    ])
+      await expect(investigations(o, opts)).rejects.toThrow(/^cursor$/);
+    for (const limit of [0, 51, 1.1])
+      await expect(investigations(o, { limit })).rejects.toThrow(/^unsupported$/);
+    await nativeStore(async (foreign) => {
+      await expect(investigations(foreign, { limit: 1, cursor })).rejects.toThrow(/^cursor$/);
+    });
+    expect(await inventory(o)).toEqual(before);
+    const decision = await proposeChange(o, change, randomUUID());
+    expect(
+      await run(o, decision, { decide: async () => true, signal: new AbortController().signal }),
+    ).toMatchObject({ status: 'complete' });
+    await expect(investigations(o, { limit: 1, cursor })).rejects.toThrow(/^cursor$/);
+    expect((await investigations(o)).items.every((x) => x.integrity === 'verified')).toBe(true);
+  });
+});
+it('Q4 blocks fixture provenance and rejects signature or component substitution without altering the signed original', async () => {
+  await nativeStore(async (o) => {
+    const id = await publishFixture(o, 'custody');
+    const before = await inventory(o);
+    await access(o, false, async (s) => {
+      const c = s.state.captures.get(id)!;
+      const original = structuredClone(c);
+      await expect(authenticate(s, id, 'full')).rejects.toMatchObject({ issue: 'provenance' });
+      const copy = structuredClone(c);
+      copy.signature = (copy.signature.startsWith('a') ? 'b' : 'a') + copy.signature.slice(1);
+      await expect(verifyCapture(s, copy)).rejects.toThrow(/^untrusted$/);
+      await expect(verifyCapture(s, { ...c, fixture: false })).rejects.toThrow(/^untrusted$/);
+      await expect(
+        verifyCapture(s, { ...c, parts: c.parts.filter((p) => p.role !== 'manifest') }),
+      ).rejects.toThrow(/^incomplete$/);
+      for (const patch of [
+        { project: randomUUID() },
+        { attempt: sha('other') },
+        { investigation: randomUUID() },
+        { policy: sha('other') },
+        { id: randomUUID() },
+        { parts: c.parts.filter((p) => p.role !== 'image') },
+      ]) {
+        await expect(verifyCapture(s, { ...c, ...patch })).rejects.toThrow(/^corrupt$/);
+      }
+      for (const field of ['hash', 'scope', 'component']) {
+        const altered = structuredClone(c);
+        const image = altered.parts.find((x) => x.role === 'image')!;
+        Reflect.set(image, field, sha('other'));
+        await expect(verifyCapture(s, altered)).rejects.toThrow(/^corrupt$/);
+      }
+      expect((await verifyCapture(s, c)).attempt.captureId).toBe(id);
+      expect(c).toEqual(original);
+    });
+    expect(await inventory(o)).toEqual(before);
+  });
+});
+it('Q4 removes trusted detail on ciphertext tampering and reports missing bytes independently', async () => {
+  await nativeStore(async (o) => {
+    const id = await publishFixture(o, 'damage');
+    const root = join(o.home, 'objects');
+    const files = readdirSync(root);
+    expect(files.length).toBe(3);
+    const old = await overview(o, id);
+    expect(old).toMatchObject({ integrity: 'verified', timing: 'proved' });
+    const state = await inventory(o);
+    for (const file of files) {
+      const path = join(root, file);
+      const original = readFileSync(path);
+      const damaged = Buffer.from(original);
+      damaged[0] = damaged[0]! ^ 1;
+      try {
+        writeFileSync(path, damaged);
+        expect(await overview(o, id)).toMatchObject({
+          integrity: 'corrupt',
+          eligible: 'blocked',
+          manifest: null,
+          signer: null,
+          components: [],
+          timing: 'unverified',
+          observation: 'unavailable',
+        });
+        unlinkSync(path);
+        expect(await overview(o, id)).toMatchObject({
+          integrity: 'unavailable',
+          eligible: 'blocked',
+          manifest: null,
+          signer: null,
+          components: [],
+        });
+      } finally {
+        writeFileSync(path, original, { mode: 0o600 });
+      }
+      expect(await overview(o, id)).toEqual(old);
+    }
+    expect(await inventory(o)).toEqual(state);
+  });
+});
+it('Q5 rejects unknown generations and closed restoration handles before any resource request', async () => {
+  await nativeStore(async (o) => {
+    const before = await inventory(o);
+    const service = environments(o);
+    const copy = randomUUID();
+    const approve = vi.fn(async () => true);
+    const guard = vi.spyOn(engine, 'docker').mockRejectedValue(Error('unexpected process'));
+    try {
+      expect(await service.status()).toEqual({ result: 'status', copies: [] });
+      for (const action of [
+        'inspect',
+        'remove',
+        'stop',
+        'resume',
+        'idle-stop',
+        'recover',
+        'promote',
+      ] as const)
+        expect(await service.preview({ action, copy, generation: 1 })).toMatchObject({
+          result: 'blocked',
+          reason: 'stale',
+          ready: false,
+        });
+      expect(
+        await service.preview({ action: 'restore', capture: copy, mode: 'full' }),
+      ).toMatchObject({ result: 'blocked', reason: 'unavailable' });
+      expect(await service.watch(copy, 1, approve, new AbortController().signal)).toMatchObject({
+        result: 'inactive',
+      });
+      service.close();
+      expect(await service.status()).toMatchObject({ result: 'blocked', reason: 'authority' });
+      expect(await service.preview({ action: 'inspect', copy, generation: 1 })).toMatchObject({
+        result: 'blocked',
+        reason: 'authority',
+      });
+      expect(guard).not.toHaveBeenCalled();
+      expect(approve).not.toHaveBeenCalled();
+    } finally {
+      service.close();
+      guard.mockRestore();
+    }
+    expect(await inventory(o)).toEqual(before);
   });
 });
