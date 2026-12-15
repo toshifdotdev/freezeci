@@ -97,7 +97,10 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
     const owner = name === 'contracts' && file === 'node.ts' ? 'node' : name;
     const imports: string[] = [];
     graph.set(path, imports);
+    const companion = name === 'cli' && file === 'companion.ts';
+    let factories = 0;
     function check(spec: string) {
+      if (spec === 'node:vm' && !companion) throw Error('Unexpected code compiler');
       if (
         name === 'contracts' &&
         file.startsWith('local-web' + sep) &&
@@ -140,15 +143,21 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
         ts.isStringLiteral(node.argument.literal)
       )
         check(node.argument.literal.text);
-      else if (
-        name === 'cli' &&
-        file === 'companion.ts' &&
-        ts.isCallExpression(node) &&
-        node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-        node.getText(ast) === 'import(address)'
-      ) {
-        if (!read(path).includes("'data:text/javascript;base64,'"))
-          throw Error('Only verified in-memory companion loading allowed');
+      else if (ts.isCallExpression(node) && node.expression.getText(ast) === 'compileFunction') {
+        const source = ast.getFullText();
+        const digest = source.indexOf("insist(hash.digest('hex') === anchor);");
+        if (
+          !companion ||
+          digest < 0 ||
+          digest >= node.getStart(ast) ||
+          node.arguments.length !== 3 ||
+          node.arguments[0]!.getText(ast) !==
+            "input[2]!.toString('utf8') + '\\nreturn freezeHost;'" ||
+          node.arguments[1]!.getText(ast) !== "['require']" ||
+          node.arguments[2]!.getText(ast) !== "{ filename: 'freezeci-host.mjs' }"
+        )
+          throw Error('Only the verified in-memory companion may be compiled');
+        factories++;
       } else if (
         ts.isImportEqualsDeclaration(node) ||
         (ts.isCallExpression(node) &&
@@ -159,6 +168,7 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
       ts.forEachChild(node, walk);
     }
     walk(ast);
+    if (companion && factories !== 1) throw Error('Unexpected companion loader');
   }
 }
 export function verifyGraph() {

@@ -1,3 +1,4 @@
+import { compileFunction } from 'node:vm';
 import { createHash } from 'node:crypto';
 import {
   constants,
@@ -86,12 +87,23 @@ export function installed() {
   insist(
     pkg.name === '@freezeci/local-api' && pkg.version === '0.1.0-m1.8.2' && pkg.private === true,
   );
-  // Import the verified immutable snapshot. No second pathname resolution is
-  // permitted between verification and execution, even for late assets.
-  const address = 'data:text/javascript;base64,' + input[2]!.toString('base64');
+  // Compile only the authenticated snapshot. Avoid retaining a second
+  // base64 copy as an ESM cache key. This is trusted code, not a sandbox.
+  // No dynamic import callback, package lookup or file reload.
+  const factory = compileFunction(
+    input[2]!.toString('utf8') + '\nreturn freezeHost;',
+    ['require'],
+    { filename: 'freezeci-host.mjs' },
+  );
   const assets = JSON.parse(input[1]!.toString());
+  const builtin = (name: string) => {
+    const value = process.getBuiltinModule(name);
+    insist(value);
+    return value;
+  };
   return async (api: Dashboard, port: 0 | 4747) => {
-    const host = (await import(address)) as { start: Start };
+    const host = factory(builtin) as { start: Start };
+    insist(typeof host?.start === 'function');
     return host.start(api, assets, port);
   };
 }

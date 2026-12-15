@@ -238,10 +238,27 @@ try{
     () => renameSync(spare, staticPath),
   );
   mutate('package.json', JSON.stringify({ ...meta, version: '0.1.0-m1.8.1' }));
-  mutate(
-    'host.mjs',
-    "import{writeFileSync}from'node:fs';writeFileSync('unexpected-execution','1')",
-  );
+  // Valid factory input. Even a direct launch attempt must refuse the
+  // altered bytes before the synthetic sentinel could execute.
+  const snapshot = readFileSync(entry);
+  try {
+    writeFileSync(
+      entry,
+      "var freezeHost={};require('node:fs').writeFileSync('unexpected-execution','1');",
+    );
+    refused(out);
+    const bad = spawnSync(process.execPath, [check], {
+      cwd: out,
+      encoding: 'utf8',
+      env: trusted,
+      timeout: 15000,
+    });
+    assert.equal(bad.status, 1);
+    assert(bad.stderr.includes('Companion unavailable'));
+    assert(!existsSync(join(out, 'unexpected-execution')));
+  } finally {
+    writeFileSync(entry, snapshot);
+  }
   for (const field of ['contract', 'origin', 'script', 'asset']) {
     const a = JSON.parse(readFileSync(staticPath, 'utf8'));
     if (field === 'contract') a.build.contract = '0'.repeat(64);

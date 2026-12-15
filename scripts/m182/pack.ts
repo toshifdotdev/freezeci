@@ -27,24 +27,24 @@ const result = await build({
   entryPoints: [join(root, 'dist/host.js')],
   bundle: true,
   platform: 'node',
-  format: 'esm',
+  format: 'iife',
+  globalName: 'freezeHost',
   target: 'node22',
   metafile: true,
   write: false,
   sourcemap: false,
-  // Reduce the verified host text and its in-memory module URL. Retain
-  // function names, legal comments and the independent closure checks.
+  // One self-contained factory body. The CLI supplies a builtin-only
+  // resolver after authenticating all four files in the installed pair.
   minify: true,
   keepNames: true,
   legalComments: 'inline',
-  // esbuild can leave require() calls for Node builtins. No lookup on disk.
-  banner: {
-    js: "import {getBuiltinModule as builtIn} from 'node:process';const require=(name)=>{const v=builtIn(name);if(!v)throw Error('External module denied');return v;};",
-  },
+  banner: { js: '"use strict";' },
 });
+assert.equal(result.warnings.length, 0);
 const inventory = Object.values(result.metafile.outputs);
 assert.equal(inventory.length, 1);
-for (const edge of inventory[0]!.imports) assert(edge.external && isBuiltin(edge.path));
+for (const edge of inventory[0]!.imports)
+  assert(edge.kind === 'require-call' && edge.external && isBuiltin(edge.path));
 const lock = parse(readFileSync('pnpm-lock.yaml', 'utf8'));
 const sources = new Set<string>();
 for (const path of Object.keys(result.metafile.inputs)) {
