@@ -1,6 +1,9 @@
+import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type * as Local from '@freezeci/local';
 import { openService, Rejection, success, failure } from '@freezeci/local';
-import { Envelope, Notice, type Decision, type Change } from '@freezeci/contracts/v1';
+import { Envelope, Notice, type Confirm, type Decision, type Change } from '@freezeci/contracts/v1';
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -165,7 +168,7 @@ function session() {
     expect(lineClose.mock.calls.length).toBe(prompts.length);
     expect(close.mock.calls.length).toBe(vi.mocked(openService).mock.calls.length);
   }
-  return { invoke, verify, state, prompts, errors, out, decisions, actions, pages };
+  return { service, invoke, verify, state, prompts, errors, out, decisions, actions, pages };
 }
 
 it('Q5 binds review text to the exact target, working generation, loss choice and destructive verb across pages', async () => {
@@ -291,4 +294,141 @@ it('Q8 renders the same operation stream once per event and never appends a seco
   expect(errors[0]).toContain('Authorized');
   expect(errors[1]).toContain('Finished');
   verify();
+});
+it('Q5 asks for the exact cancellation or revocation target and leaves previews and incomplete requests inert', async () => {
+  const { invoke, verify, service, prompts } = session();
+  const seen: string[] = [];
+  function decision(name: string) {
+    return async (id: string, options: { requestId: string; confirm: Confirm }) => {
+      const approved = await options.confirm({
+        action: name.split(' ')[1]!,
+        target: id,
+        operation: options.requestId,
+        summary: 'synthetic',
+        digest: '1'.repeat(64),
+        expires: Date.now() + 300000,
+      });
+      seen.push(name + ' ' + id + ' ' + approved);
+      return failure(name, options.requestId, new Rejection('denied'));
+    };
+  }
+  Object.assign(service, {
+    cancel: decision('operation cancel'),
+    revoke: decision('automation revoke'),
+  });
+  for (const name of ['operation cancel', 'automation revoke']) {
+    const args = [...name.split(' '), target];
+    const preview = await invoke([...args, '--json']);
+    expect(JSON.parse(preview.stdout)).toMatchObject({
+      status: 'preview',
+      data: { target, action: name },
+    });
+    expect(seen).toEqual([]);
+    expect((await invoke([...args, '--apply'], first)).exit).toBe(3);
+    expect((await invoke([...args, '--apply'], target)).exit).toBe(3);
+    expect(seen.splice(0)).toEqual([name + ' ' + target + ' false', name + ' ' + target + ' true']);
+  }
+  expect(prompts).toHaveLength(4);
+  for (const tokens of [
+    ['automation', 'enroll', '--apply'],
+    ['operation', 'apply', '--plan-file', 'missing'],
+  ]) {
+    expect((await invoke([...tokens, '--ascii', '--no-color'])).exit).toBe(2);
+  }
+  expect(prompts).toHaveLength(4);
+  verify();
+});
+it('Q5 keeps enrollment and one-use grants distinct and rejects crossed file approval before calling apply', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fz-plan-'));
+  try {
+    const { invoke, verify, service, prompts } = session();
+    const path = join(dir, 'plan.json');
+    const created = Date.now();
+    const plan = Envelope.parse({
+      schema: 'freezeci.local-plan/1',
+      id: randomUUID(),
+      action: {
+        command: 'capture run',
+        project: 'checkout',
+        revision,
+        retries: 1,
+        shard: 'single',
+      },
+      created,
+      expires: created + 300000,
+      principal: randomUUID(),
+      library: randomUUID(),
+      project: randomUUID(),
+      owner: randomUUID(),
+      scope: target,
+      machine: '2'.repeat(64),
+      home: '3'.repeat(64),
+      head: '4'.repeat(64),
+      epoch: 1,
+      details: {},
+      digest: '5'.repeat(64),
+      signature: '6'.repeat(128),
+    });
+    writeFileSync(path, JSON.stringify(plan), { mode: 0o600, flag: 'wx' });
+    const grant = randomUUID();
+    const attempts: string[] = [];
+    const enroll = vi.fn(async (p: Envelope, owner: { confirm: Confirm; requestId: string }) => {
+      expect(p).toEqual(plan);
+      const ok = await owner.confirm({
+        operation: owner.requestId,
+        expires: p.expires,
+        digest: p.digest,
+        summary: 'one use',
+        action: 'automation enroll',
+        target: p.id,
+      });
+      attempts.push('enroll ' + ok);
+      return failure('automation enroll', owner.requestId, new Rejection('denied'));
+    });
+    const apply = vi.fn(
+      async (p: Envelope, opt: { decide?: Decision; grant?: string; requestId: string }) => {
+        expect(p).toEqual(plan);
+        expect(opt.requestId).toBe(p.id);
+        if (opt.decide) {
+          expect(opt.grant).toBeUndefined();
+          attempts.push('decision ' + (await opt.decide(p)));
+        } else {
+          expect(opt.grant).toBe(grant);
+          attempts.push('grant');
+        }
+        return failure(p.action.command, p.id, new Rejection('denied'));
+      },
+    );
+    Object.assign(service, { apply, enroll });
+    const file = ['--apply', '--plan-file', path];
+    expect((await invoke(['automation', 'enroll', ...file], plan.id)).exit).toBe(3);
+    const args = ['operation', 'apply', ...file, '--approve-plan'];
+    expect((await invoke([...args, '0'.repeat(64)])).exit).toBe(6);
+    expect((await invoke([...args, plan.digest, '--profile', 'reservation'])).exit).toBe(6);
+    expect(apply.mock.calls.length).toBe(0);
+    expect((await invoke([...args, plan.digest], 'checkout')).exit).toBe(3);
+    expect(
+      (
+        await invoke([
+          ...args,
+          plan.digest,
+          '--profile',
+          'checkout',
+          '--grant',
+          grant,
+          '--request-id',
+          plan.id,
+          '--non-interactive',
+        ])
+      ).exit,
+    ).toBe(3);
+    expect(attempts).toEqual(['enroll true', 'decision true', 'grant']);
+    expect(prompts).toHaveLength(2);
+    expect(enroll.mock.calls.length).toBe(1);
+    expect(apply.mock.calls.length).toBe(2);
+    verify();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    expect(existsSync(dir)).toBe(false);
+  }
 });

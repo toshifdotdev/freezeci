@@ -1,8 +1,15 @@
+import { inspectChange, exchange } from '../../packages/storage-local/src/exchange/operations.ts';
+import * as incoming from '../../packages/storage-local/src/exchange/incoming.ts';
+import * as outgoing from '../../packages/storage-local/src/exchange/outgoing.ts';
+import * as catalog from '../../packages/storage-local/src/catalog.ts';
+import * as journal from '../../packages/storage-local/src/exchange/journal.ts';
 import { randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   writeFileSync,
   closeSync,
+  openSync,
+  writeSync,
   readFileSync,
   chmodSync,
   existsSync,
@@ -13,7 +20,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it, expect, vi } from 'vitest';
-import { Manifest } from '@freezeci/contracts/v1';
+import { Manifest, type Exchange } from '@freezeci/contracts/v1';
 import { sample } from '../fixtures/library-sample.ts';
 import { initialize, library } from '../../packages/storage-local/src/index.ts';
 import { openInput, bytes, sameVolume } from '../../packages/storage-local/src/files.ts';
@@ -247,4 +254,177 @@ it('Q4 authenticates a consistent owner and key source across the unlock boundar
       expect(work).not.toHaveBeenCalled();
     });
   }
+});
+it('Q6 refuses stale transfer plans before file access and reclaims only the tracked synthetic stage on explicit recovery', async () => {
+  await generated(async (o) => {
+    const transfer = randomUUID(),
+      file = sha(transfer),
+      target = randomUUID();
+    const stage = join(o.home, 'staging', transfer + '-' + file);
+    const adopt = { command: 'exchange adopt', file: 'input.freezeci' } as const;
+    const send = {
+      command: 'exchange export',
+      selection: 'full',
+      target,
+      recipient: 'age1' + 'a'.repeat(58),
+      file: 'output.freezeci',
+    } as const;
+    const recover = { command: 'storage recover', target: transfer } as const;
+    const guard = vi.fn(() => {});
+    const read = vi.spyOn(incoming, 'incoming').mockRejectedValue(Error('unexpected input'));
+    const prepare = vi.spyOn(outgoing, 'outgoing').mockRejectedValue(Error('unexpected output'));
+    const upload = vi.spyOn(outgoing, 'send').mockRejectedValue(Error('unexpected delivery'));
+    try {
+      await access(o, true, async (s) => {
+        const assertBlocked = async (fault: 'quota' | 'catalog' | 'incomplete') => {
+          const head = s.state.hash;
+          for (const a of [adopt, send]) {
+            const request = randomUUID();
+            await expect(inspectChange(s, a, request, guard)).rejects.toThrow(
+              new RegExp('^' + fault + '$'),
+            );
+            await expect(exchange(s, a, request, {}, guard)).rejects.toThrow(
+              fault === 'quota' ? /^quota$/ : /^incomplete$/,
+            );
+          }
+          expect(s.state.hash).toBe(head);
+          expect(
+            read.mock.calls.length + prepare.mock.calls.length + upload.mock.calls.length,
+          ).toBe(0);
+        };
+        const seq = s.state.seq;
+        s.state.seq = 19981;
+        try {
+          await assertBlocked('quota');
+        } finally {
+          s.state.seq = seq;
+        }
+        const drift = vi.spyOn(catalog, 'drift').mockReturnValue('drift');
+        try {
+          await assertBlocked('catalog');
+        } finally {
+          drift.mockRestore();
+        }
+        const id = transfer;
+        journal.record(s, {
+          id,
+          capture: target,
+          direction: 'import',
+          peak: 256,
+          files: { [file]: 'pending' },
+        });
+        const fd = openSync(stage, 'wx', 0o600);
+        try {
+          expect(writeSync(fd, Buffer.from('owned'))).toBe(5);
+          journal.track(s, id, fd, file);
+        } finally {
+          closeSync(fd);
+        }
+        await assertBlocked('incomplete');
+        const review = async () => {
+          const id = randomUUID();
+          const { details } = await inspectChange(s, recover, id, guard);
+          return { id, details };
+        };
+        const { id: request, details } = await review();
+        expect(details).toMatchObject({ state: 'unfinished', reclaimable: 5 });
+        const before = s.state.hash;
+        await expect(
+          exchange(s, recover, request, { ...details, reclaimable: 0 }, guard),
+        ).rejects.toThrow(/^conflict$/);
+        let checks = 0;
+        const interrupted = await review();
+        await expect(
+          exchange(s, recover, interrupted.id, interrupted.details, (boundary) => {
+            if (boundary && ++checks === 3) throw Error('approval lost');
+          }),
+        ).rejects.toThrow(/^approval lost$/);
+        expect(checks).toBe(3);
+        expect(readFileSync(stage, 'utf8')).toBe('owned');
+        expect(s.state.transfers.size).toBe(1);
+        expect(s.state.hash).toBe(before);
+        const final = await review();
+        expect(final.details).toEqual(details);
+        expect(await exchange(s, recover, final.id, final.details, guard)).toMatchObject({
+          state: 'aborted',
+          reclaimed: 5,
+        });
+        expect(existsSync(stage)).toBe(false);
+        expect((await review()).details).toMatchObject({
+          state: 'settled',
+          receipt: 'aborted',
+          reclaimable: 0,
+        });
+        expect(s.state.transfers.size + s.state.captures.size).toBe(0);
+        expect(catalog.drift(s.root, s.state)).toBe('ok');
+      });
+      expect(await storageHealth(o)).toMatchObject({ inventoryHealthy: true, transfers: [] });
+      expect(read.mock.calls.length + prepare.mock.calls.length + upload.mock.calls.length).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+});
+
+it('Q4 binds trust to the exact project and role and refuses any fixture handoff before opening output', async () => {
+  await generated(async (o) => {
+    const init: Exchange = { command: 'exchange init' };
+    const libraryApi = library(o);
+    const fixture = sample('no-transfer');
+    try {
+      const plan = await libraryApi.plan(fixture.input);
+      await libraryApi.execute(plan, async (v) => v.digest === plan.digest, fixture.parts);
+      const project = randomUUID(),
+        fingerprint = sha('synthetic');
+      const trust = { command: 'exchange trust', project, role: 'producer', fingerprint } as const;
+      const revoke = { ...trust, command: 'exchange revoke' } as const;
+      await access(o, true, async (s) => {
+        const run = async (a: Exchange) => {
+          const id = randomUUID();
+          const review = await inspectChange(s, a, id, () => {});
+          return exchange(s, a, id, review.details, () => {});
+        };
+        const observe = async (a: Exchange) => inspectChange(s, a, randomUUID(), () => {});
+        await run(init);
+        await expect(observe(init)).rejects.toThrow(/^destination$/);
+        await expect(observe(revoke)).rejects.toThrow(/^untrusted$/);
+        expect(await run(trust)).toEqual({
+          scope: project + '/producer/' + fingerprint,
+          allowed: true,
+        });
+        const head = s.state.hash;
+        await expect(observe({ ...trust, role: 'exporter' })).rejects.toThrow(/^denied$/);
+        await expect(observe({ ...revoke, fingerprint: sha('other') })).rejects.toThrow(
+          /^untrusted$/,
+        );
+        await expect(observe({ ...revoke, project: randomUUID() })).rejects.toThrow(/^untrusted$/);
+        await expect(observe({ ...revoke, role: 'exporter' })).rejects.toThrow(/^untrusted$/);
+        const offer = {
+          command: 'exchange export',
+          selection: 'full',
+          target: fixture.id,
+          recipient: s.ring.exchange!.recipient,
+          file: 'blocked.freezeci',
+        } as const;
+        await expect(observe(offer)).rejects.toThrow(/^denied$/);
+        expect(readdirSync(o.home + '.exchange')).toEqual([]);
+        expect(s.state.hash).toBe(head);
+        expect(s.state.trusted.size).toBe(1);
+        expect(await run(revoke)).toEqual({
+          scope: project + '/producer/' + fingerprint,
+          allowed: false,
+        });
+        expect(s.state.trusted.size).toBe(0);
+      });
+      await access(o, false, async (s) => {
+        expect(s.state.trusted.size + s.state.transfers.size).toBe(0);
+        expect((await verifyCapture(s, s.state.captures.get(fixture.id)!)).attempt.captureId).toBe(
+          fixture.id,
+        );
+        expect(catalog.drift(s.root, s.state)).toBe('ok');
+      });
+    } finally {
+      libraryApi.close();
+    }
+  });
 });

@@ -194,6 +194,54 @@ it('Q2 rejects mismatched response media, cache, identity, bounds, problem and r
   expect(t.writes).toEqual([]);
   t.life.abort();
 });
+it('Q3 refuses an embedded or insecure tab before opening a transport and rejects an older renewal within the same epoch', async () => {
+  const t = setup();
+  const main = window;
+  vi.stubGlobal('window', { top: main, isSecureContext: true });
+  await refused(t.api.pair(code));
+  const tab = { isSecureContext: false };
+  vi.stubGlobal('window', Object.assign(tab, { top: tab }));
+  await refused(t.api.pair(code));
+  expect(t.requests).toEqual([]);
+  vi.stubGlobal('window', main);
+  await t.api.pair(code);
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let entered!: () => void;
+  const ready = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  t.respond(async (req) => {
+    entered();
+    await waiting;
+    return t.reply(req, cap);
+  });
+  const first = t.api.renew([]);
+  const enteredOrSettled = await Promise.race([
+    ready.then(() => true),
+    first.then(
+      () => false,
+      () => false,
+    ),
+  ]);
+  expect(enteredOrSettled).toBe(true);
+  t.tick(1);
+  const fresh = { ...cap, leaseMs: 60, nonces: [41, 42, 43, 44].map(key) };
+  t.send(fresh);
+  try {
+    expect(await t.api.renew([])).toEqual(fresh);
+  } finally {
+    release();
+  }
+  await refused(first);
+  expect(t.api.epoch()).toBe(fresh.epoch);
+  expect(t.api.deadline()).toBe(61);
+  expect(t.requests.filter((v) => v.endsWith('/capabilities'))).toHaveLength(2);
+  expect(t.writes).toEqual([]);
+  t.life.abort();
+});
 it('Q4 rejects stale replies across capability rotation and does not reuse a consumed nonce', async () => {
   const t = setup();
   await t.api.pair(code);

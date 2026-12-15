@@ -333,3 +333,99 @@ it('Q4 evicts stale and oldest cursors while preserving scoped replay and revoke
   expect(sink.end).toHaveBeenCalledOnce();
   expect(fixture.tally().changes).toBe(0);
 });
+it('Q4 consumes a detached pairing without issuing a session and fences status reads across epoch changes', async () => {
+  const { service, auth, k } = connected();
+  const origin = 'http://127.0.0.1:5050';
+  const peer = signer(origin, service.challenge);
+  const exchange = peer.exchange(service.issue());
+  const fixture = sample([
+    { ...row(), operation: id, receipt: { id, result: 'complete', reason: 'none', exit: 0 } },
+  ]);
+  const sink = { destroyed: true, end: vi.fn(), writeHead: vi.fn() };
+  const res = sink as unknown as ServerResponse;
+  await expect(
+    handle(fixture.api, service, build, res, 'exchange', '', exchange.m),
+  ).rejects.toMatchObject({ status: 401, code: 'disconnected' });
+  expect(service.ids()).toEqual([auth.session]);
+  expect(() => service.beginExchange(exchange.input, exchange.m)).toThrow(
+    expect.objectContaining({ status: 401, code: 'code' }),
+  );
+  sink.destroyed = false;
+  const t = service.authorize(k.message('/local/v1/capabilities', { tab: auth }));
+  const status = k.message('/local/v1/operations/' + id, { tab: auth });
+  const read = fixture.api.latest;
+  fixture.api.latest = async (key) => {
+    const answer = await read(key);
+    fixture.advance();
+    service.renew(t, await fixture.api.check(), []);
+    return answer;
+  };
+  await expect(
+    handle(fixture.api, service, build, res, 'status', id, status),
+  ).rejects.toMatchObject({ status: 409, code: 'epoch' });
+  expect(t.epoch).not.toBe(auth.epoch);
+  expect(t.reads).toBe(0);
+  expect(sink.end.mock.calls.length + sink.writeHead.mock.calls.length).toBe(0);
+  expect(fixture.tally().changes).toBe(0);
+  service.all();
+});
+it('Q7 releases an abandoned reader and refuses a cursor past the end before sending headers', async () => {
+  for (const fault of ['gone', 'offset', 'opaque']) {
+    const { service, k, auth } = connected();
+    const t = service.authorize(k.message('/local/v1/capabilities', { tab: auth }));
+    const fixture = sample([
+      { ...row(), operation: id, receipt: { id, result: 'complete', reason: 'none', exit: 0 } },
+    ]);
+    const sink = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writeHead: vi.fn(),
+      write: vi.fn(),
+      end: vi.fn(),
+    });
+    const cursor = token();
+    t.cursors.set(cursor, {
+      operation: id,
+      snapshot: t.epoch,
+      until: service.active(t) + 10000,
+      offset: fault === 'offset' ? 3 : 0,
+    });
+    const watch = k.message('/local/v1/operations/' + id + '/events', { tab: auth, cursor });
+    const read = fixture.api.read;
+    const called = vi.fn(async (key: string) => {
+      if (fault === 'opaque') return Promise.reject('opaque rejection');
+      return read(key);
+    });
+    fixture.api.read = called;
+    if (fault === 'gone') {
+      const once = sink.once.bind(sink);
+      vi.spyOn(sink, 'once').mockImplementation((name, listener) => {
+        once(name, listener);
+        sink.destroyed = true;
+        sink.emit('close');
+        return sink;
+      });
+    }
+    const request = handle(
+      fixture.api,
+      service,
+      build,
+      sink as unknown as ServerResponse,
+      'watch',
+      id,
+      watch,
+    );
+    if (fault === 'gone') await request;
+    else if (fault === 'opaque') await expect(request).rejects.toBe('opaque rejection');
+    else await expect(request).rejects.toMatchObject({ status: 409, code: 'gap' });
+    expect(called.mock.calls.length).toBe(fault === 'gone' ? 0 : 1);
+    expect(t.streams).toBe(0);
+    expect(t.abort.signal.aborted).toBe(false);
+    expect(sink.listenerCount('close')).toBe(0);
+    expect(
+      sink.writeHead.mock.calls.length + sink.end.mock.calls.length + sink.write.mock.calls.length,
+    ).toBe(0);
+    expect(fixture.tally().changes).toBe(0);
+    service.all();
+    vi.restoreAllMocks();
+  }
+});

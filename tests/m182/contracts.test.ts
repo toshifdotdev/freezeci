@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest';
 import fc from 'fast-check';
-import { ContractError, Diagnostic, diagnostic } from '@freezeci/contracts/v1';
+import { Notice, eventReader, ContractError, Diagnostic, diagnostic } from '@freezeci/contracts/v1';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import {
   accepts,
@@ -201,4 +201,78 @@ it('Q2 keeps every accepted timestamp inside the ISO display range', () => {
     expect(accepts(descriptor.schemas.Status, input)).toBe(ok);
     if (ok) expect(new Date(n).toISOString()).toMatch(/Z$/);
   }
+});
+it('Q2 fails closed on incomplete wire descriptions and enforces safe bounds on nested arrays', () => {
+  const values = { type: 'array', items: { type: 'integer' }, maxItems: 2 };
+  for (const candidate of [[], [0], [1, Number.MAX_SAFE_INTEGER]])
+    expect(accepts(values, candidate)).toBe(true);
+  for (const rejected of [
+    [-1],
+    [1.1],
+    [1, 2, 3],
+    [NaN],
+    [Infinity],
+    [Number.MAX_SAFE_INTEGER + 1],
+    ['1'],
+    {},
+    null,
+  ])
+    expect(accepts(values, rejected)).toBe(false);
+  expect(accepts({ ...values, minItems: 1 }, [])).toBe(false);
+  expect(accepts({ type: 'array', items: values }, [[1]])).toBe(false);
+  expect(accepts({ type: 'array', maxItems: 1 }, [])).toBe(false);
+  expect(accepts({ type: 'array', maxItems: 1, items: values }, [[0, 1]])).toBe(true);
+  for (const schema of [{}, { type: 'number' }, { type: 'unsupported' }])
+    expect(accepts(schema, 1)).toBe(false);
+});
+it('Q7 validates event cursors across resumes and prevents conflicting or late results from replacing a terminal response', () => {
+  const operation = randomUUID(),
+    stream = randomUUID();
+  const base = {
+    schema: 'freezeci.progress/1',
+    operation,
+    stream,
+    sequence: 2,
+    elapsedMs: 3,
+    stage: 'authorized',
+    terminal: false,
+    result: null,
+  };
+  const answer = {
+    schema: 'freezeci.local/1',
+    requestId: operation,
+    command: 'pin',
+    ok: true,
+    status: 'complete',
+    exit: 0,
+    replayed: false,
+    data: {},
+    problem: null,
+  };
+  const terminal = { ...base, stage: 'finished', sequence: 3, terminal: true, result: answer };
+  for (const [id, number] of [
+    ['other', 1],
+    [operation, -1],
+    [operation, 0.5],
+    [operation, Number.MAX_SAFE_INTEGER + 1],
+  ] as const)
+    expect(() => eventReader(id, number)).toThrow(/^cursor$/);
+  const read = eventReader(operation, 1);
+  expect(() => read(terminal)).toThrow(/^cursor$/);
+  expect(read(base)).toBe(true);
+  expect(read({ ...base, cursor: 'next' })).toBe(false);
+  expect(() => read({ ...base, elapsedMs: 4 })).toThrow(/^cursor$/);
+  for (const corrupt of [
+    { ...terminal, stage: 'authorized' },
+    { ...terminal, terminal: false },
+    { ...terminal, result: null },
+    { ...terminal, result: { ...answer, requestId: randomUUID() } },
+    { ...terminal, result: { ...answer, ok: false } },
+    { ...terminal, result: { ...answer, data: undefined } },
+  ])
+    expect(Notice.safeParse(corrupt).success).toBe(false);
+  expect(read(terminal)).toBe(true);
+  expect(read(terminal)).toBe(false);
+  expect(() => read({ ...base, sequence: 4 })).toThrow(/^cursor$/);
+  expect(read(terminal)).toBe(false);
 });
