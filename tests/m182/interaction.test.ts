@@ -106,6 +106,110 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('Q7 rechecks a complete record after stream close and also closes the reader on explicit logout', async () => {
+  for (const final of ['receipt', 'revoked'] as const) {
+    const { port, item, ui, last, reset, mask, received } = create();
+    const finished = row();
+    finished.operation = item.operation;
+    finished.receipt!.id = item.operation;
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+      start(c) {
+        if (final === 'receipt') {
+          const update: Wire['Frame'] = {
+            v: 1,
+            stream: item.operation,
+            operation: item.operation,
+            stage: 'finished',
+            receiptId: item.operation,
+            terminal: true,
+            elapsedMs: 4,
+            cursor: 'f'.repeat(64),
+            sequence: 1,
+          };
+          c.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(update) + '\n\n'));
+          c.close();
+        }
+      },
+      cancel,
+    });
+    port.watch.mockResolvedValueOnce(stream);
+    port.list
+      .mockResolvedValueOnce({ items: [item], next: null })
+      .mockResolvedValueOnce({ items: [finished], next: null });
+    port.status.mockResolvedValueOnce(item).mockResolvedValueOnce(finished);
+    await ui.pair('synthetic');
+    await ui.select(item.operation);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(port.watch).toHaveBeenCalledOnce();
+    if (final === 'receipt') {
+      expect(last()).toMatchObject({
+        selected: finished,
+        page: { items: [finished] },
+        message: 'Checked against the local operation record.',
+      });
+      expect(port.status).toHaveBeenCalledTimes(2);
+    } else {
+      expect(stream.locked).toBe(true);
+      expect(port.status).toHaveBeenCalledOnce();
+    }
+    const count = received.length;
+    await ui.close();
+    await ui.close();
+    await vi.advanceTimersByTimeAsync(16000);
+    expect(received).toHaveLength(count);
+    expect(stream.locked).toBe(false);
+    expect(cancel).toHaveBeenCalledTimes(final === 'receipt' ? 0 : 1);
+    expect(mask).toHaveBeenCalledOnce();
+    expect(reset).toHaveBeenCalledOnce();
+    expect(port.close).toHaveBeenCalledOnce();
+    expect(port.submit).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+    ui.stop();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+it('Q4 stops overlapping navigation and late renewal or list rejection from repopulating a revoked tab', async () => {
+  for (const point of ['renew', 'refresh', 'failure'] as const) {
+    const { port, caps, ui, received, reset } = create();
+    await ui.pair('synthetic');
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let pending: Promise<void> | undefined;
+    if (point === 'renew') {
+      port.renew.mockImplementationOnce(async () => {
+        await held;
+        return caps;
+      });
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(port.renew).toHaveBeenCalledTimes(2);
+    } else {
+      port.list.mockImplementationOnce(async () => {
+        await held;
+        if (point === 'failure') throw new Error('transport closed');
+        return { items: [row()], next: null };
+      });
+      pending = ui.refresh();
+      await ui.plan(null);
+      expect(port.preview).not.toHaveBeenCalled();
+    }
+    await ui.close();
+    const count = received.length;
+    release();
+    await pending;
+    await vi.advanceTimersByTimeAsync(5001);
+    expect(reset).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+    expect(received).toHaveLength(count);
+    expect(port.submit).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
 it('Q4 closes a session whose deadline has already passed and ignores delayed pairing and refresh', async () => {
   const { ui, port, reset, received } = create();
   port.deadline.mockReturnValue(0);

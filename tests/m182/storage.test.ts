@@ -1,3 +1,4 @@
+import { propose, claimFor, request } from '../../packages/storage-local/src/authorization.ts';
 import { custody, retention } from '../../packages/storage-local/src/retention.ts';
 import { execFileSync } from 'node:child_process';
 import { type Study } from '@freezeci/contracts/v1';
@@ -73,7 +74,7 @@ import { environments } from '../../packages/storage-local/src/restore/api.ts';
 import { verifyCapture } from '../../packages/storage-local/src/evidence.ts';
 import { initialize, library } from '../../packages/storage-local/src/index.ts';
 import { append, type Session } from '../../packages/storage-local/src/ledger.ts';
-import { transaction } from '../../packages/storage-local/src/database.ts';
+import { sql, transaction } from '../../packages/storage-local/src/database.ts';
 import { drift, update } from '../../packages/storage-local/src/catalog.ts';
 import {
   access,
@@ -2657,3 +2658,164 @@ it('Q5 distinguishes a disabled capture, a blocked catalog and refusal after rev
     expect(await inventory(o)).toEqual(stale);
   });
 }, 30000);
+
+it('Q4 binds library consent to an exact plan, revokes it on abort and refuses malformed selections before any claim', async () => {
+  await nativeStore(async (o) => {
+    const target = await publishFixture(o, 'decision');
+    const before = await inventory(o);
+    await access(o, false, async (s) => {
+      const input = { action: 'pin' as const, target };
+      const plan = await propose(s, input);
+      const decide = vi.fn(async (p: typeof plan) => p.digest === plan.digest);
+      const stop = new AbortController();
+      await expect(
+        claimFor({ ...plan, nonce: randomUUID() }, decide, stop.signal),
+      ).rejects.toMatchObject({ reason: 'denied' });
+      expect(decide).not.toHaveBeenCalled();
+      expect(() => request({ ...plan, request: 'invalid' })).toThrow(/^denied$/);
+      await expect(propose(s, { ...input, requestId: 'invalid' })).rejects.toMatchObject({
+        reason: 'denied',
+      });
+      const take = await claimFor(plan, decide, stop.signal);
+      expect(decide).toHaveBeenCalledTimes(1);
+      expect(decide).toHaveBeenCalledWith(plan);
+      stop.abort();
+      expect(take).toThrow(/^denied$/);
+      const accept = await claimFor(
+        plan,
+        async (p) => p.digest === plan.digest,
+        new AbortController().signal,
+      );
+      expect(accept()).toMatchObject({
+        request: {
+          requestId: plan.request,
+          principal: s.principal,
+          kind: 'edit',
+          target,
+          inputDigest: plan.digest,
+          policyDigest: plan.details.policy,
+        },
+        action: 'pin',
+        nonce: plan.nonce,
+        digest: plan.digest,
+      });
+      expect(accept).toThrow(/^expired$/);
+      for (const bad of [
+        { action: 'pin' },
+        { action: 'backup', target },
+        { action: 'pin', target, manifest: new Uint8Array(1) },
+        { action: 'publish', manifest: new Uint8Array(1), fixture: false },
+        { action: 'backup', limits: defaults },
+        { action: 'backup', fixture: false },
+        { action: 'limits' },
+      ] as const)
+        await expect(propose(s, bad)).rejects.toMatchObject({ reason: 'denied' });
+      for (const limits of [
+        { ...defaults, days: 0 },
+        { ...defaults, days: 36501 },
+        { ...defaults, warning: 92, critical: 92 },
+      ])
+        await expect(propose(s, { action: 'limits', limits })).rejects.toMatchObject({
+          reason: 'unsupported',
+        });
+      for (const key of ['malformed', sha('unknown-signer')])
+        await expect(propose(s, { action: 'revoke', target: key })).rejects.toMatchObject({
+          reason: 'untrusted',
+        });
+      await expect(propose(s, { action: 'migrate' })).rejects.toMatchObject({ reason: 'conflict' });
+      const nonce = randomUUID();
+      const transfer = {
+        id: nonce,
+        capture: target,
+        peak: 128,
+        files: { [sha(nonce)]: 'pending' },
+        direction: 'import' as const,
+      };
+      const held = { ...s, state: { ...s.state, transfers: new Map([[nonce, transfer]]) } };
+      await expect(propose(held, input)).rejects.toMatchObject({ reason: 'incomplete' });
+      const running = modelWork(target);
+      const busy = { ...s, state: { ...s.state, work: new Map([[running.copy, running]]) } };
+      await expect(propose(busy, { action: 'remove', target })).rejects.toMatchObject({
+        reason: 'pinned',
+      });
+      const full = {
+        ...s,
+        state: { ...s.state, limits: { ...s.state.limits, minimumFree: Number.MAX_SAFE_INTEGER } },
+      };
+      await expect(propose(full, { action: 'backup' })).rejects.toMatchObject({
+        reason: 'reserve',
+      });
+      const revoked = { ...s, ring: { ...s.ring, revoked: [s.ring.signer.id] } };
+      await expect(propose(revoked, sample('revoked').input)).rejects.toMatchObject({
+        reason: 'revoked',
+      });
+    });
+    expect(await inventory(o)).toEqual(before);
+    expect((await overview(o, target)).integrity).toBe('verified');
+  });
+});
+
+it('Q6 distinguishes stale, migratable and future catalogs and preserves pinned evidence through an approved migration', async () => {
+  await nativeStore(async (o) => {
+    const target = await publishFixture(o, 'migration');
+    const pin = await proposeChange(o, { command: 'pin', target }, randomUUID());
+    expect(
+      (
+        await run(o, pin, {
+          decide: async (p) => p.digest === pin.digest,
+          signal: new AbortController().signal,
+        })
+      ).ok,
+    ).toBe(true);
+    const original = await overview(o, target);
+    expect(original.pinned).toBe(true);
+    const catalog = join(o.home, 'catalog.sqlite');
+    const inject = (change: string) => {
+      const db = sql(catalog, 'write');
+      try {
+        db.exec(change);
+      } finally {
+        db.close();
+      }
+    };
+    const action = { command: 'storage migrate' } as const;
+    const blocked = async (reason: string) => {
+      await expect(
+        proposeChange(o, { command: 'unpin', target }, randomUUID()),
+      ).rejects.toMatchObject({ reason });
+      expect((await inventory(o)).pins).toBe(1);
+    };
+    inject('PRAGMA user_version=3');
+    expect(await storageHealth(o)).toMatchObject({
+      catalog: 'unsupported',
+      inventoryHealthy: false,
+    });
+    await blocked('unsupported');
+    await expect(proposeChange(o, action, randomUUID())).rejects.toMatchObject({
+      reason: 'unsupported',
+    });
+    inject('PRAGMA user_version=2');
+    const before = await inventory(o);
+    expect(before.catalog).toBe('ok');
+    inject("UPDATE head SET digest='drift'");
+    expect(await storageHealth(o)).toMatchObject({ catalog: 'drift', inventoryHealthy: false });
+    await blocked('catalog');
+    inject('PRAGMA user_version=1');
+    expect(await storageHealth(o)).toMatchObject({ catalog: 'migration', inventoryHealthy: false });
+    await blocked('catalog');
+    const plan = await proposeChange(o, action, randomUUID());
+    expect(plan.action).toEqual(action);
+    const result = await run(o, plan, {
+      decide: async (p) => p.id === plan.id && p.digest === plan.digest,
+      signal: new AbortController().signal,
+    });
+    expect(result.ok).toBe(true);
+    const after = await inventory(o);
+    expect(after).toMatchObject({ catalog: 'ok', pins: 1, captures: 1, claims: before.claims + 1 });
+    expect((await storageHealth(o)).inventoryHealthy).toBe(true);
+    expect(await overview(o, target)).toEqual(original);
+    await expect(proposeChange(o, action, randomUUID())).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+  });
+});

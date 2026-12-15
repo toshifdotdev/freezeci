@@ -230,3 +230,106 @@ it('Q3 logout takes priority over saturated read and stream quotas', async () =>
   expect(t.abort.signal.aborted).toBe(true);
   expect(service.ids()).toEqual([]);
 });
+
+it('Q7 enforces replay bounds, disconnects and lease rotation between snapshots, headers and frame writes', async () => {
+  for (const [point, code, status] of [
+    ['epoch-read', 'epoch', 409],
+    ['epoch-write', 'epoch', 409],
+    ['overrun', 'gap', 409],
+    ['missing-receipt', 'gap', 409],
+    ['abort', 'backpressure', 429],
+    ['destroy', 'backpressure', 429],
+    ['during-read', 'epoch', 409],
+    ['renew', 'disconnected', 401],
+  ] as const) {
+    const { service, auth, k, tab } = connected();
+    const caps = () => k.message('/local/v1/capabilities', { tab: auth });
+    const t = service.authorize(caps());
+    const fixture = sample([
+      { ...row(), operation: id, receipt: { id, result: 'complete', exit: 0, reason: 'none' } },
+    ]);
+    const rotate = () => service.renew(t, { ...state, revision: randomUUID() }, []);
+    const sink = Object.assign(new EventEmitter(), {
+      write: vi.fn(() => true),
+      end: vi.fn(),
+      writeHead: vi.fn(),
+      destroyed: point === 'during-read' || point === 'renew',
+      flushHeaders: () => {
+        if (point === 'epoch-write') rotate();
+        if (point === 'abort') sink.emit('close');
+        if (point === 'destroy') sink.destroyed = true;
+      },
+    });
+    const initial = fixture.api.read;
+    fixture.api.read = async (operation) => {
+      const value = await initial(operation);
+      if (point === 'epoch-read') {
+        fixture.advance();
+        service.renew(t, await fixture.api.check(), []);
+      }
+      if (point === 'overrun') value.events = Array.from({ length: 129 }, () => value.events[0]!);
+      if (point === 'missing-receipt') value.status.receipt = null;
+      return value;
+    };
+    const renew = point === 'renew';
+    await expect(
+      handle(
+        fixture.api,
+        service,
+        build,
+        sink as unknown as ServerResponse,
+        renew ? 'capabilities' : 'watch',
+        id,
+        renew ? caps() : tab,
+      ),
+    ).rejects.toMatchObject({ status, code });
+    expect(sink.write).not.toHaveBeenCalled();
+    expect(sink.listenerCount('close')).toBe(0);
+    expect(t.reads + t.streams).toBe(0);
+    expect(t.abort.signal.aborted).toBe(renew);
+    expect(fixture.tally().changes).toBe(0);
+    expect((await fixture.api.latest(id)).receipt?.id).toBe(id);
+    service.all();
+  }
+});
+it('Q4 evicts stale and oldest cursors while preserving scoped replay and revokes all tabs only on an authority failure', async () => {
+  const { service, auth, k, tab } = connected();
+  const extra = signer('http://127.0.0.1:5050', service.challenge);
+  const other = extra.exchange(service.issue());
+  const second = service.beginExchange(other.input, other.m)(state);
+  const secondTab = service.authorize(extra.message('/local/v1/capabilities', { tab: second }));
+  const t = service.authorize(tab);
+  const m = () => k.message('/local/v1/operations', { tab: auth });
+  const fixture = sample(Array.from({ length: 51 }, () => row()));
+  const { snapshot } = await fixture.api.list();
+  const now = service.active(t);
+  const stale = token();
+  const keys = Array.from({ length: 256 }, () => token());
+  for (const name of keys)
+    t.cursors.set(name, { operation: 'list', snapshot, offset: 1, until: now + 300000 });
+  // Place the expired cursor last so FIFO eviction alone cannot pass.
+  t.cursors.set(stale, { operation: 'list', snapshot, offset: 1, until: now });
+  const sink = { writeHead: vi.fn(), end: vi.fn() };
+  const list = () =>
+    handle(fixture.api, service, build, sink as unknown as ServerResponse, 'list', '', m());
+  await list();
+  expect(t.cursors.size).toBe(256);
+  expect(t.cursors.has(stale) || t.cursors.has(keys[0]!)).toBe(false);
+  expect(t.cursors.has(keys[1]!)).toBe(true);
+  const cursor = JSON.parse((sink.end.mock.calls[0]![0] as Buffer).toString()).next;
+  expect(position(t, cursor, 'list', snapshot, service.active(t))).toBe(50);
+  expect(() => position(secondTab, cursor, 'list', snapshot, service.active(secondTab))).toThrow();
+  const check = fixture.api.check;
+  fixture.api.check = async () => {
+    throw new Error('snapshot unavailable');
+  };
+  await expect(list()).rejects.toThrow(/^snapshot unavailable$/);
+  expect(t.abort.signal.aborted || secondTab.abort.signal.aborted).toBe(false);
+  fixture.api.check = check;
+  fixture.deny();
+  await expect(list()).rejects.toMatchObject({ status: 401 });
+  expect(t.abort.signal.aborted && secondTab.abort.signal.aborted).toBe(true);
+  expect(t.reads).toBe(0);
+  expect(sink.end).toHaveBeenCalledOnce();
+  expect(fixture.tally().changes).toBe(0);
+});

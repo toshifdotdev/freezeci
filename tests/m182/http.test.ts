@@ -1,12 +1,12 @@
 import { it, expect, afterEach, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
-import { request, type IncomingHttpHeaders } from 'node:http';
+import { request, type IncomingMessage, type IncomingHttpHeaders } from 'node:http';
 import supertest from 'supertest';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
 import { start } from '../../apps/local-api/src/host.ts';
-import { route, endpoints } from '../../apps/local-api/src/routes.ts';
+import { boundary, metadata, message, route, endpoints } from '../../apps/local-api/src/routes.ts';
 import { operations } from '../../scripts/m182/spec.ts';
 import { build, sample, signer, row } from './fixture.ts';
 import type { Message } from '../../apps/local-api/src/sessions.ts';
@@ -499,4 +499,91 @@ it('Q5/Q6 admits only typed intents, no browser approval, consumed nonces and id
   );
   expect(challenge).toMatchObject({ action: 'cancel', subject: operation, decision: 'waiting' });
   expect(fixture.tally().changes).toBe(1);
+});
+
+it('Q2 refuses mismatched peer, request framing and navigation metadata before payload decoding', async () => {
+  const origin = 'http://127.0.0.1:5050';
+  const socket = { localAddress: '127.0.0.1', remoteAddress: '127.0.0.1', localPort: 5050 };
+  const req = {
+    socket,
+    httpVersion: '1.1',
+    method: 'GET',
+    url: '/',
+    rawHeaders: ['Host', '127.0.0.1:5050'],
+    headers: {
+      host: '127.0.0.1:5050',
+      'sec-fetch-site': 'none',
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
+    },
+  };
+  const inspect = (mock: object) => boundary(mock as IncomingMessage, origin);
+  expect(inspect(req)).toBeNull();
+  const header = (extra: object) => ({ ...req.headers, ...extra });
+  for (const [delta, status, code] of [
+    [{ socket: { ...socket, remoteAddress: '::1' } }, 403, 'peer'],
+    [{ socket: { ...socket, localAddress: '127.0.0.2' } }, 403, 'peer'],
+    [{ socket: { ...socket, localPort: 5051 } }, 403, 'peer'],
+    [{ httpVersion: '1.0' }, 400, 'protocol'],
+    [{ method: 'POST' }, 405, 'method'],
+    [{ headers: header({ connection: 'upgrade' }) }, 403, 'connection'],
+    [{ method: 'DELETE', headers: header({ 'content-length': '2' }) }, 400, 'body'],
+    [{ url: '/style.css' }, 403, 'navigation'],
+    [
+      {
+        url: '/style.css',
+        headers: header({
+          'sec-fetch-site': 'same-origin',
+          'sec-fetch-dest': 'style',
+          'upgrade-insecure-requests': '1',
+        }),
+      },
+      403,
+      'navigation',
+    ],
+    [{ headers: header({ 'upgrade-insecure-requests': '0' }) }, 403, 'navigation'],
+  ] as const)
+    expect(() => inspect({ ...req, ...delta })).toThrow(expect.objectContaining({ status, code }));
+  const fragments = async function* (content: (Buffer | string)[]) {
+    for (const bytes of content) yield bytes;
+  };
+  const fields = { request: randomUUID(), proof: '', nonce: '', cursor: '', views: '', bearer: '' };
+  const submit = (length: string | undefined, content: (Buffer | string)[], complete = true) =>
+    message(
+      {
+        method: 'POST',
+        url: '/local/v1/plans',
+        headers: { 'content-length': length, 'content-type': 'application/json' },
+        complete,
+        [Symbol.asyncIterator]: () => fragments(content),
+      } as unknown as IncomingMessage,
+      'preview',
+      fields,
+    );
+  const one = Buffer.from('{'),
+    two = Buffer.from('}');
+  for (const length of [undefined, '0', '01', '+2', '1.0'])
+    await expect(submit(length, [one, two])).rejects.toMatchObject({ status: 400, code: 'length' });
+  for (const parts of [['{}'], [one, two, one]])
+    await expect(submit('2', parts)).rejects.toMatchObject({ status: 400, code: 'length' });
+  await expect(submit('2', [one, two], false)).rejects.toMatchObject({
+    status: 400,
+    code: 'short',
+  });
+  await expect(submit('2', [one])).rejects.toMatchObject({ status: 400, code: 'short' });
+  expect((await submit('2', [one, two])).bytes.toString()).toBe('{}');
+  const base = {
+    ...req,
+    headers: {
+      'x-freezeci-request': fields.request,
+      'x-freezeci-contract': build.contract,
+      'x-freezeci-revision': build.revision,
+    },
+  };
+  for (const auth of [undefined, 'Bearer invalid']) {
+    const candidate = { ...base, headers: { ...base.headers, authorization: auth } };
+    expect(() => metadata(candidate as unknown as IncomingMessage, build, 'list')).toThrow(
+      expect.objectContaining({ status: 401, code: 'bearer' }),
+    );
+  }
 });

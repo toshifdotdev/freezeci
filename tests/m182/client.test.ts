@@ -401,3 +401,72 @@ it('Q5 and Q8 bind decision changes and cancellations to the same subject and th
   expect(t.requests.filter((r) => r === 'POST /local/v1/operations')).toHaveLength(1);
   t.life.abort();
 });
+
+it('Q6 rejects conflicting action identity and transport metadata even on successful HTTP responses', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const entry = row();
+  const plan: Wire['Plan'] = {
+    operation: entry.operation,
+    plan: randomUUID(),
+    submission: randomUUID(),
+    subject: null,
+    decision: 'approved',
+    reference: '0123456789ab',
+    expires: 300000,
+    action: 'pin',
+  };
+  t.send({ ...plan, action: 'reconcile', subject: randomUUID(), decision: 'waiting' });
+  await refused(t.api.preview({ action: 'pin', epoch: cap.epoch, target: cap.target }));
+  t.send(row(), 202);
+  await refused(t.api.submit(plan));
+  t.send({ ...entry, action: 'reconcile', subject: randomUUID() }, 202);
+  await refused(t.api.submit(plan));
+  t.send(entry, 202);
+  expect(await t.api.submit(plan)).toEqual(entry);
+  expect(t.writes).toEqual(cap.nonces);
+  for (const change of [{ result: 'failed' }, { reason: 'unavailable' }, { exit: 3 }] as const) {
+    t.send({ ...entry, receipt: { ...entry.receipt!, ...change } });
+    await refused(t.api.status(entry.operation));
+  }
+  for (const [status, media] of [
+    [202, 'text/event-stream'],
+    [200, 'application/json'],
+  ] as const) {
+    t.respond((req) => {
+      const response = t.reply(req, '', status);
+      response.headers.set('Content-Type', media);
+      return response;
+    });
+    await refused(t.api.watch(entry.operation, '', t.life.signal));
+  }
+  expect(t.writes).toEqual(cap.nonces);
+  t.life.abort();
+});
+it('Q2 correlates every refusal instruction field and request ID before surfacing a retry decision', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const expected = instruction(429, true);
+  const other = instruction(401, true);
+  for (const change of [
+    { reason: other.reason },
+    { next: other.next },
+    { retryable: !expected.retryable },
+  ]) {
+    t.respond((req) =>
+      t.reply(
+        req,
+        {
+          schema: 'freezeci.local-web.problem/1',
+          ...expected,
+          ...change,
+          requestId: req.headers.get('x-freezeci-request'),
+        },
+        429,
+      ),
+    );
+    await refused(t.api.list());
+  }
+  expect(t.writes).toEqual([]);
+  t.life.abort();
+});
