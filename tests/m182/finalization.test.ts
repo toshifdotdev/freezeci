@@ -148,11 +148,12 @@ async function stage(base: Enrollment, fault: Fault) {
         writes: 'unknown',
         order: missing ? 'unproved' : fault === 'manual' ? 'manual' : 'proved',
       };
-      const boundary = {
+      const boundary: Parameters<typeof finalize>[6] = {
         timing,
         db,
         identity: !missing,
-        observed: missing ? null : start,
+        // No exported PostgreSQL snapshot receipt exists in this staging model.
+        observed: null,
         issue: fault === 'timeout' ? 'timeout' : undefined,
       };
       const signing = vi.spyOn(evidence, 'signed').mockImplementation(() => {
