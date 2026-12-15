@@ -70,8 +70,17 @@ export async function exercise(sources: Map<string, string>, counter: string) {
       const script = code.outputFiles[0]!.text;
       assert(script.includes(counter) && !script.includes('write.mjs'));
       const fixture = sample(Array.from({ length: 51 }, row));
+      let secondProject = false;
       const host = await start(
-        fixture.api,
+        {
+          ...fixture.api,
+          check: async () => {
+            const current = await fixture.api.check();
+            return secondProject
+              ? { ...current, project: 'reservation' as const, reason: 'hold' as const }
+              : current;
+          },
+        },
         {
           build: production.build,
           csp: production.csp,
@@ -108,9 +117,24 @@ export async function exercise(sources: Map<string, string>, counter: string) {
         const button = (name: string) => page.getByRole('button', { name, exact: true });
         if (paired) {
           const input = page.getByLabel('Pairing code', { exact: true });
+          // Repeat and IME composition must not submit even a valid code.
+          const fresh = host.issue();
+          await input.fill(fresh);
+          await input.press('ArrowLeft');
+          for (const condition of [{ repeat: true }, { isComposing: true }]) {
+            await input.dispatchEvent('keydown', {
+              key: 'Enter',
+              code: 'Enter',
+              bubbles: true,
+              ...condition,
+            });
+            assert((await input.inputValue()) === fresh);
+            assert.deepEqual(host.ids(), []);
+          }
+          await input.fill('');
           await input.press('Enter');
           await expect(page.getByRole('status')).toContainText('32 lowercase');
-          await input.fill(host.issue());
+          await input.fill(fresh);
           await button('Pair tab').click();
           await button('Older records').click();
           await expect(page.locator('li button')).toHaveCount(1);
@@ -162,11 +186,36 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           // A different tab lifetime must not retain selection or approval.
           // Exercise real events on the synthetic host, without a new write.
           fixture.records.clear();
+          host.all();
+          secondProject = true;
           await input.fill(host.issue());
           await input.press('Enter');
           await expect(page.getByText(/No records on this page/)).toBeVisible();
           await expect(review).toHaveCount(0);
           await expect(outcome).toHaveCount(0);
+          await expect(
+            page.getByText('Local session / Reservation', { exact: true }),
+          ).toBeVisible();
+          await expect(button('Review pin')).toHaveCount(0);
+          const target = row();
+          const refused = row();
+          fixture.records.set(target.operation, target);
+          fixture.records.set(refused.operation, {
+            ...refused,
+            action: 'cancel',
+            subject: target.operation,
+            state: 'denied',
+            receipt: { id: refused.operation, result: 'failed', reason: 'denied', exit: 3 },
+          });
+          await button('Refresh activity').click();
+          await page.locator('li button').filter({ hasText: refused.operation }).click();
+          await expect(outcome).toContainText('exit 3');
+          await expect(outcome).toContainText('denied');
+          await expect(outcome).toContainText(target.operation);
+          await expect(page.locator('body')).not.toContainText(pending);
+          await expect(button('Review cancellation')).toHaveCount(0);
+          await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+          await expect(outcome).toBeVisible();
           await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
           await expect(input).toBeVisible();
           await expect(input).toHaveValue('');

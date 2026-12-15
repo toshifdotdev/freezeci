@@ -32,6 +32,15 @@ const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
       ) && !path.endsWith('.d.ts'),
   );
 assert.deepEqual(files, tracked.sort());
+// Keep the SDK as a separate ledger. It may never change the 110-file gates.
+const sdk = 'packages/sdk/src/index.ts';
+assert.deepEqual(
+  execFileSync('git', ['ls-files', 'packages/sdk/src'], { encoding: 'utf8' })
+    .trim()
+    .split('\n')
+    .filter((x) => x.endsWith('.ts') && !x.endsWith('.d.ts')),
+  [sdk],
+);
 const dir = resolve('.m18/measure');
 mkdirSync(dir, { mode: 0o700 });
 assert.equal(realpathSync(dir), dir);
@@ -276,7 +285,7 @@ assert.equal(
   execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
   process.env.GITHUB_SHA,
 );
-execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files]);
+execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files, sdk]);
 const count = () => probes.length;
 const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
 const runner = resolve('node_modules/.bin/vitest');
@@ -285,6 +294,7 @@ let componentsComplete = false;
 let componentFailure: unknown;
 let suiteEnd;
 let childEnd;
+let portsEnd;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
@@ -331,6 +341,34 @@ try {
   assert(refusal.stderr.includes('trusted foreground terminal'));
   assert(!/Local address|Pairing code/.test(refusal.stdout + refusal.stderr));
   childEnd = lstatSync(recording).size;
+  const dist = resolve('packages/sdk/dist/index.js');
+  assert.equal(realpathSync(sdk), resolve(sdk));
+  assert.equal(realpathSync(dist), dist);
+  assert(lstatSync(dist).isFile() && lstatSync(dist).nlink === 1);
+  const source = readFileSync(sdk, 'utf8');
+  assert(!source.includes(counter));
+  const emitted =
+    'import {' + counter + '} from ' + JSON.stringify(setup) + ';\n' + transform(sdk, source);
+  const pristine = readFileSync(dist);
+  try {
+    writeFileSync(dist, emitted);
+    assert.equal(readFileSync(dist, 'utf8'), emitted);
+    const result = spawnSync(process.execPath, ['ci/m182-ports.mts'], {
+      encoding: 'utf8',
+      timeout: 60000,
+      maxBuffer: 65536,
+    });
+    assert(
+      !result.error &&
+        !result.signal &&
+        result.status === 0 &&
+        result.stdout === 'M182 ports verified\n',
+    );
+    portsEnd = lstatSync(recording).size;
+  } finally {
+    writeFileSync(dist, pristine);
+    assert(pristine.equals(readFileSync(dist)));
+  }
   const config = join(dir, 'config.mts');
   write(
     config,
@@ -434,7 +472,16 @@ assert(
     (p, i) => p.file === 'apps/cli/src/main.ts' && p.kind === 'branch' && childHits.has(i),
   ),
 );
-const suiteHits = partition(record.subarray(childEnd, suiteEnd));
+assert(portsEnd > childEnd && portsEnd < suiteEnd && record[portsEnd - 1] === 10);
+const portsHits = partition(record.subarray(childEnd, portsEnd));
+for (const path of [
+  sdk,
+  'apps/cli/src/developer.ts',
+  'packages/storage-local/src/developer/plans.ts',
+]) {
+  assert(probes.some((p, i) => p.file === path && p.kind === 'branch' && portsHits.has(i)));
+}
+const suiteHits = partition(record.subarray(portsEnd, suiteEnd));
 const hostHits = partition(record.subarray(suiteEnd));
 const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
 console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
@@ -477,6 +524,8 @@ console.log('M182 coverage gates', files.length, shortfalls);
 // Diagnostic partition only. Retain the existing union as the sole gate.
 console.log('M182 coverage sources', nodes.size, original.size, browser.size);
 console.log('M182 coverage child', ...tally(files, childHits));
+console.log('M182 coverage ports', ...tally(files, portsHits));
+console.log('M182 coverage sdk', ...tally([sdk], portsHits));
 console.log('M182 coverage suite', ...tally(files, suiteHits));
 console.log('M182 coverage host', ...tally(files, hostHits));
 console.log('M182 coverage components', ...tally(files, browserHits));

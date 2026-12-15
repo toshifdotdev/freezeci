@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { expect, it } from 'vitest';
-import { Rejection } from '@freezeci/local';
+import { display, size } from '../../apps/cli/src/display.ts';
+import type { Notice } from '@freezeci/contracts/v1';
+import { Rejection, failure, success } from '@freezeci/local';
 import { command } from '../../apps/cli/src/commands.ts';
 import { choose } from '../../apps/cli/src/developer.ts';
 import { completion, parse } from '../../apps/cli/src/interface.ts';
@@ -125,4 +127,81 @@ it('Q5 never silently chooses a partial or ambiguous CLI identifier without a te
   await expect(choose([target], target.id.slice(0, 8), false, signal)).rejects.toMatchObject({
     name: 'ZodError',
   });
+});
+
+it('Q1 keeps terminal controls out of plain text without splitting a recovery identifier', () => {
+  const id = randomUUID();
+  const app = display(
+    parse([
+      'operation',
+      'show',
+      id,
+      '--home',
+      './vault',
+      '--provider',
+      'headless',
+      '--no-color',
+      '--ascii',
+    ]),
+  );
+  const raw = app.render('safe\u001b[31m\r\t\u202Eπ');
+  expect(raw).toBe('safe?[31m???\\u{3c0}');
+  const line = 'freezeci operation recover ' + id;
+  expect(app.render(line)).toBe(
+    'freezeci --provider headless --home ./vault operation recover ' + id,
+  );
+  expect(display(parse(['list', '--home', 'name with spaces', '--no-color'])).render(line)).toBe(
+    line,
+  );
+  const painted = display(parse(['list', '--color'])).render('first\nsecond');
+  expect(painted).toBe('\u001b[1;36mfirst\u001b[0m\nsecond');
+  const wide = 'x'.repeat(130);
+  expect(app.render(wide)).toBe(wide);
+  expect(app.render(wide + ' tail')).toBe(wide + '\ntail');
+  for (const n of [-1, Number.NaN, Infinity, '0']) expect(size(n)).toBe('unknown');
+  expect([0, 1023, 1024, 1536, 1048576].map(size)).toEqual([
+    '0 B',
+    '1023 B',
+    '1.0 KiB',
+    '1.5 KiB',
+    '1.0 MiB',
+  ]);
+});
+it('Q8 distinguishes pending, missing and terminal receipts, and only computes contiguous durations', () => {
+  const id = randomUUID();
+  const app = display(parse(['operation', 'watch', id, '--ascii', '--no-color']));
+  const n: Notice = {
+    schema: 'freezeci.progress/1',
+    operation: id,
+    stream: id,
+    stage: 'authorized',
+    sequence: 1,
+    elapsedMs: 10,
+    terminal: false,
+    result: null,
+  };
+  const next: Notice = { ...n, stage: 'database', elapsedMs: 35, sequence: 2 };
+  expect(app.progress(next, n).replace(/\s+/g, ' ')).toContain(
+    'Previous stage Authorized took 25 ms',
+  );
+  for (const prior of [
+    { ...n, stream: randomUUID() },
+    { ...n, sequence: 5 },
+  ])
+    expect(app.progress(next, prior)).not.toContain('Previous stage');
+  for (const status of ['pending', 'outcome-unknown', 'complete']) {
+    const report = app.result(
+      success('operation show', id, { id, status, events: [n], cursor: 'cursor1' }),
+    );
+    expect(report).toContain('cursor1');
+    expect(report).toContain('authorized');
+    expect(report.includes('operation recover ' + id)).toBe(status !== 'complete');
+    expect(report.replace(/\s+/g, ' ').includes('Never repeat automatically')).toBe(
+      status !== 'complete',
+    );
+  }
+  const missing = app.result(failure('operation show', id, new Rejection('unavailable')));
+  expect(missing).toContain('unavailable');
+  expect(missing).toContain(id);
+  expect(missing).not.toContain('COMPLETE');
 });
