@@ -624,6 +624,102 @@ it('Q4 accepts only the approved signed plan from a private file or a bounded no
     expect(await inventory(o)).toEqual(original);
   });
 });
+it('Q4 refuses incomplete restore graphs and incompatible saved components even for database-only requests', () => {
+  const { full, database, db } = restoreShape();
+  const missing = () => ({ state: 'failed' as const, reason: 'missing' as const });
+  const changed = (m: Manifest, role: Component['role'], result: Component['result']) => {
+    const components = m.components.map((c) => (c.role === role ? { ...c, result } : c));
+    return { ...m, components, completeness: completeness({ components, timing: m.timing }) };
+  };
+  const trace = changed(full, 'trace', { state: 'saved', bytes: 1, sha256: sha('t') });
+  trace.policy = { ...trace.policy, capture: { ...trace.policy.capture, trace: 'approved' } };
+  for (const [candidate, reason] of [
+    [{ ...full, recipe: { ...full.recipe, smoke: 'writable' } }, 'graph'],
+    [
+      {
+        ...database,
+        policy: {
+          ...database.policy,
+          application: { ...database.policy.application, mocks: ['other'] },
+        },
+      },
+      'graph',
+    ],
+    [changed(full, 'database', missing()), 'dump'],
+    [trace, 'dump'],
+    [changed(full, 'image', missing()), 'image'],
+  ] as const) {
+    // Contract-valid variants at the eligibility boundary only.
+    const doc = Manifest.parse(candidate);
+    expect(() => qualify(doc, 'database-only', db)).toThrow(new RegExp('^' + reason + '$'));
+  }
+  expect(() => qualify(database, 'database-only', db)).not.toThrow();
+});
+it('Q6 preserves the running copy while an idle stop is premature or a client is busy, then stops only after a fresh idle probe', async () => {
+  await nativeStore(async (o) => {
+    const capture = await publishFixture(o, 'idle-stop');
+    await inspectModel(async (ctx) => {
+      const { w, app, db } = ctx;
+      const saved = await access(o, false, async (s) =>
+        structuredClone(s.state.captures.get(capture)!),
+      );
+      w.capture = capture;
+      w.manifest = saved.manifest;
+      w.originalChecks = [{ name: 'original', status: 'pass', ms: 1, reason: null }];
+      w.action = 'idle-stop';
+      const { stopped, removed } = lifecycle(ctx);
+      const docker = vi.mocked(engine.docker);
+      const daemon = docker.getMockImplementation()!;
+      let busy = true;
+      const probes: string[] = [];
+      docker.mockImplementation(async (args, input, ...rest) => {
+        if (
+          args[0] === 'exec' &&
+          args[2] === db.Id &&
+          args.includes('psql') &&
+          input?.includes("pid<>pg_backend_pid() and state<>'idle'")
+        ) {
+          probes.push(db.Id);
+          return busy ? '1' : '0';
+        }
+        return daemon(args, input, ...rest);
+      });
+      const prior = await inventory(o);
+      const attempt = () =>
+        access(o, true, async (s) =>
+          runRestore(s, w, undefined, new AbortController().signal, performance.now()),
+        );
+      await expect(attempt()).rejects.toMatchObject({ issue: 'idle' });
+      expect(probes).toEqual([]);
+      w.lastActive = Date.now() - w.idleMinutes * 60000 - 1;
+      await expect(attempt()).rejects.toMatchObject({ issue: 'busy' });
+      expect(probes).toEqual([db.Id]);
+      expect(stopped).toEqual([]);
+      expect(w.phase).toBe('running');
+      expect(await inventory(o)).toEqual(prior);
+      busy = false;
+      expect(await attempt()).toMatchObject({
+        action: 'idle-stop',
+        result: 'complete',
+        phase: 'stopped',
+        ready: false,
+        next: 'resume-or-remove',
+      });
+      expect(probes).toEqual([db.Id, db.Id]);
+      expect(stopped).toEqual([app.Id, db.Id]);
+      expect(removed).toEqual([]);
+      await access(o, false, async (s) => {
+        expect(s.state.work.get(w.copy)).toMatchObject({
+          intent: 'receipt',
+          phase: 'stopped',
+          result: 'complete',
+        });
+        expect(s.state.captures.get(capture)).toEqual(saved);
+        expect(drift(s.root, s.state)).toBe('ok');
+      });
+    }, true);
+  });
+});
 it('Q4 rejects unsafe transfer handles and revalidates ownership after the last recovery decision', async () => {
   await exchangeFixture((s) => {
     for (const fault of ['directory', 'public', 'alias']) {

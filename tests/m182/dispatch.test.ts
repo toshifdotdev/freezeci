@@ -1,3 +1,6 @@
+import * as records from '../../packages/storage-local/src/developer/records.ts';
+import { StorageError as PackagedError } from '@freezeci/storage-local';
+import { success, failure } from '../../packages/local/src/outcomes.ts';
 import * as consent from '../../packages/storage-local/src/authorization.ts';
 import { update } from '../../packages/storage-local/src/catalog.ts';
 import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
@@ -17,7 +20,7 @@ import {
   push,
   type Activity,
 } from '../../packages/storage-local/src/developer/records.ts';
-import { access } from '../../packages/storage-local/src/developer/plans.ts';
+import { access, control } from '../../packages/storage-local/src/developer/plans.ts';
 import { append, protect, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 
@@ -774,4 +777,131 @@ it('Q4 refuses changed stream, operation and stage on authenticated activity row
     expect(await native.read(id)).toEqual(original);
   }
   expect(await audit()).toEqual(before);
+});
+it('Q4 rechecks signed state at the final pin boundary and refuses ordinary cancellation of a dispatched operation', async () => {
+  const { store, native, pin, before, audit } = await create();
+  const ticket = await native.prepare(pin);
+  const id = ticket.request.operation;
+  const queued = await ticket.claim(true, () => {});
+  const decide = vi.fn(async () => true);
+  await expect(
+    control(store, 'cancel', id, decide, new AbortController().signal),
+  ).rejects.toMatchObject({ reason: 'denied' });
+  expect(decide.mock.calls.length).toBe(0);
+  // Retain the real effect fence from a rolled-back start. Exercise it in
+  // isolation, never entering the mutation or granting a new pin.
+  const spy = vi.spyOn(records, 'start');
+  const permit = await (async () => {
+    try {
+      await expect(
+        ticket.start(() => {
+          throw Error('abort start');
+        }),
+      ).rejects.toThrow(/^abort start$/);
+      expect(spy.mock.calls.length).toBe(1);
+      return spy.mock.calls[0]![3]!;
+    } finally {
+      spy.mockRestore();
+    }
+  })();
+  expect((await native.read(id)).status).toEqual(queued);
+  await access(store, true, async (s) => {
+    const initial = get(s, id);
+    if (initial?.kind !== 'operation' || !initial.dispatch) throw Error('queue missing');
+    const write = (item: Activity) => transaction(s.db, () => put(s, item));
+    const check = () => permit.effect(s);
+    expect(check).toThrow(/^conflict$/);
+    const started = structuredClone(initial);
+    started.dispatch!.phase = 'started';
+    try {
+      write(started);
+      expect(check()).toBeUndefined();
+      for (const field of ['cancel', 'session', 'digest'] as const) {
+        const row = structuredClone(started);
+        if (field === 'cancel') row.cancel = true;
+        else row.dispatch![field] = field === 'session' ? randomUUID() : '0'.repeat(64);
+        write(row);
+        expect(check, field).toThrow(/^conflict$/);
+        expect(get(s, id)).toEqual(row);
+        write(started);
+        expect(check()).toBeUndefined();
+      }
+      const clock = vi.spyOn(Date, 'now');
+      try {
+        for (const time of [started.dispatch!.instant - 1, ticket.challenge.expires]) {
+          clock.mockReturnValue(time);
+          expect(check).toThrow(/^conflict$/);
+        }
+      } finally {
+        clock.mockRestore();
+      }
+      expect(check()).toBeUndefined();
+    } finally {
+      write(initial);
+    }
+  });
+  expect(await audit()).toEqual(before);
+  expect((await native.read(id)).status).toEqual(queued);
+  await ticket.withdraw();
+  expect((await native.read(id)).status.state).toBe('abandoned');
+  expect(await audit()).toEqual(before);
+});
+it('Q6 withholds pin success without a native commit and distinguishes a failed receipt from an uncertain writer', async () => {
+  for (const state of ['absent', 'claimed', 'aborted', 'committed'] as const) {
+    const { native, operation: id, claim, event, change, store, audit } = await interrupted();
+    if (state !== 'absent') await event({ type: 'claim', claim });
+    if (state === 'aborted') await event({ type: 'abort', nonce: claim.nonce });
+    if (state === 'committed') await event({ type: 'finish', nonce: claim.nonce });
+    const before = await audit();
+    const original = await access(store, false, async (s) => get(s, id));
+    if (original?.kind !== 'operation') throw Error('missing start');
+    const baseline = await native.read(id);
+    for (const status of ['complete', 'conflict', 'cancelled'] as const) {
+      const ok = status === 'complete';
+      const result = ok
+        ? success('pin', id, {}, 'complete')
+        : failure('pin', id, new PackagedError(status), true);
+      expect(result.status).toBe(status);
+      await change((row) => {
+        row.dispatch!.phase = 'settled';
+        row.result = result;
+        row.events.push({
+          schema: 'freezeci.progress/1',
+          operation: id,
+          stream: id,
+          sequence: 2,
+          elapsedMs: 2,
+          stage: 'finished',
+          terminal: true,
+          result,
+        });
+      });
+      try {
+        const read = await native.read(id);
+        const held = ok ? state !== 'committed' : state === 'claimed' || state === 'committed';
+        expect(read.events.map((e) => e.stage)).toEqual(
+          held ? ['authorized'] : ['authorized', 'finished'],
+        );
+        const expected = held
+          ? { state: 'uncertain', receipt: null, cancellable: false, recoverable: false }
+          : ok
+            ? { state: 'complete', receipt: { id, result: 'complete', reason: 'none', exit: 0 } }
+            : {
+                state: status === 'cancelled' ? 'cancelled' : 'failed',
+                receipt: {
+                  id,
+                  result: status === 'cancelled' ? 'cancelled' : 'failed',
+                  reason: status,
+                  exit: status === 'cancelled' ? 130 : 6,
+                },
+              };
+        expect(read.status).toMatchObject(expected);
+        expect((await native.list()).find((v) => v.operation === id)).toMatchObject(expected);
+        expect(await audit()).toEqual(before);
+      } finally {
+        await change((row) => Object.assign(row, original));
+      }
+      expect(await native.read(id)).toEqual(baseline);
+    }
+  }
 });
