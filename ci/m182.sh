@@ -97,6 +97,7 @@ case "$1" in
     test "$FREEZECI_M182_LIVE" = true
     test -S /var/run/docker.sock
     check live keyring pnpm m182:integration
+    check native keyring node ci/m182-coverage.mts --native
     ;;
   coverage)
     routes=$(/usr/sbin/ip route show default)

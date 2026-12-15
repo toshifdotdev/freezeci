@@ -66,6 +66,9 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   );
   expect(jobs.match(/m182:integration/g)).toHaveLength(1);
   expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
+  const native = 'check native keyring node ci/m182-coverage.mts --native';
+  expect(jobs.split(native)).toHaveLength(2);
+  expect(jobs).toContain('check live keyring pnpm m182:integration\n    ' + native + '\n    ;;');
   expect(runner).toContain('PrivateNetwork=yes');
   expect(runner).toContain('--no-new-privs');
   expect(runner).toContain('IPAddressDeny=any');

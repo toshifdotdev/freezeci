@@ -12,6 +12,12 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
+import { exerciseNative, nativeHits } from './m182-native.mts';
+
+const native = process.argv[2] === '--native';
+assert.deepEqual(process.argv.slice(2), native ? ['--native'] : []);
+if (native)
+  assert(process.env.FREEZECI_M182_TIER === 'live' && process.env.FREEZECI_M182_LIVE === 'true');
 
 assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
@@ -41,7 +47,7 @@ assert.deepEqual(
     .filter((x) => x.endsWith('.ts') && !x.endsWith('.d.ts')),
   [sdk],
 );
-const dir = resolve('.m18/measure');
+const dir = resolve(native ? '.m18/native' : '.m18/measure');
 mkdirSync(dir, { mode: 0o700 });
 assert.equal(realpathSync(dir), dir);
 const recording = join(dir, 'observations');
@@ -49,19 +55,26 @@ const setup = join(dir, 'write.mjs');
 const counter = '__freezeciCoverage182';
 const write = (file: string, text: string) =>
   writeFileSync(file, text, { flag: 'wx', mode: 0o600 });
-write(recording, '');
-write(
-  setup,
-  "import {appendFileSync} from 'node:fs';const seen=new Set();" +
-    'export function ' +
-    counter +
-    '(id,value,mode){' +
-    'if(mode)id+=Number(mode===2?value!=null:!!value);' +
-    'if(!seen.has(id)){appendFileSync(' +
-    JSON.stringify(recording) +
-    ",String(id)+'\\n');seen.add(id)}return value;}",
-);
-type Probe = { file: string; line: number; kind: 'line' | 'branch' };
+if (native)
+  write(
+    setup,
+    "import {recorder} from '../../ci/m182-native.mts';export const " + counter + '=recorder();',
+  );
+else {
+  write(recording, '');
+  write(
+    setup,
+    "import {appendFileSync} from 'node:fs';const seen=new Set();" +
+      'export function ' +
+      counter +
+      '(id,value,mode){' +
+      'if(mode)id+=Number(mode===2?value!=null:!!value);' +
+      'if(!seen.has(id)){appendFileSync(' +
+      JSON.stringify(recording) +
+      ",String(id)+'\\n');seen.add(id)}return value;}",
+  );
+}
+type Probe = { file: string; line: number; kind: 'line' | 'branch'; side: number };
 const probes: Probe[] = [];
 const nodes = new Map<string, string>();
 const browser = new Map<string, string>();
@@ -80,11 +93,12 @@ function transform(path: string, source: string, sites: Probe[] = probes) {
       before: [
         (context) => (file) => {
           const f = context.factory;
-          const probe = (node: ts.Node, kind: Probe['kind']) =>
+          const probe = (node: ts.Node, kind: Probe['kind'], side = 0) =>
             sites.push({
               file: path,
               line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
               kind,
+              side,
             }) - 1;
           function call(n: number, exp?: ts.Expression, mode = 0) {
             return f.createCallExpression(f.createIdentifier(counter), undefined, [
@@ -93,8 +107,8 @@ function transform(path: string, source: string, sites: Probe[] = probes) {
             ]);
           }
           function condition(node: ts.Node, exp: ts.Expression, mode = 1) {
-            const first = probe(node, 'branch');
-            probe(node, 'branch');
+            const first = probe(node, 'branch', 1);
+            probe(node, 'branch', 2);
             return call(probe(node, 'line'), call(first, exp, mode));
           }
           function statements(list: ts.NodeArray<ts.Statement>, old: ts.NodeArray<ts.Statement>) {
@@ -289,12 +303,13 @@ execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files, sdk]);
 const count = () => probes.length;
 const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
 const runner = resolve('node_modules/.bin/vitest');
+let family: ReturnType<typeof exerciseNative> | undefined;
 let complete = false;
 let componentsComplete = false;
 let componentFailure: unknown;
-let suiteEnd;
-let childEnd;
-let portsEnd;
+let suiteEnd = 0;
+let childEnd = 0;
+let portsEnd = 0;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
@@ -323,24 +338,28 @@ try {
     writeFileSync(dist, inserted);
     assert.equal(readFileSync(dist, 'utf8'), inserted);
   }
-  // Independent attribution witness for the existing non-TTY consumer case.
-  // This is workspace code. The separately installed, sealed pair stays clean.
-  const refusal = spawnSync(
-    process.execPath,
-    [
-      'apps/cli/dist/main.js',
-      'ui',
-      '--project',
-      'checkout',
-      '--capture',
-      '11111111-1111-4111-8111-111111111111',
-    ],
-    { encoding: 'utf8', timeout: 15000, maxBuffer: 65536 },
-  );
-  assert.equal(refusal.status, 2);
-  assert(refusal.stderr.includes('trusted foreground terminal'));
-  assert(!/Local address|Pairing code/.test(refusal.stdout + refusal.stderr));
-  childEnd = lstatSync(recording).size;
+  assert.equal(nodes.size, 110);
+  assert.equal(original.size, 101);
+  if (!native) {
+    // Independent attribution witness for the existing non-TTY consumer case.
+    // This is workspace code. The separately installed, sealed pair stays clean.
+    const refusal = spawnSync(
+      process.execPath,
+      [
+        'apps/cli/dist/main.js',
+        'ui',
+        '--project',
+        'checkout',
+        '--capture',
+        '11111111-1111-4111-8111-111111111111',
+      ],
+      { encoding: 'utf8', timeout: 15000, maxBuffer: 65536 },
+    );
+    assert.equal(refusal.status, 2);
+    assert(refusal.stderr.includes('trusted foreground terminal'));
+    assert(!/Local address|Pairing code/.test(refusal.stdout + refusal.stderr));
+    childEnd = lstatSync(recording).size;
+  }
   const dist = resolve('packages/sdk/dist/index.js');
   assert.equal(realpathSync(sdk), resolve(sdk));
   assert.equal(realpathSync(dist), dist);
@@ -353,22 +372,33 @@ try {
   try {
     writeFileSync(dist, emitted);
     assert.equal(readFileSync(dist, 'utf8'), emitted);
-    const result = spawnSync(process.execPath, ['ci/m182-ports.mts'], {
-      encoding: 'utf8',
-      timeout: 60000,
-      maxBuffer: 65536,
-    });
-    assert(
-      !result.error &&
-        !result.signal &&
-        result.status === 0 &&
-        result.stdout === 'M182 ports verified\n',
-    );
-    portsEnd = lstatSync(recording).size;
+    if (native) family = exerciseNative();
+    else {
+      const result = spawnSync(process.execPath, ['ci/m182-ports.mts'], {
+        encoding: 'utf8',
+        timeout: 60000,
+        maxBuffer: 65536,
+      });
+      assert(
+        !result.error &&
+          !result.signal &&
+          result.status === 0 &&
+          result.stdout === 'M182 ports verified\n',
+      );
+      portsEnd = lstatSync(recording).size;
+    }
   } finally {
     writeFileSync(dist, pristine);
     assert(pristine.equals(readFileSync(dist)));
   }
+  if (!native) await exerciseOffline();
+} finally {
+  for (const [path, bytes] of original) {
+    writeFileSync(path, bytes);
+    assert(bytes.equals(readFileSync(path)));
+  }
+}
+async function exerciseOffline() {
   const config = join(dir, 'config.mts');
   write(
     config,
@@ -444,102 +474,119 @@ try {
       componentFailure = error;
     }
   }
-} finally {
-  for (const [path, bytes] of original) {
-    writeFileSync(path, bytes);
-    assert(bytes.equals(readFileSync(path)));
+}
+
+if (native) {
+  assert(family);
+  const observed = nativeHits([...files, sdk], probes, family);
+  console.log('M182 native verified 2 3', observed.size);
+} else aggregate();
+
+function aggregate() {
+  assert(lstatSync(recording).size < 16777216);
+  const live = process.env.FREEZECI_M182_TIER === 'live';
+  const workspace = live ? nativeHits([...files, sdk], probes) : new Set<number>();
+  const hits = new Set<number>([...browserHits, ...workspace]);
+  const record = readFileSync(recording);
+  assert(suiteEnd <= record.length && (suiteEnd === 0 || record[suiteEnd - 1] === 10));
+  function partition(bytes: Buffer) {
+    const seen = new Set<number>();
+    if (bytes.length)
+      for (const id of bytes.toString().trim().split('\n')) {
+        assert(/^\d+$/.test(id) && Number(id) < count());
+        hits.add(Number(id));
+        seen.add(Number(id));
+      }
+    return seen;
   }
-}
-assert(lstatSync(recording).size < 16777216);
-const hits = new Set<number>(browserHits);
-const record = readFileSync(recording);
-assert(suiteEnd <= record.length && (suiteEnd === 0 || record[suiteEnd - 1] === 10));
-function partition(bytes: Buffer) {
-  const seen = new Set<number>();
-  if (bytes.length)
-    for (const id of bytes.toString().trim().split('\n')) {
-      assert(/^\d+$/.test(id) && Number(id) < count());
-      hits.add(Number(id));
-      seen.add(Number(id));
-    }
-  return seen;
-}
-assert(record.length > 0);
-assert(childEnd > 0 && childEnd < suiteEnd && record[childEnd - 1] === 10);
-const childHits = partition(record.subarray(0, childEnd));
-assert(
-  probes.some(
-    (p, i) => p.file === 'apps/cli/src/main.ts' && p.kind === 'branch' && childHits.has(i),
-  ),
-);
-assert(portsEnd > childEnd && portsEnd < suiteEnd && record[portsEnd - 1] === 10);
-const portsHits = partition(record.subarray(childEnd, portsEnd));
-for (const path of [
-  sdk,
-  'apps/cli/src/developer.ts',
-  'packages/storage-local/src/developer/plans.ts',
-]) {
-  assert(probes.some((p, i) => p.file === path && p.kind === 'branch' && portsHits.has(i)));
-}
-const suiteHits = partition(record.subarray(portsEnd, suiteEnd));
-const hostHits = partition(record.subarray(suiteEnd));
-const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
-console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
-let shortfalls = 0;
-function tally(scope: string[], observedHits: Set<number>) {
-  const paths = new Set(scope);
-  const lines = new Set<string>(),
-    observed = new Set<string>();
-  let branches = 0,
-    covered = 0;
-  for (const [i, site] of probes.entries()) {
-    if (!paths.has(site.file)) continue;
-    if (site.kind === 'branch') {
-      branches++;
-      if (observedHits.has(i)) covered++;
-    } else {
-      const key = site.file + '#' + site.line;
-      lines.add(key);
-      if (observedHits.has(i)) observed.add(key);
-    }
-  }
-  return [observed.size, lines.size, covered, branches] as const;
-}
-function measure(name: string, scope: string[], minimum?: number) {
-  const counts = tally(scope, hits);
-  console.log('M182 coverage', name, ...counts);
-  if (minimum !== undefined) {
-    const [num, den] = name === 'all' ? [counts[0], counts[1]] : [counts[2], counts[3]];
-    if (!den || num * 100 < den * minimum) shortfalls++;
-  }
-}
-for (const id of packageIds)
-  measure(
-    id,
-    files.filter((v) => v.split('/')[1] === id),
+  assert(record.length > 0);
+  assert(childEnd > 0 && childEnd < suiteEnd && record[childEnd - 1] === 10);
+  const childHits = partition(record.subarray(0, childEnd));
+  assert(
+    probes.some(
+      (p, i) => p.file === 'apps/cli/src/main.ts' && p.kind === 'branch' && childHits.has(i),
+    ),
   );
-for (const [tag, min] of Object.entries(totals))
-  measure(tag, tag === 'all' ? files : input[tag]!, min);
-console.log('M182 coverage gates', files.length, shortfalls);
-// Diagnostic partition only. Retain the existing union as the sole gate.
-console.log('M182 coverage sources', nodes.size, original.size, browser.size);
-console.log('M182 coverage child', ...tally(files, childHits));
-console.log('M182 coverage ports', ...tally(files, portsHits));
-console.log('M182 coverage sdk', ...tally([sdk], portsHits));
-console.log('M182 coverage suite', ...tally(files, suiteHits));
-console.log('M182 coverage host', ...tally(files, hostHits));
-console.log('M182 coverage components', ...tally(files, browserHits));
-if (shortfalls) {
-  // Return only bounded counts grouped by one-based ordinal in the approved inventory.
-  // Four files per row keeps all 110 entries within the existing reporter budget.
-  assert.equal(files.length, 110);
-  for (let i = 0; i < files.length; i += 4) {
-    const values = files.slice(i, i + 4).flatMap((file) => tally([file], hits));
-    assert(values.every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 999999));
-    console.log('M182 coverage rows', i + 1, ...values);
+  assert(portsEnd > childEnd && portsEnd < suiteEnd && record[portsEnd - 1] === 10);
+  const portsHits = partition(record.subarray(childEnd, portsEnd));
+  for (const path of [
+    sdk,
+    'apps/cli/src/developer.ts',
+    'packages/storage-local/src/developer/plans.ts',
+  ]) {
+    assert(probes.some((p, i) => p.file === path && p.kind === 'branch' && portsHits.has(i)));
   }
+  const suiteHits = partition(record.subarray(portsEnd, suiteEnd));
+  const hostHits = partition(record.subarray(suiteEnd));
+  const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
+  console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
+  let shortfalls = 0;
+  function tally(scope: string[], observedHits: Set<number>) {
+    const paths = new Set(scope);
+    const lines = new Set<string>(),
+      observed = new Set<string>();
+    let branches = 0,
+      covered = 0;
+    for (const [i, site] of probes.entries()) {
+      if (!paths.has(site.file)) continue;
+      if (site.kind === 'branch') {
+        branches++;
+        if (observedHits.has(i)) covered++;
+      } else {
+        const key = site.file + '#' + site.line;
+        lines.add(key);
+        if (observedHits.has(i)) observed.add(key);
+      }
+    }
+    return [observed.size, lines.size, covered, branches] as const;
+  }
+  function measure(name: string, scope: string[], minimum?: number) {
+    const counts = tally(scope, hits);
+    console.log('M182 coverage', name, ...counts);
+    if (minimum !== undefined) {
+      const [num, den] = name === 'all' ? [counts[0], counts[1]] : [counts[2], counts[3]];
+      if (!den || num * 100 < den * minimum) shortfalls++;
+    }
+  }
+  for (const id of packageIds)
+    measure(
+      id,
+      files.filter((v) => v.split('/')[1] === id),
+    );
+  for (const [tag, min] of Object.entries(totals))
+    measure(tag, tag === 'all' ? files : input[tag]!, min);
+  console.log('M182 coverage gates', files.length, shortfalls);
+  // Diagnostic partition only. Retain the existing union as the sole gate.
+  console.log('M182 coverage sources', nodes.size, original.size, browser.size);
+  console.log('M182 coverage child', ...tally(files, childHits));
+  console.log('M182 coverage ports', ...tally(files, portsHits));
+  console.log('M182 coverage sdk', ...tally([sdk], portsHits));
+  if (live) console.log('M182 coverage native', ...tally(files, workspace));
+  console.log('M182 coverage suite', ...tally(files, suiteHits));
+  console.log('M182 coverage host', ...tally(files, hostHits));
+  console.log('M182 coverage components', ...tally(files, browserHits));
+  if (shortfalls) {
+    // Return only bounded counts grouped by one-based ordinal in the approved inventory.
+    // Four files per row keeps all 110 entries within the existing reporter budget.
+    assert.equal(files.length, 110);
+    // One-based file ordinal. Each code is the original line times ten plus
+    // 0 for a clause, 1 for false/nullish or 2 for true/present.
+    for (const [i, file] of files.entries()) {
+      const missed = probes.flatMap((p, j) =>
+        p.file === file && p.kind === 'branch' && !hits.has(j) ? [p.line * 10 + p.side] : [],
+      );
+      assert(missed.every((v) => v >= 10 && v < 100000));
+      for (let k = 0; k < missed.length; k += 24)
+        console.log('M182 gaps', i + 1, ...missed.slice(k, k + 24));
+    }
+    for (let i = 0; i < files.length; i += 4) {
+      const values = files.slice(i, i + 4).flatMap((file) => tally([file], hits));
+      assert(values.every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 999999));
+      console.log('M182 coverage rows', i + 1, ...values);
+    }
+  }
+  if (componentFailure) throw componentFailure;
+  if (process.env.FREEZECI_M182_TIER !== 'fast') assert(componentsComplete);
+  assert(complete);
+  assert.equal(shortfalls, 0);
 }
-if (componentFailure) throw componentFailure;
-if (process.env.FREEZECI_M182_TIER !== 'fast') assert(componentsComplete);
-assert(complete);
-assert.equal(shortfalls, 0);

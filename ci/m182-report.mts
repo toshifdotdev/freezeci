@@ -24,6 +24,7 @@ try {
 const lines = output.toString().split('\n');
 const notes = new Set<string>();
 const counters: string[] = [];
+const gaps: string[] = [];
 const coord = (tag: string, file: string, n: string) => {
   if (git.has(file) && /^[a-zA-Z0-9_./-]{1,100}$/.test(file) && /^\d{1,6}$/.test(n))
     notes.add(tag + ' ' + file + ' ' + n);
@@ -45,12 +46,13 @@ function inspect(line: string) {
 let current = '';
 const allowed = [
   /^M182 ports verified$/,
+  /^M182 native verified 2 3 [1-9]\d{0,5}$/,
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
-  /^M182 coverage (?:child|suite|host|components|ports|sdk)(?: \d{1,6}){4}$/,
+  /^M182 coverage (?:child|suite|host|components|ports|sdk|native)(?: \d{1,6}){4}$/,
   /^M182 coverage sources 110 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
   /^M182 coverage rows 109(?: \d{1,6}){8}$/,
@@ -69,6 +71,14 @@ for (const source of lines) {
     if (line.includes('Unsafe static export')) notes.add('export inventory');
     if (line.includes('Next changed project settings')) notes.add('export settings');
   }
+  if (
+    label === 'coverage' &&
+    rc !== '0' &&
+    gaps.length < 512 &&
+    /^M182 gaps (?:[1-9]\d?|10\d|110)(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
+  )
+    gaps.push(line);
+  if (line.startsWith('M182 native ') && label !== 'native') continue;
   if (line.startsWith('M182 memory ') && label !== 'live') continue;
   if (/^M182 (?:focus|coverage) /.test(line) && label !== 'coverage') continue;
   if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
@@ -156,6 +166,7 @@ function tests() {
 }
 try {
   if (label === 'tests') tests();
+  for (const line of gaps) console.log(line);
   for (const value of counters.slice(0, 65)) console.log(value);
   if (rc === '0') {
     assert(counters.length < 66);
@@ -200,7 +211,9 @@ try {
     if (label === 'consumer') once(/^M182 consumer ports verified$/);
     if (label === 'ports') once(/^M182 ports verified$/);
     if (label === 'mutation') once(/^M182 mutation killed 10 total 10$/);
+    if (label === 'native') once(/^M182 native verified /);
     if (label === 'coverage') {
+      once(/^M182 coverage native /, process.env.FREEZECI_M182_TIER === 'live' ? 1 : 0);
       once(/^M182 coverage sources /);
       once(/^M182 coverage child /);
       once(/^M182 coverage ports /);

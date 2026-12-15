@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openLocal, unwrap, Response, type Envelope } from '@freezeci/sdk';
 
-// Runs only as a copied consumer outside the checkout. Never enroll the
-// workflow as a native CI producer. Capture origin stays reported-local.
+// Default to the external install. The separate coverage pass may exercise
+// only the tracked driver and workspace builds. Both report local origin.
 const env = process.env;
 const revision = env.FREEZECI_APPROVED_SHA!;
 const paired = env.FREEZECI_M182_LIVE === 'true';
@@ -31,17 +31,42 @@ assert(
       : env.FREEZECI_M18_LIVE === 'true'),
 );
 const fixture = realpathSync(process.cwd());
-const install = realpathSync(import.meta.dirname);
-assert(install !== fixture && !install.startsWith(fixture + '/'));
+const native = process.argv[2] === '--workspace-native';
+assert.deepEqual(process.argv.slice(2), native ? ['--workspace-native'] : []);
+const sdk = realpathSync(fileURLToPath(import.meta.resolve('@freezeci/sdk')));
+const location = realpathSync(import.meta.dirname);
+if (native) {
+  assert(
+    paired && realpathSync(import.meta.filename) === join(fixture, 'tests/integration/m18.ts'),
+  );
+  assert.equal(sdk, join(fixture, 'packages/sdk/dist/index.js'));
+} else {
+  assert(location !== fixture && !location.startsWith(fixture + '/'));
+  assert(sdk.startsWith(location + '/'));
+}
 assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), revision);
 const images = () =>
   execFileSync('docker', ['image', 'ls', '-aq', '--no-trunc'], { encoding: 'utf8', timeout: 15000 })
     .trim()
     .split('\n');
 const baseline = new Set(images());
-assert(realpathSync(fileURLToPath(import.meta.resolve('@freezeci/sdk'))).startsWith(install + '/'));
-const cli = join(install, 'node_modules/.bin/freezeci');
 const root = mkdtempSync(join(tmpdir(), 'compat-home-'));
+const install = native ? join(root, 'external') : location;
+if (native) mkdirSync(install, { mode: 0o700 });
+assert(install !== fixture && !install.startsWith(fixture + '/'));
+function inspect(target: string) {
+  const args = ['inspect', target, '--home', home, '--json'];
+  if (!native)
+    return execFileSync(join(install, 'node_modules/.bin/freezeci'), args, { encoding: 'utf8' });
+  const child = spawnSync(process.execPath, [join(fixture, 'apps/cli/dist/main.js'), ...args], {
+    encoding: 'utf8',
+    timeout: 30000,
+    maxBuffer: 1048576,
+  });
+  assert(!child.error && !child.signal && child.status === 0);
+  console.log('inspect child', child.pid);
+  return child.stdout;
+}
 const home = join(root, 'vault');
 const client = openLocal({ home, provider: 'secret-service' });
 async function execute(plan: Envelope) {
@@ -96,11 +121,7 @@ async function journey(project: 'checkout' | 'reservation') {
   }
   const original = unwrap(await client.investigations.overview(target));
   assert(original.integrity === 'verified' && original.observation === 'mismatch');
-  const cliRead = Response.parse(
-    JSON.parse(
-      execFileSync(cli, ['inspect', target, '--home', home, '--json'], { encoding: 'utf8' }),
-    ),
-  );
+  const cliRead = Response.parse(JSON.parse(inspect(target)));
   assert(cliRead.ok);
   assert.deepEqual(cliRead.data, original);
   console.log('M18 phase live-restore');
@@ -146,6 +167,25 @@ async function journey(project: 'checkout' | 'reservation') {
       assert(!baseline.has(payload.image) && images().includes(payload.image));
       owned = payload.image;
       console.log('M18 phase live-study');
+      if (native) {
+        const schema = unwrap(await client.study.plan({ command: 'db schema', target: copy.copy }));
+        assert.equal((await execute(schema)).exit, 0);
+        const query = unwrap(
+          await client.study.plan({
+            command: 'db rows',
+            target: copy.copy,
+            query: {
+              table: project === 'checkout' ? 'orders' : 'inventory',
+              direction: 'asc',
+              limit: 1,
+            },
+          }),
+        );
+        const rows = (await execute(query)).data as { payload: { total: number } };
+        assert.equal(rows.payload.total, 1);
+        assert(!JSON.stringify(rows.payload).includes('purchase-'));
+        assert.deepEqual(unwrap(await client.environments.list()).items, [copy]);
+      }
       const unavailable = unwrap(await client.study.plan(action));
       assert.deepEqual(unavailable.action, action);
       const blocked = await client.study.execute(unavailable, {
@@ -211,15 +251,17 @@ async function journey(project: 'checkout' | 'reservation') {
       // The independent checkout principal performs a second capture.
       // Retain the original verified build under custody until both finish.
       assert.deepEqual(new Set(images()), new Set([...baseline, owned]));
-      const driver = join(fixture, 'tests/integration/m182.ts');
-      assert.equal(realpathSync(driver), driver);
-      execFileSync(
-        process.execPath,
-        [driver, home, project, target, install, ...(checkoutTarget ? [checkoutTarget] : [])],
-        { stdio: 'inherit', timeout: 300000 },
-      );
-      assert.deepEqual(new Set(images()), new Set([...baseline, owned]));
-      if (project === 'checkout') checkoutTarget = target;
+      if (!native) {
+        const driver = join(fixture, 'tests/integration/m182.ts');
+        assert.equal(realpathSync(driver), driver);
+        execFileSync(
+          process.execPath,
+          [driver, home, project, target, install, ...(checkoutTarget ? [checkoutTarget] : [])],
+          { stdio: 'inherit', timeout: 300000 },
+        );
+        assert.deepEqual(new Set(images()), new Set([...baseline, owned]));
+        if (project === 'checkout') checkoutTarget = target;
+      }
     }
   } finally {
     if (detached && owned && !baseline.has(owned)) {
