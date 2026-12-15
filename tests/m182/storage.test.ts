@@ -1,3 +1,15 @@
+import { execFileSync } from 'node:child_process';
+import { type Study } from '@freezeci/contracts/v1';
+import { reviewTarget } from '../../packages/storage-local/src/capture/profile.ts';
+import { active } from '../../packages/storage-local/src/lab/generations.ts';
+import { reviewStudy, resources } from '../../packages/storage-local/src/lab/operations.ts';
+import { reduceStudy } from '../../packages/storage-local/src/lab/state.ts';
+import { hashRows } from '../../packages/storage-local/src/lab/checkpoints.ts';
+import { prepareEdit } from '../../packages/storage-local/src/lab/edits.ts';
+import { browse, compare } from '../../packages/storage-local/src/lab/explorer.ts';
+import { type Work } from '../../packages/storage-local/src/restore/types.ts';
+import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
+import { verifyHeader } from '../../packages/storage-local/src/restore/eligibility.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { StorageError as NativeError } from '../../packages/storage-local/src/errors.ts';
 import { expect, it, vi } from 'vitest';
@@ -720,4 +732,359 @@ it('Q8 retains redaction across cancellation, ordered progress and duplicate ter
     expect(record.events.map((e) => e.result?.data)).toEqual([undefined, { redacted: true }]);
     expect(JSON.stringify(record)).not.toContain('never echo');
   });
+});
+
+function modelWork(capture: string): Work {
+  const id = randomUUID(),
+    hash = sha(capture);
+  return {
+    copy: id,
+    generation: 1,
+    machine: hash,
+    owner: randomUUID(),
+    operation: randomUUID(),
+    plan: hash,
+    action: 'restore',
+    expiry: Date.now() + 300000,
+    capture,
+    manifest: hash,
+    mode: 'full',
+    image: hash,
+    dbImage: sha('database'),
+    profile: hash,
+    phase: 'running',
+    intent: 'restore',
+    volume: id,
+    volumeStamp: hash,
+    sentinel: hash,
+    db: id + '-db',
+    app: id + '-app',
+    dbCreated: 'earlier',
+    appCreated: 'later',
+    sealed: true,
+    deleting: false,
+    detach: null,
+    version: 1,
+    decryptMs: 5,
+    volumeCleared: false,
+    diskBytes: 4096,
+    idleMinutes: 30,
+    lastActive: Date.now(),
+    promoted: false,
+    verified: true,
+    facts: hash,
+    schemaDigest: hash,
+    originalChecks: [],
+    checks: [],
+    result: 'complete',
+    reason: null,
+    cache: 'cold',
+    elapsedMs: 310,
+    verifiedAt: Date.now(),
+  };
+}
+// Deliberately in-memory projections. No effect, container or signed capture
+// is created by these reducer and native plan cases.
+function modelCapture(s: Session, p: (typeof projects)[keyof typeof projects]) {
+  const id = randomUUID(),
+    hash = sha(id);
+  s.state.captures.set(id, {
+    id,
+    investigation: randomUUID(),
+    attempt: randomUUID(),
+    project: p.definition.projectId,
+    policy: hash,
+    manifest: hash,
+    created: Date.now(),
+    days: 7,
+    signer: s.ring.signer.id,
+    signature: 'a'.repeat(128),
+    fixture: true,
+    completeness: 'complete',
+    parts: [],
+  });
+  const work = modelWork(id);
+  s.state.work.set(work.copy, work);
+  return work;
+}
+it('Q6 publishes a complete successor atomically, fences stale generations and keeps retired resources visible', async () => {
+  await nativeStore(async (o) =>
+    access(o, false, async (s) => {
+      const old = modelCapture(s, projects.checkout);
+      const slot = randomUUID();
+      const next: Work = {
+        ...old,
+        generation: 2,
+        slot,
+        side: 'candidate',
+        owner: randomUUID(),
+        operation: randomUUID(),
+      };
+      const publish = { type: 'publish' as const, slot, copy: old.copy, previous: 1 };
+      const oldSummary = structuredClone(old);
+      for (const patch of [
+        { slot: randomUUID() },
+        { side: 'temporary' },
+        { copy: randomUUID() },
+        { result: 'failed' },
+        { verified: false },
+        { phase: 'starting' },
+        { generation: 3 },
+        { capture: randomUUID() },
+        { machine: sha('foreign') },
+        { owner: old.owner },
+      ] satisfies Partial<Work>[]) {
+        const candidate = { ...next, ...patch };
+        s.state.work.set(slot, candidate);
+        for (const preview of [true, false]) {
+          expect(() => reduceStudy(s.state, publish, preview)).toThrow(/^conflict$/);
+          expect(s.state.work.get(old.copy)).toEqual(oldSummary);
+          expect(s.state.work.get(slot)).toBe(candidate);
+        }
+      }
+      s.state.work.set(slot, next);
+      expect(() => reduceStudy(s.state, { ...publish, previous: 0 }, false)).toThrow(/^conflict$/);
+      reduceStudy(s.state, publish, true);
+      expect(s.state.work.get(old.copy)).toEqual(oldSummary);
+      expect(() => active(s, old.copy)).toThrow(/^busy$/);
+      reduceStudy(s.state, publish, false);
+      expect(s.state.work.get(old.copy)).toMatchObject({ generation: 2, owner: next.owner });
+      expect(s.state.work.get(old.copy)).not.toHaveProperty('slot');
+      expect(s.state.work.get(slot)).toEqual({ ...oldSummary, side: 'retired', slot });
+      expect(resources(s).find((r) => r.role === 'retired')).toMatchObject({
+        generation: 1,
+        next: 'env reconcile',
+      });
+      expect(
+        reviewStudy(s, { command: 'env reconcile', target: old.copy }, randomUUID()).details
+          .inactive,
+      ).toMatchObject([{ role: 'retired', generation: 1 }]);
+      expect(() => reduceStudy(s.state, publish, false)).toThrow(/^conflict$/);
+      expect(() => active(s, old.copy)).toThrow(/^busy$/);
+      s.state.work.get(slot)!.phase = 'removed';
+      expect(active(s, old.copy)).toMatchObject({ owner: next.owner, generation: 2 });
+      expect(resources(s)).toHaveLength(1);
+    }),
+  );
+});
+it('Q6 scopes native study plans to active resources and forbids edits across pending, mode and browser boundaries', async () => {
+  await nativeStore(async (o) =>
+    access(o, false, async (s) => {
+      for (const p of Object.values(projects)) {
+        const w = modelCapture(s, p),
+          target = w.copy,
+          id = randomUUID();
+        const review = (action: Study) => reviewStudy(s, action, id).details;
+        const preview = review({ command: 'env duplicate', target });
+        expect(preview).toMatchObject({
+          authorization: 'single owner decision',
+          capture: w.capture,
+          profile: p.selector,
+          destination: { copy: id, generation: 1, peakBytes: 1073741824 },
+        });
+        expect(preview.source).toMatchObject({
+          copy: target,
+          generation: 1,
+          role: 'active',
+          modified: false,
+        });
+        for (const loss of ['safety', 'discard'] as const) {
+          const plan = review({ command: 'env reset', target, source: 'original', loss });
+          expect(plan.destination).toMatchObject({ copy: target, generation: 2 });
+          expect(plan.effects).toContain(loss === 'safety' ? 'safety checkpoint' : 'Discard');
+        }
+        expect(() =>
+          review({ command: 'env reset', target, source: randomUUID(), loss: 'safety' }),
+        ).toThrow(/^state$/);
+        expect(() => review({ command: 'app replace', target, build: randomUUID() })).toThrow(
+          /^image$/,
+        );
+        expect(() => review({ command: 'db reconcile', target })).toThrow(/^state$/);
+        for (const browser of ['headed', 'debug'] as const)
+          expect(() => review({ command: 'app interact', target, browser })).toThrow(
+            /^unsupported$/,
+          );
+        expect(
+          review({ command: 'app preview', target, browser: 'chromium' }).destination,
+        ).toBeNull();
+        expect(
+          review({ command: 'app interact', target, browser: 'chromium' }).destination?.copy,
+        ).toBe(id);
+        const edit = review({
+          command: 'db edit',
+          target,
+          edit: { kind: 'update', before: 5, after: 7 },
+        });
+        expect(edit.edit).toMatchObject({
+          table: p.db === 'orders' ? 'sales.orders' : 'warehouse.inventory',
+          expectedRows: 1,
+          current: 5,
+          proposed: 7,
+        });
+        expect(edit.destination).toBeNull();
+        w.mode = 'database-only';
+        expect(review({ command: 'env duplicate', target }).destination?.peakBytes).toBe(536870912);
+        expect(() => review({ command: 'app inspect', target })).toThrow(/^mode$/);
+        expect(() =>
+          review({ command: 'rerun', target, from: 'captured', browser: 'chromium' }),
+        ).toThrow(/^mode$/);
+        w.pending = {
+          id: randomUUID(),
+          digest: sha('pending'),
+          revision: 1,
+          before: sha('old'),
+          after: sha('new'),
+          kind: 'update',
+        };
+        expect(() => review({ command: 'env duplicate', target })).toThrow(/^busy$/);
+        expect(review({ command: 'db reconcile', target }).pending).toBe(w.pending.id);
+        expect(resources(s).find((r) => r.copy === target)?.next).toBe('db reconcile');
+        expect(w.generation).toBe(1);
+      }
+      expect(s.state.ops.size).toBe(0);
+    }),
+  );
+});
+
+it('Q4 isolates signed row cursors across copies, generations, revisions and filters and never discloses masked keys', async () => {
+  await nativeStore(async (o) =>
+    access(o, false, async (s) => {
+      const p = projects.checkout,
+        w = modelCapture(s, p),
+        marker = 'purchase-' + randomUUID();
+      const a = marker + '\tpending\t2400',
+        b = 'debug-3\tpending\t17';
+      const rows = new Map([['orders', [a, b]]]);
+      const q = { table: 'orders', direction: 'asc', limit: 1 } as const;
+      const first = browse(s, w, p, rows, q);
+      const cursor = first.next!;
+      expect(cursor).toBeTruthy();
+      const last = browse(s, w, p, rows, { ...q, cursor });
+      expect(last.next).toBeNull();
+      expect(last.total).toBe(2);
+      expect(first.items[0]!.values.marker).toBe('[masked]');
+      expect(last.items[0]!.values.marker).toBe('[masked]');
+      expect(first.items[0]!.record).not.toBe(last.items[0]!.record);
+      expect(browse(s, w, p, rows, { ...q, direction: 'desc' }).items).toEqual(last.items);
+      expect(JSON.stringify([first, last])).not.toContain(marker);
+      for (const change of [
+        { copy: randomUUID() },
+        { revision: 1 },
+        { generation: 2 },
+        { facts: sha('changed') },
+      ]) {
+        expect(() => browse(s, { ...w, ...change }, p, rows, { ...q, cursor })).toThrow(
+          /^conflict$/,
+        );
+      }
+      for (const invalid of ['.', cursor + '.more', cursor.slice(0, -1), 'invalid.12.missing']) {
+        expect(() => browse(s, w, p, rows, { ...q, cursor: invalid })).toThrow(/^conflict$/);
+      }
+      expect(() => browse(s, w, p, rows, { ...q, limit: 2, cursor })).toThrow(/^conflict$/);
+      expect(() =>
+        browse(s, w, p, rows, { ...q, filter: { field: 'marker', equals: 'hidden' } }),
+      ).toThrow(/^permissions$/);
+      expect(
+        browse(s, w, p, rows, { ...q, filter: { field: 'status', equals: 'confirmed' } }),
+      ).toMatchObject({ total: 0, items: [], next: null });
+      expect(() => browse(s, w, p, new Map(), { ...q, cursor })).toThrow(/^stale$/);
+      expect(() => browse(s, w, p, new Map([['orders', [a, a]]]), q)).toThrow(/^facts$/);
+      const diff = compare(
+        p,
+        rows,
+        new Map([['orders', [marker + '\tconfirmed\t2400', 'debug-4\tpending\t19']]]),
+      );
+      expect(diff.find((v) => v.table === 'orders')!.changes).toHaveLength(3);
+      expect(JSON.stringify(diff)).not.toContain(marker);
+      expect(diff.filter((v) => v.table !== 'orders').every((v) => v.changes.length === 0)).toBe(
+        true,
+      );
+    }),
+  );
+});
+it('Q6 computes the next row digest without writing, rejects stale comparisons and scopes edits on both profiles', () => {
+  for (const p of Object.values(projects)) {
+    const sales = p.primary === 'orders';
+    const key = sales ? 'purchase-' + randomUUID() : '77';
+    const prefix = key + (sales ? '\tpending\t' : '\t');
+    const added = (sales ? 'debug-3\tpending\t' : '1003\t') + '9';
+    const table = (...values: string[]) => new Map([[p.primary, values.sort()]]);
+    const rows = table(prefix + '7');
+    const updated = prepareEdit(p, rows, { kind: 'update', before: 7, after: 8 });
+    expect(updated.after).toBe(hashRows(table(prefix + '8')));
+    expect(updated.sql).toContain(sales ? 'AND amount_cents=7' : 'AND available=7');
+    expect(() => prepareEdit(p, rows, { kind: 'update', before: 6, after: 8 })).toThrow(/^stale$/);
+    expect(() => prepareEdit(p, rows, { kind: 'update', before: 7, after: 7 })).toThrow(/^state$/);
+    const insert = { kind: 'insert' as const, key: 3, value: 9 };
+    const both = table(prefix + '7', added);
+    expect(prepareEdit(p, rows, insert).after).toBe(hashRows(both));
+    expect(() => prepareEdit(p, both, insert)).toThrow(/^stale$/);
+    const remove = { kind: 'delete' as const, key: 3, before: 9, confirm: 'delete-one' as const };
+    expect(() => prepareEdit(p, rows, remove)).toThrow(/^stale$/);
+    expect(prepareEdit(p, both, remove).after).toBe(hashRows(rows));
+    expect(rows).toEqual(table(prefix + '7'));
+    expect(both).toEqual(table(prefix + '7', added));
+  }
+});
+
+it('Q4 verifies both tracked capture profiles, binds their distinct policies and refuses malformed or stale source identities', async () => {
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  const input = {
+    mode: 'local' as const,
+    project: 'checkout',
+    revision,
+    shard: 'single',
+    retries: 1,
+  };
+  for (const patch of [
+    { retries: -1 },
+    { retries: 7 },
+    { initialFailures: 3 },
+    { shard: 'invalid shard' },
+    { revision: 'bad' },
+    { project: '../outside' },
+  ]) {
+    await expect(reviewTarget({ ...input, ...patch })).rejects.toThrow(/^profile$/);
+  }
+  await expect(reviewTarget({ ...input, revision: '0'.repeat(40) })).rejects.toThrow(/^origin$/);
+  const enrollment = await reviewTarget(input);
+  const other = await reviewTarget({ ...input, project: 'reservation' });
+  for (const record of [enrollment, other]) {
+    expect(record.profile.projectId).toBe(
+      projects[record.policy.project as keyof typeof projects].definition.projectId,
+    );
+    expect(record.policy.capture.boundary).toBe('before-owned-cleanup');
+    expect(record.origin).toMatchObject({ kind: 'local', checkout: revision, dirty: false });
+    expect(record.profileDigest).toMatch(/^[a-f0-9]{64}$/);
+  }
+  expect(other.profileDigest).not.toBe(enrollment.profileDigest);
+  expect(other.policyDigest).not.toBe(enrollment.policyDigest);
+  const manual = await reviewTarget({ ...input, manualCleanup: true });
+  expect(manual.policy.capture.boundary).toBe('manual');
+  expect(manual.profileDigest).toBe(enrollment.profileDigest);
+  expect(manual.policyDigest).not.toBe(enrollment.policyDigest);
+});
+it('Q4 requires the exact reviewed database header and profile schema before import', () => {
+  for (const p of Object.values(projects)) {
+    const prefix = Buffer.from([80, 71, 68, 77, 80, 1, 16, 0, 0, 0, 1, 0]);
+    const fields = Object.entries({ ...p.columns, consistency_probe: 'id' });
+    const ddls = fields.map(([name, columns]) => {
+      const table = p.definition.schema + '.' + name;
+      return 'CREATE TABLE ' + table + ' (\nCOPY ' + table + ' (' + columns + ') FROM stdin;\n';
+    });
+    const dump = Buffer.concat([prefix, Buffer.from(ddls.join(''))]);
+    expect(() => verifyHeader(dump, p)).not.toThrow();
+    for (const i of [0, 5, 6, 10, 11]) {
+      const bad = Buffer.from(dump);
+      bad[i] = bad[i]! ^ 1;
+      expect(() => verifyHeader(bad, p)).toThrow(/^dump$/);
+    }
+    for (const ddl of ddls) {
+      const missing = Buffer.concat([prefix, Buffer.from(ddls.filter((x) => x !== ddl).join(''))]);
+      expect(() => verifyHeader(missing, p)).toThrow(/^schema$/);
+    }
+    expect(() =>
+      verifyHeader(Buffer.concat([dump, Buffer.from('CREATE EXTENSION unapproved')]), p),
+    ).toThrow(/^extensions$/);
+  }
 });
