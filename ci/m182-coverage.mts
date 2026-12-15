@@ -57,7 +57,7 @@ const probes: Probe[] = [];
 const nodes = new Map<string, string>();
 const browser = new Map<string, string>();
 const original = new Map<string, Buffer>();
-function transform(path: string, source: string) {
+function transform(path: string, source: string, sites: Probe[] = probes) {
   const result = ts.transpileModule(source, {
     fileName: path,
     compilerOptions: {
@@ -72,7 +72,7 @@ function transform(path: string, source: string) {
         (context) => (file) => {
           const f = context.factory;
           const probe = (node: ts.Node, kind: Probe['kind']) =>
-            probes.push({
+            sites.push({
               file: path,
               line: file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1,
               kind,
@@ -222,6 +222,61 @@ function transform(path: string, source: string) {
   assert.equal(result.diagnostics?.length ?? 0, 0);
   return result.outputText;
 }
+// Calibrate a separate source domain with a real Node child. No calibration site
+// can enter the production inventory. Compare outcomes, branch polarity, exact
+// original lines and the uncalled branch after TS erasure and UTF-8 text.
+function calibrate() {
+  const sites: Probe[] = [];
+  const file = 'calibration.ts';
+  const source = [
+    '// λ',
+    'function value(input: number | null) {',
+    '  if (input === null) return -1;',
+    '  return input ?? 9;',
+    '}',
+  ].join('\n');
+  const body = transform(file, source, sites);
+  const path = join(dir, 'calibration.mjs');
+  write(
+    path,
+    'const hits=new Set();function ' +
+      counter +
+      '(id,x,mode){if(mode)id+=Number(mode===2?x!=null:!!x);hits.add(id);return x;}\n' +
+      body +
+      '\nconsole.log(JSON.stringify([value(JSON.parse(process.argv[2])),[...hits]]))',
+  );
+  for (const input of [null, 0]) {
+    const [result, ids] = JSON.parse(
+      execFileSync(process.execPath, [path, JSON.stringify(input)], {
+        encoding: 'utf8',
+        timeout: 10000,
+        maxBuffer: 4096,
+      }),
+    );
+    assert.equal(result, input === null ? -1 : 0);
+    assert(Array.isArray(ids) && ids.every((i) => Number.isInteger(i) && sites[i]?.file === file));
+    const hit = new Set(ids);
+    for (const line of [3, 4]) {
+      const pair = sites.flatMap((p, i) =>
+        p.kind === 'branch' && p.line === line ? [hit.has(i)] : [],
+      );
+      assert.deepEqual(
+        pair,
+        line === 3 ? [input !== null, input === null] : [false, input !== null],
+      );
+      assert.equal(
+        sites.some((p, i) => p.line === line && p.kind === 'line' && hit.has(i)),
+        line === 3 || input !== null,
+      );
+    }
+  }
+}
+calibrate();
+assert.equal(
+  execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
+  process.env.GITHUB_SHA,
+);
+execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files]);
 const count = () => probes.length;
 const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
 const runner = resolve('node_modules/.bin/vitest');
@@ -229,10 +284,14 @@ let complete = false;
 let componentsComplete = false;
 let componentFailure: unknown;
 let suiteEnd;
+let childEnd;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
-    const code = transform(name, readFileSync(name, 'utf8'));
+    assert.equal(realpathSync(name), resolve(name));
+    const source = readFileSync(name, 'utf8');
+    assert(!source.includes(counter));
+    const code = transform(name, source);
     const body = 'import {' + counter + '} from ' + JSON.stringify(setup) + ';\n' + code;
     // Preserve the shebang as the first line when present.
     const inserted =
@@ -252,7 +311,26 @@ try {
     assert(meta.isFile() && meta.nlink === 1 && realpathSync(dist) === dist);
     original.set(dist, readFileSync(dist));
     writeFileSync(dist, inserted);
+    assert.equal(readFileSync(dist, 'utf8'), inserted);
   }
+  // Independent attribution witness for the existing non-TTY consumer case.
+  // This is workspace code. The separately installed, sealed pair stays clean.
+  const refusal = spawnSync(
+    process.execPath,
+    [
+      'apps/cli/dist/main.js',
+      'ui',
+      '--project',
+      'checkout',
+      '--capture',
+      '11111111-1111-4111-8111-111111111111',
+    ],
+    { encoding: 'utf8', timeout: 15000, maxBuffer: 65536 },
+  );
+  assert.equal(refusal.status, 2);
+  assert(refusal.stderr.includes('trusted foreground terminal'));
+  assert(!/Local address|Pairing code/.test(refusal.stdout + refusal.stderr));
+  childEnd = lstatSync(recording).size;
   const config = join(dir, 'config.mts');
   write(
     config,
@@ -349,7 +427,14 @@ function partition(bytes: Buffer) {
   return seen;
 }
 assert(record.length > 0);
-const suiteHits = partition(record.subarray(0, suiteEnd));
+assert(childEnd > 0 && childEnd < suiteEnd && record[childEnd - 1] === 10);
+const childHits = partition(record.subarray(0, childEnd));
+assert(
+  probes.some(
+    (p, i) => p.file === 'apps/cli/src/main.ts' && p.kind === 'branch' && childHits.has(i),
+  ),
+);
+const suiteHits = partition(record.subarray(childEnd, suiteEnd));
 const hostHits = partition(record.subarray(suiteEnd));
 const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
 console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
@@ -391,6 +476,7 @@ for (const [tag, min] of Object.entries(totals))
 console.log('M182 coverage gates', files.length, shortfalls);
 // Diagnostic partition only. Retain the existing union as the sole gate.
 console.log('M182 coverage sources', nodes.size, original.size, browser.size);
+console.log('M182 coverage child', ...tally(files, childHits));
 console.log('M182 coverage suite', ...tally(files, suiteHits));
 console.log('M182 coverage host', ...tally(files, hostHits));
 console.log('M182 coverage components', ...tally(files, browserHits));

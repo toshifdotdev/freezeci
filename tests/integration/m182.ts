@@ -49,18 +49,6 @@ const bin = JSON.parse(
   readFileSync(join(install, 'node_modules/@freezeci/cli/package.json'), 'utf8'),
 ).bin.freezeci;
 assert.equal(realpathSync(join(install, 'node_modules/@freezeci/cli', bin)), cli);
-const command = [
-  process.execPath,
-  cli,
-  'ui',
-  '--home',
-  home,
-  '--capture',
-  id,
-  '--project',
-  profile,
-];
-assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
 const sdk = openLocal(options);
 const lib = library(options);
 const reads = await openDispatch(
@@ -109,8 +97,21 @@ async function disposed(origin: string) {
   });
   assert.equal(result, 'ECONNREFUSED');
 }
-type Probe = 'before' | 'after';
-async function terminal(probe?: Probe) {
+type Probe = 'before' | 'after' | 'controlBefore' | 'controlAfter';
+async function terminal(probe?: Probe, selection = id) {
+  const command = [
+    process.execPath,
+    cli,
+    'ui',
+    '--home',
+    options.home,
+    '--capture',
+    Id.parse(selection),
+    '--project',
+    profile,
+  ];
+  assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
+
   const begin = performance.now();
   const proc = spawn('/usr/bin/script', ['-qefc', 'exec ' + command.join(' '), '/dev/null'], {
     stdio: 'pipe',
@@ -522,8 +523,8 @@ const started = performance.now();
 try {
   console.log('M182 phase live-scope');
   await principals();
-  const open = async (probe?: Probe) => {
-    pty = await terminal(probe);
+  const open = async (probe?: Probe, selection = id) => {
+    pty = await terminal(probe, selection);
     const t = pty;
     const context = await instance.newContext({ bypassCSP: false, serviceWorkers: 'block' });
     let opened = false;
@@ -573,13 +574,35 @@ try {
   if (profile === 'reservation') {
     const operations = async () => (await lib.operations()).length;
     const original = await operations();
+    const retry = unwrap(await sdk.investigations.list({ project: profile })).items.find(
+      (v) => v.status === 'passed',
+    );
+    assert(retry && retry.id !== id && retry.integrity === 'verified' && retry.comparisonOf === id);
+    const controlReads = await openDispatch(
+      options,
+      { project: profile, capture: Id.parse(retry.id) },
+      {
+        success: (request, data) => success('pin', request, data, 'complete'),
+        failure: (request, e) => failure('pin', request, e, true),
+      },
+    );
     const measure = async (side: Probe) => {
-      const host = await open(side);
+      // Same vault and profile. The retry never receives an operation.
+      const control = side === 'controlBefore' || side === 'controlAfter';
+      if (control) assert.deepEqual(await controlReads.list(), []);
+      const host = await open(side, control ? retry.id : id);
       try {
+        const ready = async () => {
+          if (side !== 'after')
+            await expect(host.page.getByText(/No records on this page/)).toBeVisible();
+          await expect(host.page.locator('li button')).toHaveCount(side === 'after' ? 50 : 0);
+        };
+        await ready();
         for (let i = 0; i < 3; i++) {
           await delay(1000);
           await host.t.sample();
         }
+        await ready();
       } finally {
         await host.close();
       }
@@ -591,7 +614,9 @@ try {
       for (const [i, row] of host.t.samples.entries()) console.log('M182 memory', side, i, ...row);
     };
     await measure('before');
+    await measure('controlBefore');
     await cross();
+    await measure('controlAfter');
     await measure('after');
     console.log('M182 memory operations', original, await operations());
   } else await cross();
