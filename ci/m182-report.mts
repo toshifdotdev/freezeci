@@ -46,13 +46,14 @@ function inspect(line: string) {
 let current = '';
 const allowed = [
   /^M182 ports verified$/,
+  /^M182 companion accepted 2 rejected 6$/,
   /^M182 native verified 2 3 [1-9]\d{0,5}$/,
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
-  /^M182 coverage (?:child|suite|host|components|ports|sdk|native)(?: \d{1,6}){4}$/,
+  /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
   /^M182 coverage sources 110 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
   /^M182 coverage rows 109(?: \d{1,6}){8}$/,
@@ -209,12 +210,14 @@ try {
       once(/^M182 recovery cuts 9 writers 2 races 2 cleanup 1$/, 2);
     }
     if (label === 'consumer') once(/^M182 consumer ports verified$/);
+    if (label === 'companion') once(/^M182 companion accepted 2 rejected 6$/);
     if (label === 'ports') once(/^M182 ports verified$/);
     if (label === 'mutation') once(/^M182 mutation killed 10 total 10$/);
     if (label === 'native') once(/^M182 native verified /);
     if (label === 'coverage') {
       once(/^M182 coverage native /, process.env.FREEZECI_M182_TIER === 'live' ? 1 : 0);
       once(/^M182 coverage sources /);
+      once(/^M182 coverage companion /);
       once(/^M182 coverage child /);
       once(/^M182 coverage ports /);
       once(/^M182 coverage sdk /);

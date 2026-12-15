@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import { join, resolve } from 'node:path';
 import ts from 'typescript';
+import { exerciseCompanion } from './m182-companion.mts';
 import { exerciseNative, nativeHits } from './m182-native.mts';
 
 const native = process.argv[2] === '--native';
@@ -310,6 +311,7 @@ let componentFailure: unknown;
 let suiteEnd = 0;
 let childEnd = 0;
 let portsEnd = 0;
+let companionEnd = 0;
 const browserHits = new Set<number>();
 try {
   for (const name of files) {
@@ -391,7 +393,13 @@ try {
     writeFileSync(dist, pristine);
     assert(pristine.equals(readFileSync(dist)));
   }
-  if (!native) await exerciseOffline();
+  if (!native) {
+    const anchor = original.get(resolve('apps/cli/dist/anchor.js'));
+    assert(anchor);
+    await exerciseCompanion(anchor);
+    companionEnd = lstatSync(recording).size;
+    await exerciseOffline();
+  }
 } finally {
   for (const [path, bytes] of original) {
     writeFileSync(path, bytes);
@@ -516,7 +524,11 @@ function aggregate() {
   ]) {
     assert(probes.some((p, i) => p.file === path && p.kind === 'branch' && portsHits.has(i)));
   }
-  const suiteHits = partition(record.subarray(portsEnd, suiteEnd));
+  assert(companionEnd > portsEnd && companionEnd < suiteEnd && record[companionEnd - 1] === 10);
+  const companionHits = partition(record.subarray(portsEnd, companionEnd));
+  assert([...companionHits].every((id) => probes[id]!.file === 'apps/cli/src/companion.ts'));
+  assert([...companionHits].some((id) => probes[id]!.kind === 'branch'));
+  const suiteHits = partition(record.subarray(companionEnd, suiteEnd));
   const hostHits = partition(record.subarray(suiteEnd));
   const totals = { authority: 95, business: 90, hooks: 85, ui: 80, all: 85 };
   console.log('M182 coverage parts', Number(complete), Number(componentsComplete));
@@ -558,6 +570,7 @@ function aggregate() {
   console.log('M182 coverage gates', files.length, shortfalls);
   // Diagnostic partition only. Retain the existing union as the sole gate.
   console.log('M182 coverage sources', nodes.size, original.size, browser.size);
+  console.log('M182 coverage companion', ...tally(files, companionHits));
   console.log('M182 coverage child', ...tally(files, childHits));
   console.log('M182 coverage ports', ...tally(files, portsHits));
   console.log('M182 coverage sdk', ...tally([sdk], portsHits));

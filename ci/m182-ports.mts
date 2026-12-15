@@ -5,6 +5,9 @@ import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   existsSync,
+  linkSync,
+  chmodSync,
+  writeFileSync,
   closeSync,
   openSync,
   writeSync,
@@ -290,6 +293,95 @@ if (process.argv.length === slot) {
       const unknown = randomUUID();
       assert.equal((await cli('operation', 'show', unknown)).problem?.reason, 'unavailable');
       assert.equal((await sdk.operations.show(unknown)).problem?.reason, 'unavailable');
+      // The signed preview on disk is only an input. An unsafe transport,
+      // altered approval digest or crossed wrapper must fail before dispatch.
+      // Use a fresh capture preview with the exact project and request ID.
+      // The only grant ID supplied is absent. Never execute a capture here.
+      const previous = process.cwd();
+      try {
+        process.chdir(join(import.meta.dirname, '..'));
+        const capture = await cli('capture', 'run', 'checkout', '--revision', sha);
+        assert.equal(capture.status, 'preview');
+        const proposal = Envelope.parse(capture.data);
+        assert.equal(proposal.action.command, 'capture run');
+        assert.equal(proposal.action.project, 'checkout');
+        assert.equal(proposal.id, capture.requestId);
+        assert.equal(unwrap(await sdk.automation.list()).total, 0);
+        const path = join(dir, 'preview.json');
+        const provide = async (digest: string) => {
+          return cli(
+            'operation',
+            'apply',
+            '--apply',
+            '--plan-file',
+            path,
+            '--grant',
+            unknown,
+            '--request-id',
+            proposal.id,
+            '--approve-plan',
+            digest,
+            '--profile',
+            'checkout',
+          );
+        };
+        const bytes = JSON.stringify(capture);
+        writeFileSync(path, bytes, { mode: 0o600, flag: 'wx' });
+        const wrongDigest = (proposal.digest[0] === '0' ? '1' : '0') + proposal.digest.slice(1);
+        const rejectInput = async (expected: string, digest = proposal.digest) => {
+          const reply = await provide(digest);
+          assert(!reply.ok && reply.problem?.reason === expected && reply.data === null);
+          assert.deepEqual(unwrap(await sdk.operations.show(plan.id)).result, done);
+          assert.equal(unwrap(await sdk.operations.list()).items.length, 1);
+        };
+        await rejectInput('denied');
+        await rejectInput('conflict', wrongDigest);
+        for (const changed of [
+          { ...capture, requestId: plan.id },
+          { ...capture, status: 'complete' },
+          { ...capture, command: 'pin' },
+        ]) {
+          writeFileSync(path, JSON.stringify(changed));
+          await rejectInput('conflict');
+        }
+        writeFileSync(path, JSON.stringify(proposal));
+        await rejectInput('denied');
+        await rejectInput('conflict', wrongDigest);
+        chmodSync(path, 0o640);
+        await rejectInput('unsafe-input');
+        chmodSync(path, 0o600);
+        linkSync(path, path + '.link');
+        await rejectInput('unsafe-input');
+        unlinkSync(path + '.link');
+        writeFileSync(path, ' '.repeat(262145));
+        await rejectInput('unsafe-input');
+        unlinkSync(path);
+      } finally {
+        process.chdir(previous);
+      }
+      // Cross-check the CLI and SDK refusals in this same private home.
+      for (const [args, expected] of [
+        [['restore', unknown, '--mode', 'invalid'], 'mode'],
+        [['inspect', unknown, '--section', 'unknown'], 'usage'],
+        [['inspect', unknown, '--section', 'trust', '--metadata-only'], 'usage'],
+        [['capture', 'run', 'checkout', '--profile', 'reservation'], 'usage'],
+        [['capture', 'run'], 'missing-target'],
+        [['cleanup'], 'missing-target'],
+        [['storage', 'limits', '3', 'x', '0'], 'usage'],
+        [['storage', 'limits', '3', '1'], 'usage'],
+        [['checkpoint', 'verify', unknown], 'unavailable'],
+        [['env', 'stop', unknown], 'unavailable'],
+        [['db', 'schema', unknown], 'unavailable'],
+        [['operation', 'watch', unknown], 'unavailable'],
+      ] as const) {
+        const response = await cli(...args);
+        assert(!response.ok && response.data === null && response.problem?.reason === expected);
+      }
+      assert.deepEqual((await cli('automation', 'revoke', unknown)).data, {
+        target: unknown,
+        action: 'automation revoke',
+      });
+      assert.equal(unwrap(await sdk.operations.list()).items.length, 1);
       const cancel = new AbortController();
       cancel.abort();
       assert.equal((await sdk.operations.list({}, { signal: cancel.signal })).exit, 130);

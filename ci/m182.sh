@@ -82,6 +82,7 @@ case "$1" in
     check tests keyring pnpm test --reporter=json --outputFile="$work/suites.json" || failed=1
     check consumer pnpm m182:consumer || failed=1
     test "$failed" = 0
+    check companion node ci/m182-companion.mts
     check ports node ci/m182-ports.mts
     check mutation node ci/m182-mutation.mts
     ;;

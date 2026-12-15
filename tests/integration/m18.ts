@@ -297,6 +297,11 @@ async function journey(project: 'checkout' | 'reservation') {
   assert.equal(unwrap(await client.investigations.verify(target)).status, 'verified');
   assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
   process.chdir(fixture);
+  if (native && project === 'checkout') {
+    const { localArchive } = await import('./m182-exchange.ts');
+    await localArchive(client, home, target);
+    assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+  }
   console.log('M18 verified', project);
 }
 

@@ -166,6 +166,8 @@ export function nativeHits(files: string[], probes: Probe[], family?: Family) {
     const paths = leader
       ? [
           'packages/sdk/src/index.ts',
+          'packages/storage-local/src/exchange/proof.ts',
+          'packages/storage-local/src/exchange/incoming.ts',
           ...['capture/host', 'restore/execute', 'lab/operations'].map(
             (p) => 'packages/storage-local/src/' + p + '.ts',
           ),
