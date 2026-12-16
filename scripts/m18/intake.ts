@@ -50,7 +50,14 @@ export function checkUiClosure(
   }
 }
 
-export function qualify(expected: string) {
+type Inventory = {
+  keys: string[];
+  installed: Set<string>;
+  licenses: Set<string>;
+  notices: Set<string>;
+};
+
+export function qualify(expected: string, observe?: (inventory: Inventory) => void) {
   const path = 'pnpm-lock.yaml';
   const stat = lstatSync(path);
   assert(stat.isFile() && stat.size <= 150000 && stat.nlink === 1);
@@ -188,5 +195,6 @@ export function qualify(expected: string) {
   );
   assert(records.length > 0);
   assert(readdirSync('tools/schema').every((f) => ['node_modules', 'package.json'].includes(f)));
+  observe?.({ keys: Object.keys(lock.packages).sort(), installed, licenses, notices });
   return digest(Buffer.from(records.sort().join('\n')));
 }

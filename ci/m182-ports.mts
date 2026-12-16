@@ -1,5 +1,6 @@
 // Hosted offline CLI/SDK parity. The only key is freshly generated for a
 // private throwaway vault. It reaches the child through an unlinked fd.
+import { pairedWorkflow } from './paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -32,10 +33,7 @@ assert(
 );
 assert.equal(process.env.GITHUB_RUN_ATTEMPT, '1');
 assert.equal(process.env.GITHUB_REPOSITORY_ID, '1494777878');
-assert.equal(
-  process.env.GITHUB_WORKFLOW_REF,
-  'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
-);
+assert(pairedWorkflow(process.env.GITHUB_WORKFLOW_REF));
 const root = '/tmp/freezeci-182-' + id;
 assert.equal(realpathSync(root), root);
 assert.equal(readFileSync(join(root, '.owned'), 'utf8').trim(), sha);

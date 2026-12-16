@@ -1,0 +1,184 @@
+name: M1.8.3 design system
+run-name: M1.8.3 ${{ inputs.tier }} at ${{ github.sha }}
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Reviewed full main revision
+        type: string
+        required: true
+      lock:
+        description: Independently reviewed SHA-256 of the resolved lock
+        type: string
+        required: true
+      workflow_digest:
+        description: Independently reviewed workflow SHA-256
+        type: string
+        required: true
+      approve:
+        description: Approve this revision and the chosen tier
+        type: boolean
+        required: true
+        default: false
+      tier:
+        description: Explicit qualification scope
+        type: choice
+        options: [live]
+        required: true
+      live:
+        description: Authorize synthetic Docker and real PTY journeys on both profiles
+        required: true
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: m18-qualification
+  cancel-in-progress: false
+jobs:
+  check:
+    if: >-
+      github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
+      inputs.tier == 'live' && inputs.live &&
+      github.ref == 'refs/heads/main' &&
+      github.repository == 'toshifdotdev/freezeci' &&
+      github.repository_id == '1494777878' &&
+      github.repository_owner_id == '222249489' &&
+      github.event.repository.private == false &&
+      github.actor_id == github.repository_owner_id &&
+      github.actor == 'toshifdotdev' && github.triggering_actor == github.actor
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
+      FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
+      REVIEW_DIGEST: ${{ inputs.workflow_digest }}
+      FREEZECI_M182_TIER: ${{ inputs.tier }}
+      NEXT_TELEMETRY_DISABLED: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        timeout-minutes: 1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Verify immutable inputs
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
+          [[ "$REVIEW_DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          test "$(sha256sum .github/workflows/m1-8-3.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
+          test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
+          test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
+          test "$(stat -c %s pnpm-lock.yaml)" = 147679
+          status=$(git status --porcelain=v1 --ignored)
+          test -z "$status"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        timeout-minutes: 2
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install the pinned toolchain
+        timeout-minutes: 2
+        run: |
+          test "$(git rev-parse HEAD)" = "$FREEZECI_APPROVED_SHA"
+          set -euo pipefail
+          test "$(node --version)" = v22.23.2
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          umask 077
+          work="/tmp/freezeci-182-$GITHUB_RUN_ID"
+          mkdir -m 700 "$work"
+          printf '%s' "$GITHUB_SHA" > "$work/.owned"
+          tools="$work/tools"
+          mkdir -m 700 "$tools" "$work/home" "$work/run" "$work/data" "$work/tmp" "$work/browsers"
+          curl -q --proto '=https' --silent --fail --max-time 90 --max-filesize 4913888 \
+            --output "$tools/pnpm.tgz" https://registry.npmjs.org/pnpm/-/pnpm-10.34.10.tgz
+          test "$(stat -c %s "$tools/pnpm.tgz")" = 4913888
+          printf '%s  %s\n' d3f54fd81d194586d220d5aeb3989e627aa3cd0ad8a26162bae2a4a6e0a4178d5e99056d8d33f63034b0633da942c7f59f843baba3716a9837a826c9aaa01e4a "$tools/pnpm.tgz" | sha512sum -c --status
+          tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
+          chmod 700 "$tools/package/bin/pnpm.cjs"
+          ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
+      - name: Acquire frozen dependencies and check the public inventory
+        timeout-minutes: 4
+        run: bash ci/m182-run.sh acquire
+      - name: Prepare disposable test services
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          umask 077
+          work="/tmp/freezeci-182-$GITHUB_RUN_ID"
+          test "$(cat "$work/.owned")" = "$GITHUB_SHA"
+          config=$(sudo -n mktemp /etc/apt/apt.conf.d/99freezeciXXXXXX)
+          trap 'sudo -n unlink "$config"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' 'Acquire::Retries "3";' | sudo -n tee "$config" >/dev/null
+          sudo -n apt-get -qq update >"$work/apt" 2>&1
+          sudo -n apt-get install -y --no-install-recommends age libsecret-tools gnome-keyring dbus-x11 >>"$work/apt" 2>&1
+          if [[ "$FREEZECI_M182_TIER" != fast ]]; then
+            browser=(/usr/bin/env -i PATH="$work/tools:$(dirname "$(command -v node)"):/usr/bin:/bin" HOME="$work/home" TMPDIR="$work/tmp" CI=true PLAYWRIGHT_BROWSERS_PATH="$work/browsers" "$work/tools/pnpm" exec playwright)
+            "${browser[@]}" install-deps chromium >>"$work/apt" 2>&1
+            "${browser[@]}" install chromium --only-shell >>"$work/apt" 2>&1
+          fi
+          if [[ "$FREEZECI_M182_TIER" = live ]]; then
+            sudo -n apt-get install -y --no-install-recommends linux-tools-generic >>"$work/apt" 2>&1
+          fi
+          sudo -n unlink "$config"
+          trap - EXIT
+          test ! -e "$config"
+      - name: Offline build, contracts, graph, export and verified package
+        id: fast
+        timeout-minutes: 6
+        run: bash ci/m182-run.sh fast
+      - name: Serial regression, installed consumers and mutation
+        id: suite
+        timeout-minutes: 7
+        run: bash ci/m182-run.sh suite
+      - name: Clean Chromium, accessibility and network faults
+        id: browser
+        if: ${{ success() && inputs.tier != 'fast' }}
+        timeout-minutes: 5
+        run: bash ci/m182-run.sh browser
+      - name: Prepare pinned synthetic services
+        id: docker
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 4
+        run: bash ci/m182-docker.sh prepare
+      - name: Verify both installed live journeys
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 12
+        env:
+          FREEZECI_M182_LIVE: 'true'
+        run: bash ci/m182-run.sh live
+      - name: Measure all affected source coverage without network access
+        if: ${{ success() && steps.suite.outcome == 'success' }}
+        timeout-minutes: 4
+        run: bash ci/m182-run.sh coverage
+      - name: Stop owned process groups
+        if: always()
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          for stage in fast suite browser live coverage; do
+            unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
+            state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
+            if [[ -n "$state" ]]; then
+              sudo -n systemctl stop "$unit"
+            fi
+            state=$(systemctl list-units --full --no-legend --no-pager "$unit")
+            test -z "$state"
+          done
+          echo 'M182 process groups absent'
+      - name: Verify exact Docker inventory
+        if: ${{ always() && inputs.live && steps.docker.outcome != 'skipped' }}
+        timeout-minutes: 2
+        run: bash ci/m182-docker.sh verify
+      - name: Check owned files and repository
+        if: always()
+        timeout-minutes: 1
+        run: bash ci/m182-clean.sh

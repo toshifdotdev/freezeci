@@ -1,3 +1,4 @@
+import { pairedWorkflow } from '../../ci/paired-workflow.mts';
 import assert from 'node:assert/strict';
 import crypto, { randomUUID } from 'node:crypto';
 import { syncBuiltinESMExports } from 'node:module';
@@ -13,8 +14,7 @@ const [home, project, capture, point] = process.argv.slice(2);
 assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.FREEZECI_M182_LIVE === 'true' &&
-    process.env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main' &&
+    pairedWorkflow(process.env.GITHUB_WORKFLOW_REF) &&
     process.env.GITHUB_SHA === process.env.FREEZECI_APPROVED_SHA &&
     process.env.GITHUB_RUN_ATTEMPT === '1',
 );

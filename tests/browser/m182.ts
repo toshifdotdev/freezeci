@@ -1,3 +1,4 @@
+import { pairedWorkflow } from '../../ci/paired-workflow.mts';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,8 +15,7 @@ assert(
   env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     env.GITHUB_RUN_ATTEMPT === '1' &&
     env.GITHUB_SHA === env.FREEZECI_APPROVED_SHA &&
-    env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+    pairedWorkflow(env.GITHUB_WORKFLOW_REF),
 );
 const assets: Assets = JSON.parse(readFileSync('apps/local-api/assets.json', 'utf8'));
 assert.deepEqual(assets.build, build);

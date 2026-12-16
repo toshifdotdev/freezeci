@@ -64,6 +64,11 @@ const allowed = [
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
+  if (
+    label === 'baseline' &&
+    /^M183 (?:index [a-f0-9]{64}|gaps(?: \d{1,3}){1,24}|observation [a-f0-9]{64})$/.test(line)
+  )
+    counters.push(line);
   if (label === 'export') {
     if (line.includes('Unexpected client payload')) notes.add('export client-closure');
     if (line.includes('Module not found')) notes.add('export module');
@@ -171,6 +176,12 @@ try {
   for (const value of counters.slice(0, 65)) console.log(value);
   if (rc === '0') {
     assert(counters.length < 66);
+    if (label === 'baseline') {
+      once(/^M183 index /);
+      once(/^M183 gaps /);
+      once(/^M183 observation /);
+      once(/^M18 installed 354 licensed 342 notices 4$/);
+    }
     if (label === 'inventory') {
       once(/^M18 dependency inventory /);
       once(/^M18 installed /);

@@ -1,3 +1,4 @@
+import { pairedWorkflow } from '../ci/paired-workflow.mts';
 import { bare, paired } from './m182/consumer.ts';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, mkdtempSync, writeFileSync, rmSync, readdirSync, existsSync } from 'node:fs';
@@ -274,10 +275,7 @@ try {
   run(bin('freezeci'), ['--help']);
   assert(!existsSync(join(dir, 'node_modules', '@freezeci', 'cli', 'dist', 'index.js')));
   if (pairedRun) {
-    assert.equal(
-      process.env.GITHUB_WORKFLOW_REF,
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
-    );
+    assert(pairedWorkflow(process.env.GITHUB_WORKFLOW_REF));
     assert.equal(process.env.GITHUB_SHA, process.env.FREEZECI_APPROVED_SHA);
     assert.equal(process.env.GITHUB_RUN_ATTEMPT, '1');
     bare(dir);

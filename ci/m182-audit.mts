@@ -1,3 +1,4 @@
+import { pairedWorkflow } from './paired-workflow.mts';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -6,8 +7,7 @@ import { parse } from 'yaml';
 assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_SHA === process.env.FREEZECI_APPROVED_SHA &&
-    process.env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+    pairedWorkflow(process.env.GITHUB_WORKFLOW_REF),
 );
 const bytes = readFileSync('pnpm-lock.yaml');
 assert.equal(

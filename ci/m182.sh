@@ -9,10 +9,14 @@ test "$GITHUB_REPOSITORY_ID" = 1494777878
 test "$GITHUB_ACTOR_ID" = 222249489
 test "$GITHUB_EVENT_NAME" = workflow_dispatch
 test "$GITHUB_REF" = refs/heads/main
-test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
+case "$GITHUB_WORKFLOW_REF" in
+  'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main') workflow=.github/workflows/m1-8-2.yml ;;
+  'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main') workflow=.github/workflows/m1-8-3.yml ;;
+  *) exit 1 ;;
+esac
 test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-test "$(sha256sum .github/workflows/m1-8-2.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
+test "$(sha256sum "$workflow" | cut -d' ' -f1)" = "$REVIEW_DIGEST"
 test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
 test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
 test "$(stat -c %s pnpm-lock.yaml)" = 147679
@@ -64,6 +68,9 @@ case "$1" in
     routes=$(/usr/sbin/ip route show default)
     test -z "$routes"
     check inventory pnpm m18:intake
+    if [[ "$workflow" = .github/workflows/m1-8-3.yml ]]; then
+      check baseline node ci/m183-baseline.mts
+    fi
     check build pnpm build
     failed=0
     check types pnpm typecheck || failed=1

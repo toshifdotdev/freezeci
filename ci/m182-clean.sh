@@ -2,7 +2,11 @@
 # Only a verified, originally empty hosted checkout is eligible.
 set -euo pipefail
 test "$RUNNER_ENVIRONMENT" = github-hosted
-test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
+case "$GITHUB_WORKFLOW_REF" in
+  'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main') workflow=.github/workflows/m1-8-2.yml ;;
+  'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main') workflow=.github/workflows/m1-8-3.yml ;;
+  *) exit 1 ;;
+esac
 test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test "$(pwd -P)" = "$GITHUB_WORKSPACE"

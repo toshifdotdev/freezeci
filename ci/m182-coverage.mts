@@ -1,5 +1,6 @@
 // Separate runner-only instrumentation pass after product and pack tests.
 // No npm additions, application hooks, source changes or instrumented tarballs.
+import { pairedWorkflow } from './paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -23,8 +24,7 @@ if (native)
 assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_RUN_ATTEMPT === '1' &&
-    process.env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main' &&
+    pairedWorkflow(process.env.GITHUB_WORKFLOW_REF) &&
     process.env.GITHUB_SHA === process.env.FREEZECI_APPROVED_SHA,
 );
 const input = JSON.parse(readFileSync('ci/m182-coverage.json', 'utf8')) as Record<string, string[]>;

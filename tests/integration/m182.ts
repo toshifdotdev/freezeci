@@ -1,3 +1,4 @@
+import { pairedWorkflow } from '../../ci/paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
@@ -23,8 +24,7 @@ assert(
     env.FREEZECI_M182_LIVE === 'true' &&
     env.FREEZECI_M182_TIER === 'live' &&
     env.GITHUB_REPOSITORY_ID === '1494777878' &&
-    env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+    pairedWorkflow(env.GITHUB_WORKFLOW_REF),
 );
 const [home, project, target, install, other] = process.argv.slice(2);
 assert(

@@ -211,7 +211,7 @@ for (const name of ['checkout', 'reservation'] as const) {
             },
           });
           expect(await profile(wrongOrigin).then(() => 'accepted', code)).toBe('profile');
-          for (const workflow of ['m1-8-2.yml', 'm1-8.yml']) {
+          for (const workflow of ['m1-8-3.yml', 'm1-8-2.yml', 'm1-8.yml']) {
             const foreign = Manifest.parse({
               ...wrongOrigin,
               attempt: {

@@ -20,10 +20,13 @@ assert(
     env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
     env.GITHUB_RUN_ATTEMPT === '1' &&
     env.GITHUB_REF === 'refs/heads/main' &&
-    env.GITHUB_WORKFLOW_REF ===
-      (paired
-        ? 'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main'
-        : 'toshifdotdev/freezeci/.github/workflows/m1-8.yml@refs/heads/main') &&
+    (paired
+      ? env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main' ||
+        env.GITHUB_WORKFLOW_REF ===
+          'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
+      : env.GITHUB_WORKFLOW_REF ===
+        'toshifdotdev/freezeci/.github/workflows/m1-8.yml@refs/heads/main') &&
     env.GITHUB_SHA === revision &&
     /^[a-f0-9]{40}$/.test(revision) &&
     (paired

@@ -1,5 +1,6 @@
 // Test-only instrumented component exercise, separate from immutable Next
 // export measurements. No terminal, vault, approvals or real capabilities.
+import { pairedWorkflow } from './paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
@@ -10,8 +11,7 @@ import { chromium, expect, type BrowserContext } from '@playwright/test';
 export async function exercise(sources: Map<string, string>, counter: string) {
   assert(
     process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
-      process.env.GITHUB_WORKFLOW_REF ===
-        'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
+      pairedWorkflow(process.env.GITHUB_WORKFLOW_REF),
   );
   const { sample, row } = await import('../tests/m182/fixture.ts');
   const { start } = await import('../apps/local-api/dist/host.js');

@@ -1,5 +1,6 @@
 // Exercise the actual loader against a private copy of the authenticated pack.
 // Never patch the paired installation, the host payload or its expected digest.
+import { pairedWorkflow } from './paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
@@ -21,10 +22,7 @@ import { join, resolve } from 'node:path';
 export async function exerciseCompanion(anchor: Buffer) {
   const env = process.env;
   assert(env.RUNNER_ENVIRONMENT === 'github-hosted' && env.GITHUB_RUN_ATTEMPT === '1');
-  assert(
-    env.GITHUB_WORKFLOW_REF ===
-      'toshifdotdev/freezeci/.github/workflows/m1-8-2.yml@refs/heads/main',
-  );
+  assert(pairedWorkflow(env.GITHUB_WORKFLOW_REF));
   assert(env.GITHUB_SHA === env.FREEZECI_APPROVED_SHA && /^[a-f0-9]{40}$/.test(env.GITHUB_SHA!));
   assert(/^\d+$/.test(env.GITHUB_RUN_ID!));
   const root = '/tmp/freezeci-182-' + env.GITHUB_RUN_ID;
