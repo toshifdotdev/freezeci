@@ -48,7 +48,7 @@ for (const stage of ['split', 'rollback']) {
 }
 assert.equal(
   compare[0].if,
-  "${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}",
+  "${{ (inputs.tier == 'locks' || inputs.tier == 'project' || inputs.tier == 'cohort') && !inputs.live }}",
 );
 for (const step of job.steps) {
   if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))

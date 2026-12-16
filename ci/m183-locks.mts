@@ -28,7 +28,7 @@ process.on('uncaughtException', (error) => {
 });
 assert.match(process.cwd(), /^\/tmp\/freezeci-182-\d+$/);
 const tier = process.argv[2];
-assert(tier === 'locks' || tier === 'project' || tier === 'split');
+assert(tier === 'locks' || tier === 'project' || tier === 'cohort' || tier === 'split');
 const { parse } = createRequire(import.meta.url)(resolve('parser'));
 const yaml = (raw: Buffer) => parse(raw.toString(), { maxAliasCount: 0 });
 const hash = (raw: Buffer | string) => createHash('sha256').update(raw).digest('hex');
@@ -90,6 +90,7 @@ const policy = (pkg: Input): Input => ({
 
 type Layout = 'shared' | 'core' | 'ui';
 function inputs(layout: Layout, mode: string, names: string[]) {
+  const full = mode === 'toolchain' || mode === 'repeat' || (tier === 'cohort' && names.length > 0);
   const result = new Map<string, Input>();
   for (const path of Object.keys(lock.importers)) {
     if (layout === 'ui' && !['.', ui, contract].includes(path)) continue;
@@ -113,7 +114,7 @@ function inputs(layout: Layout, mode: string, names: string[]) {
       '@types/node',
       'esbuild',
     ];
-    if (mode === 'toolchain' || mode === 'repeat') {
+    if (full) {
       tools.push('@eslint/js', 'eslint', 'typescript-eslint', 'prettier', 'typescript');
       Object.assign(result.get(contract)!, {
         type: 'module',
@@ -136,7 +137,7 @@ function inputs(layout: Layout, mode: string, names: string[]) {
       version: '0.0.0',
       dependencies: shared,
     });
-    if (layout === 'ui' && (mode === 'toolchain' || mode === 'repeat')) {
+    if (layout === 'ui' && full) {
       Object.assign(result.get(controls)!, { type: 'module', exports: { '.': './index.ts' } });
     }
     if (mode !== 'importer') {
@@ -429,6 +430,7 @@ function projectedSnapshots(ids: string[], layout: Layout, importers: Facts['imp
   return { expected, adjusted };
 }
 
+let measuredUI: Buffer | undefined;
 const plans = new Map<'core' | 'ui', Map<string, Buffer>>();
 let failed = 0;
 let overLimit = 0;
@@ -447,7 +449,9 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
     }
     for (const [file, content] of files) writeFileSync(join(dir, file), content, { flag: 'wx' });
     const path = join(dir, 'pnpm-lock.yaml');
-    writeFileSync(path, original, { flag: 'wx' });
+    const extension = tier === 'cohort' && names.length > 0;
+    if (extension) assert(measuredUI && hash(measuredUI) === splitPins.ui.digest);
+    writeFileSync(path, extension ? measuredUI! : original, { flag: 'wx' });
     const frozen = layout === 'shared' && mode === 'base';
     if (!(await resolveOnly(dir, frozen))) {
       failed++;
@@ -458,7 +462,14 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
     const raw = readFileSync(path);
     if (frozen) assert(raw.equals(original));
     const current = facts(raw);
-    if (tier !== 'locks') {
+    if (extension) {
+      assert.deepEqual(current.duplicates.slice(2), [1, 1]);
+      assert(await resolveOnly(dir, true));
+      assert(readFileSync(path).equals(raw));
+      // These projections are never admitted to a production or evidence graph.
+      const added = current.ids.filter((id) => !control.ids.includes(id));
+      console.log('M183 locks new', tag, added.length, hash(added.join('\n')));
+    } else if (tier !== 'locks') {
       assert(current.bytes <= 150000);
       const doc = yaml(raw);
       for (const key of current.ids) assert.deepEqual(doc.packages[key], lock.packages[key]);
@@ -509,6 +520,10 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
       const { version, integrity } = pins[name];
       assert.equal(current.packages[name + '@' + version]!.resolution.integrity, integrity);
     }
+    if (tier === 'cohort' && layout === 'ui' && mode === 'toolchain') {
+      assert.equal(current.digest, splitPins.ui.digest);
+      measuredUI = raw;
+    }
     files.set('pnpm-lock.yaml', raw);
     if (
       tier === 'split' &&
@@ -558,6 +573,37 @@ try {
     assert.equal(tools.bytes, splitPins.ui.size);
     assert.equal(tools.digest, splitPins.ui.digest);
     assert.deepEqual(tools.duplicates.slice(2), [1, 1]);
+    if (tier === 'cohort') {
+      const groups = ['icons', 'query', 'store', 'form', 'motion', 'testing', 'mocks'] as const;
+      const all: string[] = [];
+      for (const name of groups) {
+        const names = cohorts[name];
+        all.push(...names);
+        await trial('ui', name, names, tools);
+        if (name !== 'icons') await trial('ui', 'total-' + name, [...all], tools);
+      }
+      assert.equal(all.length, 9);
+      const final = await trial('ui', 'verify', all, tools);
+      assert(final);
+      const repeat = await trial('ui', 'confirm', all, tools);
+      assert(repeat && final.digest === repeat.digest);
+      const inventory = final.ids.map((id) => ({
+        id,
+        integrity: final.packages[id]!.resolution.integrity,
+        added: !control.ids.includes(id),
+        direct: all.some((name) => id === name + '@' + pins[name].version),
+      }));
+      assert(inventory.filter((row) => row.direct).length === 9);
+      writeFileSync('cohort.json', JSON.stringify(inventory), { flag: 'wx', mode: 0o600 });
+      console.log(
+        'M183 locks overlap',
+        difference(final.ids, core.ids),
+        difference(core.ids, final.ids),
+        final.ids.length - difference(final.ids, core.ids),
+      );
+      assert.equal(hash(measuredUI!), splitPins.ui.digest);
+      assert.equal(hash(readFileSync(join(source, 'pnpm-lock.yaml'))), accepted);
+    }
     const union = Array.from(new Set([...core.ids, ...tools.ids])).sort();
     assert.deepEqual(union, control.ids);
     console.log(
@@ -593,10 +639,11 @@ try {
   const repeat = await trial('core', 'repeat', [], core);
   assert(repeat && repeat.digest === core.digest);
   // A strictly subtractive projection can resolve entirely from the seed.
-  assert(!denied && (tier !== 'locks' || connections > 0));
+  assert(!denied && ((tier !== 'locks' && tier !== 'cohort') || connections > 0));
   console.log('M183 locks summary', failed, connections, Number(core.digest === repeat.digest));
   console.log('M183 locks rejected', rejected, overLimit);
   assert.equal(failed, 0);
+  if (tier === 'cohort') assert.equal(overLimit, 0);
   if (tier === 'split') {
     assert.equal(plans.size, 2);
     mkdirSync('plan');

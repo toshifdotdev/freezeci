@@ -23,13 +23,8 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, locks, styles, project, split, 'return']
+        options: [live, locks, styles, project, split, cohort]
         required: true
-      public_return:
-        description: One approved public transfer only
-        type: string
-        required: false
-        default: ''
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
         required: true
@@ -46,8 +41,7 @@ jobs:
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
       ((inputs.tier == 'live' && inputs.live) || (inputs.tier == 'split' && inputs.live) ||
        (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live) ||
-       (inputs.tier == 'project' && !inputs.live) ||
-       (inputs.tier == 'return' && !inputs.live && github.run_number == '24' && inputs.public_return == 'PUBLIC-PAIR-209334')) &&
+       (inputs.tier == 'project' && !inputs.live) || (inputs.tier == 'cohort' && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -88,20 +82,6 @@ jobs:
           test "$(stat -c %s pnpm-lock.yaml)" = 147679
           status=$(git status --porcelain=v1 --ignored)
           test -z "$status"
-      - name: Verify the single return revision
-        if: ${{ inputs.tier == 'return' }}
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          parent=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-          test "$parent" = c6bfeba213981f9e8dff313e6b4a9c95b1c66c80
-          test "$RUNNER_TEMP" = /home/runner/work/_temp
-          test "$(realpath -e "$RUNNER_TEMP")" = "$RUNNER_TEMP"
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_RUN_NUMBER" = 24
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]+$ ]]
-          test ! -e "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          test ! -L "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         timeout-minutes: 2
         with:
@@ -128,46 +108,15 @@ jobs:
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
       - name: Compare disposable lockfiles
-        if: ${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}
+        if: ${{ (inputs.tier == 'locks' || inputs.tier == 'project' || inputs.tier == 'cohort') && !inputs.live }}
         timeout-minutes: 20
         run: bash ci/m183-locks.sh
       - name: Regenerate both pinned workspace plans
-        if: ${{ (inputs.tier == 'split' && inputs.live) || (inputs.tier == 'return' && !inputs.live) }}
+        if: ${{ inputs.tier == 'split' && inputs.live }}
         env:
           FREEZECI_M182_TIER: split
         timeout-minutes: 4
         run: bash ci/m183-locks.sh
-      - name: Reserve the exclusive return directory
-        id: reserve
-        if: ${{ inputs.tier == 'return' }}
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          mkdir -m 700 "$stage"
-          identity=$(stat -c '%d:%i' "$stage")
-          [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]]
-          echo "identity=$identity" >> "$GITHUB_OUTPUT"
-      - name: Seal only the two reviewed locks offline
-        id: seal
-        env:
-          STAGE_ID: ${{ steps.reserve.outputs.identity }}
-        if: ${{ inputs.tier == 'return' }}
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          work="/tmp/freezeci-182-$GITHUB_RUN_ID"
-          test "$(cat "$work/.owned")" = "$GITHUB_SHA"
-          stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
-          cd "$work"
-          digest=$(sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- \
-            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-return.mts" "$stage")
-          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "M183 locks sealed 2 negatives 13 bytes 209334 sha256 $digest"
       - name: Acquire frozen dependencies and check the public inventory
         if: ${{ inputs.live || inputs.tier == 'styles' }}
         timeout-minutes: 4
@@ -272,88 +221,3 @@ jobs:
         if: always()
         timeout-minutes: 1
         run: bash ci/m182-clean.sh
-      - name: Verify current public main and the exact return inventory
-        id: gate
-        if: ${{ success() && inputs.tier == 'return' && steps.seal.outcome == 'success' }}
-        env:
-          STAGE_ID: ${{ steps.reserve.outputs.identity }}
-          ARCHIVE_DIGEST: ${{ steps.seal.outputs.digest }}
-        timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          exec 2>/dev/null
-          api=https://api.github.com/repos/toshifdotdev/freezeci
-          metadata() {
-            /usr/bin/curl -q --silent --fail --proto '=https' --max-time 18 \
-              --max-filesize 1048576 -H 'Cache-Control: no-cache' "$api$1"
-          }
-          metadata '' | jq -e '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"' >/dev/null
-          metadata '/git/ref/heads/main' | jq -e --arg rev "$GITHUB_SHA" '.object.sha==$rev' >/dev/null
-          metadata '/actions/artifacts?per_page=1' | jq -e '.total_count==0 and .artifacts==[]' >/dev/null
-          stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          test "$(realpath -e "$stage")" = "$stage"
-          test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
-          test "$(stat -c '%u:%a' "$stage")" = "$(id -u):700"
-          shopt -s nullglob dotglob
-          files=("$stage"/*)
-          test "${#files[@]}" = 1
-          file="$stage/frozen-pair.zip"
-          test "${files[0]}" = "$file"
-          test -f "$file" && test ! -L "$file" || exit 1
-          test "$(stat -c '%u:%a:%h:%s' "$file")" = "$(id -u):400:1:209334"
-          [[ "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
-          test "$(sha256sum "$file" | cut -d' ' -f1)" = "$ARCHIVE_DIGEST"
-          chmod 500 "$stage"
-          echo 'M183 locks outbound files 1 entries 2'
-      - name: Return the single verified public lock pair
-        if: ${{ success() && inputs.tier == 'return' && steps.gate.outcome == 'success' }}
-        id: send
-        timeout-minutes: 2
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          path: ${{ runner.temp }}/m183-${{ github.run_id }}-1/frozen-pair.zip
-          archive: false
-          if-no-files-found: error
-          include-hidden-files: false
-          retention-days: 1
-          overwrite: false
-      - name: Bind the return receipt
-        if: ${{ success() && inputs.tier == 'return' && steps.send.outcome == 'success' }}
-        timeout-minutes: 1
-        env:
-          ARTIFACT_ID: ${{ steps.send.outputs.artifact-id }}
-          ARCHIVE_DIGEST: ${{ steps.seal.outputs.digest }}
-          DIGEST: ${{ steps.send.outputs.artifact-digest }}
-        run: |
-          set -euo pipefail
-          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
-          test "${DIGEST#sha256:}" = "$ARCHIVE_DIGEST"
-          echo "M183 locks artifact $ARTIFACT_ID sha256 $ARCHIVE_DIGEST deletion pending"
-      - name: Verify return stage removal
-        env:
-          STAGE_ID: ${{ steps.reserve.outputs.identity }}
-        if: ${{ always() && inputs.tier == 'return' }}
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          test "$RUNNER_TEMP" = /home/runner/work/_temp
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]+$ ]]
-          stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          if [[ -d "$stage" && ! -L "$stage" ]]; then
-            test "$(realpath -e "$stage")" = "$stage"
-            [[ "$STAGE_ID" =~ ^[0-9]+:[0-9]+$ ]]
-            test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
-            test "$(stat -c %u "$stage")" = "$(id -u)"
-            chmod 700 "$stage"
-            file="$stage/frozen-pair.zip"
-            if [[ -f "$file" && ! -L "$file" ]]; then
-              test "$(stat -c '%u:%h' "$file")" = "$(id -u):1"
-              unlink "$file"
-            fi
-            rmdir "$stage"
-          fi
-          test ! -e "$stage"
-          test ! -L "$stage"
-          status=$(git status --porcelain=v1 --ignored)
-          test -z "$status"
-          echo 'M183 locks return stage absent'

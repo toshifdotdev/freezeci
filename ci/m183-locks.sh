@@ -7,7 +7,7 @@ test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.ym
 test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
 test "$RUNNER_ENVIRONMENT" = github-hosted
-case "$FREEZECI_M182_TIER" in locks|project|split) ;; *) exit 1 ;; esac
+case "$FREEZECI_M182_TIER" in locks|project|split|cohort) ;; *) exit 1 ;; esac
 test "$GITHUB_RUN_ATTEMPT" = 1
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 work="/tmp/freezeci-182-$GITHUB_RUN_ID"
@@ -50,4 +50,8 @@ sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- /bin/ba
 stop_relay
 trap - EXIT
 echo 'M183 locks relay stopped'
+if [[ "$rc" = 0 && "$FREEZECI_M182_TIER" = cohort ]]; then
+  /usr/bin/env -i PATH="$base" HOME="$work/home" TMPDIR="$work/tmp" \
+    "$node_bin" "$GITHUB_WORKSPACE/ci/m183-cohort.mts" 2>private-intake
+fi
 exit "$rc"
