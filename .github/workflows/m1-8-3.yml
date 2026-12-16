@@ -37,7 +37,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      github.run_number == '39' && inputs.public_return == 'PUBLIC-UI-111308' &&
+      github.run_number == '40' && inputs.public_return == 'PUBLIC-UI-111308' &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -86,11 +86,11 @@ jobs:
         run: |
           set -euo pipefail
           parent=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-          test "$parent" = 5a0b84641a0249a23ac5ad2477ca1780e65fe65b
+          test "$parent" = 6444a4343ac1513c476de9325cbbdbba23022e25
           test "$RUNNER_TEMP" = /home/runner/work/_temp
           test "$(realpath -e "$RUNNER_TEMP")" = "$RUNNER_TEMP"
           test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_RUN_NUMBER" = 39
+          test "$GITHUB_RUN_NUMBER" = 40
           [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]+$ ]]
           test ! -e "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
           test ! -L "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
@@ -199,12 +199,27 @@ jobs:
           exec 2>/dev/null
           api=https://api.github.com/repos/toshifdotdev/freezeci
           metadata() {
-            /usr/bin/curl -q --silent --fail --proto '=https' --max-time 18 \
-              --max-filesize 1048576 -H 'Cache-Control: no-cache' "$api$1"
+            local result status
+            result=$(/usr/bin/curl -q --silent --proto '=https' --max-time 18 \
+              --max-filesize 1048576 -H 'Cache-Control: no-cache' -H 'Accept: application/vnd.github+json' \
+              --user-agent 'FreezeCI-public-inventory' --write-out '%{http_code}' "$api$2") || {
+              echo "M183 locks $1 unavailable"
+              exit 1
+            }
+            status=${result: -3}
+            if [[ "$status" != 200 ]]; then
+              [[ "$status" =~ ^[0-9]{3}$ ]] && echo "M183 locks $1 http $status"
+              exit 1
+            fi
+            jq -se --arg rev "$GITHUB_SHA" "length==1 and (.[0] | ($3))" \
+              <<< "${result%???}" >/dev/null || {
+              echo "M183 locks $1 rejected"
+              exit 1
+            }
           }
-          metadata '' | jq -e '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"' >/dev/null
-          metadata '/git/ref/heads/main' | jq -e --arg rev "$GITHUB_SHA" '.object.sha==$rev' >/dev/null
-          metadata '/actions/artifacts?per_page=1' | jq -e '.total_count==0 and .artifacts==[]' >/dev/null
+          metadata repository '' '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"'
+          metadata revision '/git/ref/heads/main' '.object.sha==$rev'
+          metadata inventory '/actions/artifacts?per_page=1' '.total_count==0 and .artifacts==[]'
           stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
           test "$(realpath -e "$stage")" = "$stage"
           test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
