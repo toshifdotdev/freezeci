@@ -194,11 +194,21 @@ try {
       once(/^M183 styles regression [01] 1 [1-9]\d{0,6}$/, 2);
       once(/^M183 styles bytes /, 10);
       once(/^M183 styles usage /, 10);
+      const usage = '(?: \\d{1,7}){7}';
+      const masks = '(?: (?:[0-9]|1[0-5])){4}$';
+      for (const index of [0, 1, 2, 3, 4, 5]) {
+        const prefix = '^M183 styles usage ' + index + ' ';
+        if (index < 4) {
+          for (const kind of ['compat', 'paired'])
+            once(new RegExp(prefix + kind + usage + ' 0' + masks));
+        } else once(new RegExp(prefix + 'gallery' + usage + ' 12' + masks));
+      }
       once(/^M183 styles compare /, 9);
       once(/^M183 styles frames /, 9);
       once(/^M183 styles narrow /, 4);
+      const byte = '(?: (?:[0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5]))';
       for (const index of [1, 2, 3, 4])
-        once(new RegExp('^M183 styles narrow ' + index + '(?: \\d{1,2}){4}$'));
+        once(new RegExp('^M183 styles narrow ' + index + byte + '{4} [01] [01]$'));
       for (const kind of ['compat', 'paired', 'gallery']) {
         for (const index of kind === 'gallery' ? [5] : [1, 2, 3, 4]) {
           const scope = index + ' ' + kind + ' ';

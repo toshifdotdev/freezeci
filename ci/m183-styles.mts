@@ -227,6 +227,8 @@ type Point = {
   style: string;
   geometry: string;
   focus: string;
+  inputRegion?: string;
+  actionRegion?: string;
 };
 function assertNoCode(page: Page) {
   return page.evaluate(() => {
@@ -235,9 +237,25 @@ function assertNoCode(page: Page) {
   });
 }
 
-async function frame(page: Page) {
+type Clip = { x: number; y: number; width: number; height: number };
+async function frame(page: Page, clip?: Clip) {
   assert(await assertNoCode(page));
-  return sha(await page.screenshot({ animations: 'disabled', caret: 'hide' }));
+  return sha(await page.screenshot({ animations: 'disabled', caret: 'hide', clip }));
+}
+
+// Separate late clips, never a crop of the original sample. No scrolling for a missing region.
+async function focusRegion(page: Page, selector: string) {
+  const bounds = await page.locator(selector).boundingBox();
+  const viewport = page.viewportSize();
+  assert(bounds && viewport);
+  const x = Math.floor(bounds.x) - 6;
+  const y = Math.floor(bounds.y) - 6;
+  const width = Math.ceil(bounds.x + bounds.width) + 6 - x;
+  const height = Math.ceil(bounds.y + bounds.height) + 6 - y;
+  if (x < 0 || y < 0 || x + width > viewport.width || y + height > viewport.height) {
+    return undefined;
+  }
+  return frame(page, { x, y, width, height });
 }
 
 async function painted(page: Page) {
@@ -246,7 +264,7 @@ async function painted(page: Page) {
   );
 }
 
-async function capture(page: Page) {
+async function capture(page: Page, narrow = false): Promise<Point> {
   await page.evaluate(async () => {
     await document.fonts.ready;
     await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
@@ -298,7 +316,7 @@ async function capture(page: Page) {
   const settled = await frame(page);
   await painted(page);
   const repeated = await frame(page);
-  return {
+  const point: Point = {
     pixels,
     settled,
     repeated,
@@ -306,6 +324,29 @@ async function capture(page: Page) {
     geometry: sha(JSON.stringify(marks.geometry)),
     focus: sha(JSON.stringify(marks.focus)),
   };
+  if (narrow) {
+    const input = await focusRegion(page, '#pair-code');
+    const action = await focusRegion(page, 'button.action');
+    if (input) point.inputRegion = input;
+    if (action) point.actionRegion = action;
+  }
+  return point;
+}
+
+async function longHeading(page: Page) {
+  // Stress the existing flow only on the instrumented copy, after all interaction samples.
+  return page.getByRole('heading', { level: 1 }).evaluate((heading) => {
+    const original = Array.from(heading.childNodes);
+    const line = heading.getBoundingClientRect().height;
+    try {
+      heading.textContent = 'Synthetic diagnostic '.repeat(20) + 'W'.repeat(96);
+      const root = document.documentElement;
+      const taller = heading.getBoundingClientRect().height > line;
+      return { taller, overflow: root.scrollWidth > root.clientWidth };
+    } finally {
+      heading.replaceChildren(...original);
+    }
+  });
 }
 
 type Kind = 'compat' | 'paired' | 'gallery';
@@ -335,6 +376,8 @@ async function exercise(
   const coverage = new Map<string, Range[]>();
   const metrics: number[][] = [];
   let audits = 0;
+  let overflow = 0;
+  const transitions = [0, 0, 0];
   const issues = new Set<string>();
   for (const width of [1440, 768, 390, 320]) {
     const options = {
@@ -463,12 +506,13 @@ async function exercise(
       await page.emulateMedia({ colorScheme: 'dark' });
       points.push(await capture(page));
       const action = page.locator('button.action').first();
-      if (kind === 'paired' && width === 320) {
+      const narrow = kind === 'paired' && width === 320;
+      if (narrow) {
         // Preserve the exact original focus sequence as a distinct observation.
         await page.keyboard.press('Tab');
         await action.focus();
         await expect(action).toBeFocused();
-        scripted = await capture(page);
+        scripted = await capture(page, true);
         await page.keyboard.press('Shift+Tab');
         await expect(page.getByLabel('Pairing code', { exact: true })).toBeFocused();
       }
@@ -487,7 +531,7 @@ async function exercise(
           );
         }),
       );
-      points.push(await capture(page));
+      points.push(await capture(page, narrow));
       await action.hover();
       await page.mouse.down();
       points.push(await capture(page));
@@ -523,10 +567,28 @@ async function exercise(
       await probe.coverage.startCSSCoverage({ resetOnNavigation: false });
       await probe.goto(host.origin);
       if (kind === 'compat') await probe.getByRole('separator').waitFor();
+      const events = await probe.evaluateHandle(() => {
+        const seen = [false, false, false];
+        const types = ['transitionrun', 'transitionend', 'transitioncancel'];
+        types.forEach((type, i) => {
+          document.addEventListener(type, (event) => {
+            if (event.target instanceof Element && event.target.matches('button,#pair-code'))
+              seen[i] = true;
+          });
+        });
+        return seen;
+      });
       for (const name of ['Carbon', 'Frost', 'System']) {
         await probe.locator('label').filter({ hasText: name }).click();
         await expect(probe.locator('.compat')).toHaveAttribute('data-palette', name);
+        await painted(probe);
+        await probe.waitForTimeout(250);
       }
+      const seen = await events.jsonValue();
+      await events.dispose();
+      seen.forEach((present, i) => {
+        if (present) transitions[i]! |= 1 << (metrics.length - 1);
+      });
       const primary = probe.locator('button.action').first();
       await primary.focus();
       await primary.hover();
@@ -573,6 +635,9 @@ async function exercise(
       }
       await probe.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
       await probe.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+      const stress = await longHeading(probe);
+      assert(stress.taller);
+      if (stress.overflow) overflow |= 1 << (metrics.length - 1);
       assert.equal(await probe.locator('html').getAttribute('data-fault'), null);
       for (const entry of await probe.coverage.stopCSSCoverage()) {
         if (!entry.url.endsWith('.css')) continue;
@@ -637,6 +702,8 @@ async function exercise(
     used,
     ...parsed.metrics,
     audits,
+    overflow,
+    ...transitions,
   );
   return { points, worst, parsed, scripted };
 }
@@ -651,12 +718,22 @@ function compare(kind: Kind, index: number, base: Outcome, test: Outcome) {
     (key) => base.points.filter((p, i) => p[key] !== test.points[i]![key]).length,
   );
   if (kind === 'paired') {
-    const keys = ['pixels', 'settled', 'repeated', 'geometry', 'style', 'focus'] as const;
+    const keys = [
+      'pixels',
+      'settled',
+      'repeated',
+      'geometry',
+      'style',
+      'focus',
+      'inputRegion',
+      'actionRegion',
+    ] as const;
     const difference = (a: Point, b: Point) =>
       keys.reduce((bits, key, i) => bits | (Number(a[key] !== b[key]) << i), 0);
     assert(base.scripted && test.scripted);
     const left = base.points[3 * stride + 4]!;
     const right = test.points[3 * stride + 4]!;
+    const observed = [base.scripted, test.scripted, left, right];
     console.log(
       'M183 styles narrow',
       index,
@@ -664,6 +741,8 @@ function compare(kind: Kind, index: number, base: Outcome, test: Outcome) {
       difference(left, right),
       difference(base.scripted, left),
       difference(test.scripted, right),
+      Number(observed.every((p) => p.inputRegion)),
+      Number(observed.every((p) => p.actionRegion)),
     );
   }
   const delta = [1, 2, 3].map((i) => test.worst[i]! - base.worst[i]!);
