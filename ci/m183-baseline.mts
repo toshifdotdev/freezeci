@@ -25,6 +25,20 @@ assert.deepEqual(Object.keys(workflow.jobs), ['check']);
 const job = workflow.jobs.check;
 assert.equal(job['runs-on'], 'ubuntu-24.04');
 assert.equal(job['timeout-minutes'], 60);
+assert.deepEqual(workflow.concurrency, { group: 'm18-qualification', 'cancel-in-progress': false });
+assert(
+  job.if.includes("github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha"),
+);
+assert(job.if.includes('github.actor_id == github.repository_owner_id'));
+assert(job.if.includes("github.ref == 'refs/heads/main'"));
+assert(job.if.includes("inputs.tier == 'locks' && !inputs.live"));
+const compare = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m183-locks.sh');
+assert.equal(compare.length, 1);
+assert.equal(compare[0].if, "${{ inputs.tier == 'locks' && !inputs.live }}");
+for (const step of job.steps) {
+  if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))
+    assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");
+}
 assert.equal(workflow.on.workflow_dispatch.inputs.approve.default, false);
 assert.equal(workflow.on.workflow_dispatch.inputs.live.default, false);
 assert.deepEqual(

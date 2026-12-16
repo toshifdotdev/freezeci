@@ -23,7 +23,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live]
+        options: [live, locks]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -39,7 +39,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      inputs.tier == 'live' && inputs.live &&
+      ((inputs.tier == 'live' && inputs.live) || (inputs.tier == 'locks' && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -104,10 +104,16 @@ jobs:
           tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
+      - name: Compare disposable lockfiles
+        if: ${{ inputs.tier == 'locks' && !inputs.live }}
+        timeout-minutes: 20
+        run: bash ci/m183-locks.sh
       - name: Acquire frozen dependencies and check the public inventory
+        if: ${{ inputs.live }}
         timeout-minutes: 4
         run: bash ci/m182-run.sh acquire
       - name: Prepare disposable test services
+        if: ${{ inputs.live }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -131,16 +137,18 @@ jobs:
           trap - EXIT
           test ! -e "$config"
       - name: Offline build, contracts, graph, export and verified package
+        if: ${{ inputs.live }}
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
       - name: Serial regression, installed consumers and mutation
+        if: ${{ inputs.live }}
         id: suite
         timeout-minutes: 7
         run: bash ci/m182-run.sh suite
       - name: Clean Chromium, accessibility and network faults
         id: browser
-        if: ${{ success() && inputs.tier != 'fast' }}
+        if: ${{ success() && inputs.live }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh browser
       - name: Prepare pinned synthetic services
