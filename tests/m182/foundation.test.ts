@@ -12,7 +12,7 @@ import { Refused, type Client } from '../../apps/local-ui/src/client.ts';
 import { appearance, row } from './fixture.ts';
 import type { Wire } from '../../apps/local-ui/dist/descriptor.js';
 
-function fixture() {
+function fixture(saveBarrier?: Promise<void>) {
   const token = 'a'.repeat(64);
   const cap: Wire['Capabilities'] = {
     reason: 'ready',
@@ -55,6 +55,7 @@ function fixture() {
     })),
     save: vi.fn<Client['save']>(async (_, draft) => {
       saved = { ...saved, values: draft.values, revision: 'c'.repeat(64), source: 'saved' };
+      if (saveBarrier) await saveBarrier;
       return structuredClone(saved);
     }),
     ensure: vi.fn<Client['ensure']>(),
@@ -218,7 +219,11 @@ it('E0 isolates two tabs and clears a dirty draft, selection and pending work on
   expect(() => ui.current()).toThrow(Refused);
 });
 it('E0 validates locally first, confirms one normalized preview and consumes it once', async () => {
-  const { ui, draft, context, client, values, cap } = fixture();
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const { ui, draft, context, client, values, cap } = fixture(barrier);
   await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
   await expect(ui.save()).rejects.toMatchObject({ status: 409 });
   expect(() => ui.preview(values)).toThrow(Refused);
@@ -231,6 +236,7 @@ it('E0 validates locally first, confirms one normalized preview and consumes it 
   const save = ui.save();
   await expect(ui.validate()).rejects.toMatchObject({ status: 429 });
   expect(() => ui.discard()).toThrow(Refused);
+  release();
   expect((await save).values).toEqual(values);
   expect(client.save).toHaveBeenCalledExactlyOnceWith(
     cap.target,
