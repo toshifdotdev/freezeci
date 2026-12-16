@@ -1,14 +1,14 @@
 import createClient from 'openapi-fetch';
 import type { paths } from '../dist/protocol.js';
-import { descriptor } from '../dist/descriptor.js';
-import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import {
-  accepts,
-  decode,
+  descriptor,
+  type Wire,
+  parse,
+  negotiate,
   instruction,
   reasons,
   transcript,
-} from '@freezeci/contracts/local-web/v1/codec';
+} from '../dist/descriptor.js';
 
 export class Refused extends Error {
   readonly status: number;
@@ -53,9 +53,10 @@ async function read<K extends keyof Wire>(res: Response, key: K) {
   // A complete invalid document is a protocol failure. Do not confuse it
   // with a disrupted acknowledgement during the stream read above.
   try {
-    const parsed = decode(data, limit);
-    check(accepts(descriptor.schemas[key], parsed));
-    return parsed as Wire[K];
+    if (key !== 'Version') return parse(key, data, limit);
+    const version = negotiate(data);
+    check(version);
+    return version as Wire[K];
   } catch {
     throw new Refused(0);
   }
@@ -274,7 +275,6 @@ export function channel(signal: AbortSignal) {
     async pair(code: string) {
       check(!secret && !session && /^[0-9a-f]{32}$/.test(code));
       const v = await take(api.GET('/local/v1/version', request()), 'Version');
-      check(JSON.stringify(build) === JSON.stringify(v.build));
       challenge = v.challenge;
       const pair = (await crypto.subtle.generateKey({ name: 'Ed25519' }, false, [
         'sign',

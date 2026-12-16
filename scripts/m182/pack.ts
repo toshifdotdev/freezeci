@@ -13,6 +13,7 @@ import {
   readdirSync,
 } from 'node:fs';
 import { parse } from 'yaml';
+import { verify } from './browser.ts';
 import { hostDescriptor } from './spec.ts';
 import { snapshot, sha } from '../m18/assets.ts';
 
@@ -20,7 +21,9 @@ assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
 assert.equal(process.platform, 'linux');
 assert.equal(process.arch, 'x64');
 assert.equal(process.version, 'v22.23.2');
-const { build: identity } = hostDescriptor(process.env.GITHUB_SHA ?? '');
+const descriptor = hostDescriptor(process.env.GITHUB_SHA ?? '');
+const { build: identity } = descriptor;
+const closure = await verify(descriptor);
 const root = resolve('apps/local-api');
 const dir = resolve('.m18');
 const result = await build({
@@ -82,7 +85,14 @@ for (const [name, version] of Object.entries(clientPackage.dependencies)) {
   assert(lock.packages[name + '@' + version]?.resolution.integrity);
   sources.add(at);
 }
-const notices: string[] = [];
+const notices: string[] = [
+  JSON.stringify({
+    schema: 'freezeci.pair/1',
+    build: identity,
+    closure,
+    lock: sha(readFileSync('pnpm-lock.yaml')),
+  }),
+];
 for (const source of [...sources].sort()) {
   const p = JSON.parse(readFileSync(join(source, 'package.json'), 'utf8'));
   notices.push(p.name + '@' + p.version + ' ' + JSON.stringify(p.license));

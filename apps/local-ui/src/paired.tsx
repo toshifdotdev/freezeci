@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button } from '@heroui/react/button';
-import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
+import type { Wire } from '../dist/descriptor.js';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
 

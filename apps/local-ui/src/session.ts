@@ -1,4 +1,4 @@
-import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
+import type { Wire } from '../dist/descriptor.js';
 import { channel, Refused } from './client.ts';
 import { consume, Gap, jitter, reconnect } from './events.ts';
 

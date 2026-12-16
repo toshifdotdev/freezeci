@@ -144,3 +144,37 @@ export function accepts(shape: Shape, x: unknown): boolean {
       return false;
   }
 }
+
+// A generated entry binds public schema data to this canonical implementation.
+// Input is decoded before mapping so duplicate keys cannot be silently collapsed.
+export function bindWire(
+  descriptor: { build: Record<string, unknown>; schemas: Record<string, Shape> },
+  versionLimit: number,
+) {
+  function checked(name: string, value: unknown) {
+    if (!Object.hasOwn(descriptor.schemas, name) || !accepts(descriptor.schemas[name]!, value))
+      throw Error('invalid');
+  }
+  function parse(name: string, bytes: Uint8Array, max: number) {
+    const value = decode(bytes, max);
+    checked(name, value);
+    return value;
+  }
+  function encode(name: string, value: unknown, max: number) {
+    checked(name, value);
+    const bytes = new TextEncoder().encode(JSON.stringify(value));
+    parse(name, bytes, max);
+    return bytes;
+  }
+  function negotiate(bytes: Uint8Array) {
+    try {
+      const value = parse('Version', bytes, versionLimit) as { build: Record<string, unknown> };
+      return Object.entries(descriptor.build).every(([k, v]) => value.build[k] === v)
+        ? value
+        : null;
+    } catch {
+      return null;
+    }
+  }
+  return { parse, encode, negotiate };
+}

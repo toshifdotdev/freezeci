@@ -69,7 +69,7 @@ function setup() {
     if (path === '/local/v1/version')
       return reply(req, {
         schema: 'freezeci.local-web.version/1',
-        build: descriptor.build,
+        build: Object.fromEntries(Object.entries(descriptor.build).reverse()),
         challenge: key(8),
       });
     expect(req.headers.get('x-freezeci-proof')).toMatch(/^[0-9a-f]{128}$/);

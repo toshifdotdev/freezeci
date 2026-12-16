@@ -1,4 +1,4 @@
-import { versionLimit } from '@freezeci/contracts/local-web/v1';
+import { versionLimit } from '../dist/limit.js';
 import { Compatibility } from '../src/compatibility';
 
 // Only the numeric limit crosses the export boundary. The data-free page

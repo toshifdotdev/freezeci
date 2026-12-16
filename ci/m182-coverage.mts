@@ -411,7 +411,14 @@ async function exerciseOffline() {
   write(
     config,
     "import {readFileSync} from 'node:fs';const paths=new Map(" +
-      JSON.stringify([...nodes]) +
+      JSON.stringify([
+        ...nodes,
+        ...['local-web/v1/codec', 'v1/json', 'v1/errors'].map((name) => {
+          const instrumented = nodes.get(resolve('packages/contracts/src/' + name + '.ts'));
+          assert(instrumented);
+          return [resolve('apps/local-ui/dist/wire/' + name + '.js'), instrumented];
+        }),
+      ]) +
       ');\n' +
       "export default {test:{include:['tests/**/*.test.ts'],exclude:['tests/integration/**'],testTimeout:90000,hookTimeout:90000}," +
       "plugins:[{name:'measure-typescript',enforce:'pre',transform(code,id){const path=paths.get(id);return path?readFileSync(path,'utf8'):null}}]};",

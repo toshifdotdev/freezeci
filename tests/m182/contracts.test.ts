@@ -9,6 +9,7 @@ import {
   reasons,
   transcript,
 } from '@freezeci/contracts/local-web/v1/codec';
+import * as browser from '../../apps/local-ui/dist/descriptor.js';
 import { protocol, hostDescriptor, operations } from '../../scripts/m182/spec.ts';
 import type { paths, components } from '../../apps/local-ui/dist/protocol.js';
 import { randomUUID } from 'node:crypto';
@@ -126,8 +127,19 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
     '{"a":',
     'true false',
     '['.repeat(13) + '0' + ']'.repeat(13),
-  ])
+  ]) {
     expect(() => decode(raw(invalid), 16384)).toThrow();
+    expect(() => browser.decode(raw(invalid), 16384)).toThrow();
+  }
+  expect(() => browser.decode(Uint8Array.of(255), 2)).toThrow();
+  const local = { ...vectors.Version, build: browser.descriptor.build };
+  for (const spelling of ['challenge', 'chall\\u0065nge']) {
+    const duplicate = raw(
+      '{"' + spelling + '":"' + local.challenge + '",' + JSON.stringify(local).slice(1),
+    );
+    expect(() => decode(duplicate, 1024)).toThrow();
+    expect(browser.negotiate(duplicate)).toBeNull();
+  }
   let invalidBytes: unknown;
   try {
     decode(Uint8Array.of(255), 2);
@@ -143,6 +155,7 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
   for (const size of [1024, 2048, 16384, 65536, 262144]) {
     for (const delta of [-1, 0]) expect(decode(raw('0'.padEnd(size + delta)), size)).toBe(0);
     expect(() => decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
+    expect(() => browser.decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
   }
 });
 it('Q2 validates server DTOs and generated browser rules against identical adversarial vectors', () => {
@@ -150,6 +163,26 @@ it('Q2 validates server DTOs and generated browser rules against identical adver
     const value = vectors[name],
       schema = descriptor.schemas[name];
     expect(dto[name].parse(value)).toEqual(value);
+    expect(browser.operations).toEqual(operations);
+    const local = { ...vectors.Version, build: browser.descriptor.build };
+    expect(browser.negotiate(browser.encode('Version', local, 1024))).toEqual(local);
+    expect(browser.negotiate(raw('false'))).toBeNull();
+    expect(
+      browser.negotiate(
+        raw(
+          JSON.stringify({
+            ...local,
+            build: {
+              ...local.build,
+              contract: key === local.build.contract ? 'b'.repeat(64) : key,
+            },
+          }),
+        ),
+      ),
+    ).toBeNull();
+    expect(browser.descriptor.schemas[name]).toEqual(schema);
+    expect(dto[name].parse(decode(browser.encode(name, value, 262144), 262144))).toEqual(value);
+    expect(browser.parse(name, raw(JSON.stringify(dto[name].parse(value))), 262144)).toEqual(value);
     expect(accepts(schema, decode(raw(JSON.stringify(value)), 262144))).toBe(true);
     fc.assert(
       fc.property(fc.uuid(), fc.jsonValue(), (field, bad) => {
@@ -163,6 +196,8 @@ it('Q2 validates server DTOs and generated browser rules against identical adver
       delete copy[field];
       expect(dto[name].safeParse(copy).success).toBe(false);
       expect(accepts(schema, copy)).toBe(false);
+      expect(() => browser.parse(name, raw(JSON.stringify(copy)), 262144)).toThrow('invalid');
+      expect(() => browser.encode(name, copy as Wire[typeof name], 262144)).toThrow('invalid');
     }
   }
   for (const value of [

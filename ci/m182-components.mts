@@ -57,11 +57,16 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             setup(build) {
               build.onLoad({ filter: /\.[tj]sx?$/ }, ({ path }) => {
                 const name = path
+                  .replace('/apps/local-ui/dist/wire/', '/packages/contracts/src/')
                   .replace('/packages/contracts/dist/', '/packages/contracts/src/')
                   .replace(/\.js$/, '.ts');
                 const contents = sources.get(name);
                 if (contents) return { contents, loader: 'js' };
-                if (path.includes('/packages/contracts/dist/')) throw Error('unmapped dependency');
+                if (
+                  path.includes('/packages/contracts/dist/') ||
+                  path.includes('/apps/local-ui/dist/wire/')
+                )
+                  throw Error('unmapped dependency');
               });
             },
           },

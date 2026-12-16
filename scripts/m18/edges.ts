@@ -7,38 +7,16 @@ import ts from 'typescript';
 // points require an explicit inventory change and an impact review.
 const edges = new Map<string, string[]>([
   ['app/layout.tsx', ['react', 'geist/font/sans', 'geist/font/mono', './shell.css']],
-  ['app/page.tsx', ['../src/compatibility', '@freezeci/contracts/local-web/v1']],
+  ['app/page.tsx', ['../src/compatibility', '../dist/limit.js']],
   ['src/assets.d.ts', []],
   ['app/pair/page.tsx', ['../../src/paired']],
   [
     'src/paired.tsx',
-    [
-      'react',
-      '@heroui/react/button',
-      '@freezeci/contracts/local-web/v1/protected',
-      './client',
-      './session',
-    ],
+    ['react', '@heroui/react/button', '../dist/descriptor.js', './client', './session'],
   ],
-  ['src/session.ts', ['@freezeci/contracts/local-web/v1/protected', './client.ts', './events.ts']],
-  [
-    'src/events.ts',
-    [
-      '@freezeci/contracts/local-web/v1/protected',
-      '@freezeci/contracts/local-web/v1/codec',
-      '../dist/descriptor.js',
-    ],
-  ],
-  [
-    'src/client.ts',
-    [
-      'openapi-fetch',
-      '../dist/protocol.js',
-      '../dist/descriptor.js',
-      '@freezeci/contracts/local-web/v1/protected',
-      '@freezeci/contracts/local-web/v1/codec',
-    ],
-  ],
+  ['src/session.ts', ['../dist/descriptor.js', './client.ts', './events.ts']],
+  ['src/events.ts', ['../dist/descriptor.js']],
+  ['src/client.ts', ['openapi-fetch', '../dist/protocol.js', '../dist/descriptor.js']],
   [
     'src/compatibility.tsx',
     ['react', '@heroui/react/button', 'react-resizable-panels', './detail'],
