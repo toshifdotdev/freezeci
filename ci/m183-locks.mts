@@ -349,7 +349,7 @@ function report(tag: string, current: Facts, base: Facts) {
 
 // Reconstruct the exact retained snapshots. A provider supplied only by the
 // other workspace disappears from peer suffixes and its optional edges.
-function projectedSnapshots(ids: string[], layout: Layout) {
+function projectedSnapshots(ids: string[], layout: Layout, importers: Facts['importers']) {
   const absent = (
     layout === 'core'
       ? ['jiti@2.7.0']
@@ -358,7 +358,12 @@ function projectedSnapshots(ids: string[], layout: Layout) {
         : []
   ).filter((key) => !ids.includes(key));
   const prune = (key: string) => absent.reduce((s, id) => s.replaceAll('(' + id + ')', ''), key);
-  const expected = new Map<string, unknown>();
+  type Snapshot = {
+    dependencies?: Record<string, string>;
+    optionalDependencies?: Record<string, string>;
+    optional?: true;
+  };
+  const expected = new Map<string, Snapshot>();
   let adjusted = 0;
   for (const key of Object.keys(lock.snapshots)) {
     const id = key.split('(')[0]!;
@@ -382,6 +387,44 @@ function projectedSnapshots(ids: string[], layout: Layout) {
     expected.set(target, record);
   }
   assert.equal(expected.size, ids.length);
+  // A previously mandatory identity can be reachable only through optional
+  // edges after removing an importer. Derive both sets from the expected graph.
+  function reachable(optional: boolean) {
+    const seen = new Set<string>();
+    for (const group of Object.values<Record<string, Record<string, { version: string }>>>(
+      importers,
+    )) {
+      for (const deps of [group.dependencies, group.devDependencies])
+        for (const [name, ref] of Object.entries(deps ?? {}))
+          if (!ref.version.startsWith('link:')) seen.add(name + '@' + ref.version);
+    }
+    for (const key of seen) {
+      const record = expected.get(key);
+      assert(record);
+      for (const edges of [record.dependencies, optional ? record.optionalDependencies : undefined])
+        for (const [name, version] of Object.entries(edges ?? {})) seen.add(name + '@' + version);
+    }
+    return seen;
+  }
+  assert.equal(reachable(true).size, expected.size);
+  const required = reachable(false);
+  const optionalOnly: number[] = [];
+  for (const [key, value] of expected) {
+    if (required.has(key)) assert(!value.optional);
+    else if (!value.optional) {
+      value.optional = true;
+      optionalOnly.push(control.ids.indexOf(key.split('(')[0]!));
+    }
+  }
+  assert(optionalOnly.length <= 12);
+  console.log(
+    'M183 locks reach',
+    layout,
+    required.size,
+    expected.size - required.size,
+    optionalOnly.length,
+    ...optionalOnly,
+  );
   return { expected, adjusted };
 }
 
@@ -417,14 +460,24 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
       assert(current.bytes <= 150000);
       const doc = yaml(raw);
       for (const key of current.ids) assert.deepEqual(doc.packages[key], lock.packages[key]);
-      const { expected, adjusted } = projectedSnapshots(current.ids, layout);
+      const { expected, adjusted } = projectedSnapshots(current.ids, layout, current.importers);
       console.log('M183 locks optional', tag, adjusted);
       assert.equal(Object.keys(doc.snapshots).length, expected.size);
       let missing = 0,
         changed = 0;
       for (const [key, value] of Object.entries(doc.snapshots)) {
         if (!expected.has(key)) missing++;
-        else if (!isDeepStrictEqual(value, expected.get(key))) changed++;
+        else if (!isDeepStrictEqual(value, expected.get(key))) {
+          if (changed < 4)
+            console.log(
+              'M183 locks mismatch',
+              tag,
+              control.ids.indexOf(key.split('(')[0]!),
+              Number(expected.get(key)?.optional === true),
+              Number(doc.snapshots[key].optional === true),
+            );
+          changed++;
+        }
       }
       console.log('M183 locks contexts', tag, missing, changed, current.digest);
       assert.equal(missing + changed, 0);
