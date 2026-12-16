@@ -110,6 +110,58 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it('E0 scopes display and overview services to the paired tab and releases hint listeners on change', async () => {
+  const previous = globalThis.BroadcastChannel;
+  const close = vi.fn(),
+    postMessage = vi.fn();
+  const broadcast = {
+    onmessage: undefined as undefined | ((e: { data: string }) => void),
+    close,
+    postMessage,
+  };
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class {
+      constructor() {
+        return broadcast;
+      }
+    },
+  );
+  const { ui, port, caps } = create();
+  try {
+    expect(() => ui.access()).toThrow(wire.Refused);
+    await ui.pair('synthetic');
+    ui.offline();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(port.renew).toHaveBeenCalledTimes(2);
+    const first = ui.access();
+    expect(ui.access()).toBe(first);
+    expect(first.current()).toBe('C02');
+    broadcast.onmessage!({ data: 'changed' });
+    expect(postMessage).not.toHaveBeenCalled();
+    port.renew.mockResolvedValueOnce({ ...caps, reason: 'hold', canPin: false });
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(close).toHaveBeenCalledOnce();
+    expect(() => first.current()).toThrow(wire.Refused);
+    expect(ui.access()).not.toBe(first);
+    await ui.close();
+    expect(close).toHaveBeenCalledTimes(2);
+    const expired = create();
+    await expired.ui.pair('synthetic');
+    expired.port.ensure.mockImplementation(() => {
+      throw new wire.Refused(401);
+    });
+    expect(() => expired.ui.access()).toThrow(wire.Refused);
+    expect(expired.mask).toHaveBeenCalledOnce();
+    expect(expired.reset).toHaveBeenCalledOnce();
+    expired.ui.stop();
+    expect(() => ui.access()).toThrow(wire.Refused);
+  } finally {
+    ui.stop();
+    vi.stubGlobal('BroadcastChannel', previous);
+  }
+});
 it('Q7 clears an expired live record once and ignores a later timeout on a superseded subscription', async () => {
   const { ui, port, item, received, last, reset } = create();
   const first = new AbortController(),
@@ -589,9 +641,22 @@ it('Q4 masks rotated views, ignores late reads and fails closed on lease renewal
   const { port, caps, ui, mask, last, reset, received } = create();
   await ui.pair('synthetic');
   const next = { ...caps, epoch: '9'.repeat(64), reason: 'hold' as const, canPin: false };
-  port.renew.mockResolvedValueOnce(next);
-  port.epoch.mockReturnValue(next.epoch);
+  let resume!: (c: Wire['Capabilities']) => void;
+  port.renew.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resume = resolve;
+      }),
+  );
   await vi.advanceTimersByTimeAsync(1600);
+  await ui.refresh();
+  const latest = row();
+  port.list.mockResolvedValueOnce({ items: [latest], next: null });
+  port.epoch.mockReturnValue(next.epoch);
+  resume(next);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(last().page.items).toEqual([latest]);
+  expect(last().message).toContain('Activity refreshed');
   expect(mask).toHaveBeenCalledOnce();
   expect(last()).toMatchObject({ epoch: next.epoch, reason: 'hold', selected: null, plan: null });
   expect(ui.alive(caps.epoch)).toBe(false);

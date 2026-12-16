@@ -180,7 +180,7 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
     code: 'FZ-CFG',
     exit: 2,
   });
-  for (const size of [1024, 2048, 16384, 65536, 262144]) {
+  for (const size of [1024, 2048, 8192, 16384, 32768, 65536, 262144]) {
     for (const delta of [-1, 0]) expect(decode(raw('0'.padEnd(size + delta)), size)).toBe(0);
     expect(() => decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
     expect(() => browser.decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
@@ -252,6 +252,11 @@ it('Q3 binds every signed transcript component without delimiter ambiguity', () 
     views: '',
   };
   const original = transcript(context);
+  expect(transcript({ ...context, scope: '' })).toBe(original);
+  expect(transcript({ ...context, scope: key })).not.toBe(original);
+  expect(browser.transcript({ ...context, scope: key })).toBe(
+    transcript({ ...context, scope: key }),
+  );
   for (const field of Object.keys(context))
     expect(transcript({ ...context, [field]: 'test|1' })).not.toBe(original);
 });

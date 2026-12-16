@@ -269,17 +269,22 @@ export function Paired() {
     const changed = () => {
       if (!trusted()) hide();
     };
+    const offline = () => scope.current?.offline();
     const workers = navigator.serviceWorker;
     document.addEventListener('visibilitychange', changed);
     document.addEventListener('freeze', hide);
     window.addEventListener('pagehide', hide);
-    window.addEventListener('offline', hide);
+    window.addEventListener('popstate', hide);
+    window.addEventListener('hashchange', hide);
+    window.addEventListener('offline', offline);
     workers?.addEventListener('controllerchange', hide);
     return () => {
       document.removeEventListener('visibilitychange', changed);
       document.removeEventListener('freeze', hide);
       window.removeEventListener('pagehide', hide);
-      window.removeEventListener('offline', hide);
+      window.removeEventListener('popstate', hide);
+      window.removeEventListener('hashchange', hide);
+      window.removeEventListener('offline', offline);
       workers?.removeEventListener('controllerchange', hide);
       scope.current?.stop();
     };
@@ -325,7 +330,14 @@ export function Paired() {
   }
   return (
     <div className="compat paired" data-palette={palette}>
-      <a className="skip" href="#main">
+      <a
+        className="skip"
+        href="#main"
+        onClick={(event) => {
+          event.preventDefault();
+          main.current?.focus();
+        }}
+      >
         Skip to main
       </a>
       <div className="frame">

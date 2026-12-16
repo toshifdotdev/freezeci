@@ -11,6 +11,7 @@
     "apps/local-api/src/sessions.ts",
     "apps/local-ui/src/client.ts",
     "apps/local-ui/src/events.ts",
+    "apps/local-ui/src/foundation.ts",
     "apps/local-ui/src/session.ts",
     "packages/contracts/src/local-web/v1/codec.ts",
     "packages/contracts/src/local-web/v1/index.ts",

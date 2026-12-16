@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   existsSync,
@@ -169,20 +169,13 @@ negotiate(new TextEncoder().encode('{"challenge":"'+version.challenge+'",'+JSON.
     stdio: 'pipe' as const,
     env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
   };
-  try {
-    execFileSync(
-      process.execPath,
-      [
-        resolve('node_modules/typescript/bin/tsc'),
-        '--project',
-        'tsconfig.json',
-        '--pretty',
-        'false',
-      ],
-      options,
-    );
-  } catch (error) {
-    const output = (error as { stdout?: Buffer }).stdout?.toString('utf8') ?? '';
+  const compile = spawnSync(
+    process.execPath,
+    [resolve('node_modules/typescript/bin/tsc'), '--project', 'tsconfig.json', '--pretty', 'false'],
+    options,
+  );
+  if (compile.error || compile.signal || compile.status !== 0) {
+    const output = compile.stdout?.toString('utf8') ?? '';
     for (const match of Array.from(
       output.matchAll(/(?:^|\n)(?:([a-zA-Z0-9./_-]+)\((\d{1,5}),\d+\): )?error (TS\d{3,6})/g),
     ).slice(0, 6)) {

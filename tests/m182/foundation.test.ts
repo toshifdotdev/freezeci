@@ -1,0 +1,319 @@
+import { it, expect, vi } from 'vitest';
+import {
+  workspace,
+  destinations,
+  commands,
+  shortcut,
+  connection,
+  problem,
+  boundary,
+} from '../../apps/local-ui/src/foundation.ts';
+import { Refused, type Client } from '../../apps/local-ui/src/client.ts';
+import { appearance, row } from './fixture.ts';
+import type { Wire } from '../../apps/local-ui/dist/descriptor.js';
+
+function fixture() {
+  const token = 'a'.repeat(64);
+  const cap: Wire['Capabilities'] = {
+    reason: 'ready',
+    canPin: true,
+    project: 'checkout',
+    target: token,
+    epoch: 'b'.repeat(64),
+    views: [],
+    now: 1,
+    expires: 10000,
+    idleUntil: 9000,
+    leaseMs: 5000,
+    nonces: [token],
+  };
+  const project = {
+    source: 'paired',
+    scope: token,
+    project: cap.project,
+    epoch: cap.epoch,
+    checkedAt: 1,
+  } as const;
+  const summary: Wire['Overview'] = {
+    ...project,
+    health: 'ready',
+    reason: cap.reason,
+    disk: { source: 'none', checkedAt: 1, status: 'unknown', reason: 'not-inspected' },
+    activity: { source: 'receipts', checkedAt: 1, observed: 0, more: false },
+  };
+  const current = appearance();
+  let saved = current;
+  const values = { ...current.values, theme: 'Carbon' as const };
+  const client = {
+    projects: vi.fn<Client['projects']>().mockResolvedValue(project),
+    overview: vi.fn<Client['overview']>().mockResolvedValue(summary),
+    preferences: vi.fn<Client['preferences']>(async () => structuredClone(saved)),
+    validate: vi.fn<Client['validate']>(async (_, draft) => ({
+      ...draft,
+      validation: token,
+      changed: ['theme'],
+    })),
+    save: vi.fn<Client['save']>(async (_, draft) => {
+      saved = { ...saved, values: draft.values, revision: 'c'.repeat(64), source: 'saved' };
+      return structuredClone(saved);
+    }),
+    ensure: vi.fn<Client['ensure']>(),
+    epoch: vi.fn(() => cap.epoch),
+    deadline: vi.fn(() => 5000),
+  };
+  const context = {
+    client,
+    clock: vi.fn(() => 10),
+    mask: vi.fn(),
+    lost: vi.fn(),
+    pause: vi.fn(async () => {}),
+    hint: vi.fn(),
+  };
+  const ui = workspace(context, cap);
+  const draft = async () => {
+    await ui.preferences();
+    ui.preview(values);
+  };
+  return { context, ui, cap, project, summary, current, values, client, draft };
+}
+
+it('E0 keeps all reserved routes inert and never grants a write through navigation', () => {
+  const { ui, cap, client } = fixture();
+  expect(new Set(Object.values(destinations)).size).toBe(15);
+  expect(Object.values(destinations).every((path) => /^\/[a-z]+\/$/.test(path))).toBe(true);
+  expect(ui.current()).toBe('C02');
+  expect(ui.select('preferences')).toMatchObject({ purpose: 'read', page: 'C15' });
+  expect(ui.current()).toBe('C15');
+  expect(ui.select('pin').purpose).toBe('review');
+  expect(ui.select('cancel', { ...row(), cancellable: true }).purpose).toBe('review');
+  expect(ui.select('reconcile', { ...row(), recoverable: true }).purpose).toBe('review');
+  expect(
+    commands({ ...cap, reason: 'hold', canPin: false }).find((c) => c.id === 'pin'),
+  ).toMatchObject({ enabled: false, reason: 'hold' });
+  expect(() => ui.select('cancel')).toThrow(Refused);
+  expect(() => ui.select('/settings/?id=x' as 'pin')).toThrow(Refused);
+  expect(client.save).not.toHaveBeenCalled();
+  expect(client.validate).not.toHaveBeenCalled();
+  expect(ui.matches(cap)).toBe(true);
+  for (const change of [
+    { project: 'reservation' as const },
+    { epoch: 'x' },
+    { target: 'y' },
+    { reason: 'hold' as const },
+    { canPin: false },
+  ])
+    expect(ui.matches({ ...cap, ...change })).toBe(false);
+});
+it('E0 suppresses shortcuts in editors, composition and competing chords', () => {
+  const key = {
+    key: 'K',
+    ctrlKey: true,
+    metaKey: false,
+    shiftKey: false,
+    altKey: false,
+    repeat: false,
+    defaultPrevented: false,
+    isComposing: false,
+  };
+  expect(shortcut(key, false, 'k')).toBe(true);
+  expect(shortcut({ ...key, ctrlKey: false, metaKey: true }, false, 'k')).toBe(true);
+  expect(shortcut(key, true, 'k')).toBe(false);
+  for (const invalid of [null, '', 'ab', 'j']) expect(shortcut(key, false, invalid)).toBe(false);
+  for (const option of [
+    'metaKey',
+    'shiftKey',
+    'altKey',
+    'repeat',
+    'defaultPrevented',
+    'isComposing',
+  ])
+    expect(shortcut({ ...key, [option]: true }, false, 'k')).toBe(false);
+});
+it('E0 separates internet reports, loopback state and bounded failures', () => {
+  expect(connection('paired', false)).toEqual({ host: 'paired', internet: 'reported-offline' });
+  expect(connection('unreachable', true).internet).toBe('reported-online');
+  expect(connection('expired', undefined).internet).toBe('unknown');
+  for (const [code, reason] of [
+    [401, 'expired'],
+    [403, 'denied'],
+    [404, 'denied'],
+    [409, 'changed'],
+    [429, 'busy'],
+    [503, 'unavailable'],
+    [0, 'incompatible'],
+  ] as const)
+    expect(problem(new Refused(code))).toBe(reason);
+  for (const err of [new Refused(503), new Refused(0), Error()])
+    expect(problem(err, true)).toBe('unknown-write');
+  const state = boundary();
+  state.record('page', new TypeError());
+  state.record('page', new Refused(403));
+  state.record('feature', new Refused(404));
+  state.record('component', Error());
+  expect(state.failure('page')).toBe('unreachable');
+  expect(state.failure('feature')).toBe('denied');
+  expect(state.failure('component')).toBe('interrupted');
+  state.recovered('feature');
+  expect(state.failure('feature')).toBeUndefined();
+  expect(state.failure('component')).toBe('interrupted');
+  state.clear();
+  expect(state.failure('page')).toBeUndefined();
+});
+it('E0 aborts superseded reads, rejects late responses and expires without a retry', async () => {
+  const { ui, client, project, context, summary } = fixture();
+  let release!: (v: typeof summary) => void;
+  client.overview.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        release = resolve;
+      }),
+  );
+  const stale = ui.overview();
+  expect(await ui.projects()).toEqual(project);
+  expect(client.overview.mock.calls[0]![1]?.aborted).toBe(true);
+  release(summary);
+  await expect(stale).rejects.toMatchObject({ name: 'AbortError' });
+  client.overview.mockRejectedValue(new Refused(429));
+  await expect(ui.overview()).rejects.toMatchObject({ status: 429 });
+  expect(context.pause).toHaveBeenCalledTimes(2);
+  expect(ui.failure('page')).toBe('busy');
+  client.overview.mockResolvedValueOnce(summary);
+  expect(await ui.overview()).toEqual(summary);
+  expect(ui.failure('page')).toBeUndefined();
+  context.clock.mockReturnValue(4999);
+  await expect(ui.overview()).rejects.toMatchObject({ status: 429 });
+  expect(context.pause).toHaveBeenCalledTimes(2);
+  context.clock.mockReturnValue(5000);
+  expect(() => ui.current()).toThrow(Refused);
+  expect(context.mask).toHaveBeenCalledTimes(1);
+  expect(context.lost).toHaveBeenCalledTimes(1);
+  ui.dispose();
+  expect(() => ui.current()).toThrow(Refused);
+});
+it('E0 isolates two tabs and clears a dirty draft, selection and pending work on authority loss', async () => {
+  for (const code of [0, 401, 403]) {
+    const a = fixture(),
+      b = fixture();
+    await a.draft();
+    a.client.projects.mockRejectedValue(new Refused(code));
+    await expect(a.ui.projects()).rejects.toMatchObject({ status: code });
+    expect(a.context.mask).toHaveBeenCalledOnce();
+    expect(a.context.lost).toHaveBeenCalledOnce();
+    expect(() => a.ui.preview(a.values)).toThrow(Refused);
+    expect((await b.ui.preferences()).draft).toBeNull();
+    expect(b.context.mask).not.toHaveBeenCalled();
+  }
+  for (const purpose of ['overview', 'projects'] as const) {
+    const x = fixture();
+    x.client[purpose].mockResolvedValueOnce({ ...x.summary, project: 'reservation' });
+    await expect(x.ui[purpose]()).rejects.toMatchObject({ status: 0 });
+    expect(x.context.lost).toHaveBeenCalledOnce();
+  }
+  const broken = fixture();
+  broken.client.projects.mockRejectedValueOnce(new TypeError());
+  await expect(broken.ui.projects()).rejects.toThrow(TypeError);
+  expect(broken.context.mask).toHaveBeenCalledOnce();
+  const { ui, client } = fixture();
+  client.epoch.mockReturnValue('stale');
+  expect(() => ui.current()).toThrow(Refused);
+});
+it('E0 validates locally first, confirms one normalized preview and consumes it once', async () => {
+  const { ui, draft, context, client, values, cap } = fixture();
+  await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
+  await expect(ui.save()).rejects.toMatchObject({ status: 409 });
+  expect(() => ui.preview(values)).toThrow(Refused);
+  await draft();
+  expect(() => ui.preview({ ...values, split: 300 })).toThrow(Refused);
+  expect(() => ui.select('overview')).toThrow(Refused);
+  expect(client.validate).not.toHaveBeenCalled();
+  const reply = await ui.validate();
+  reply.values.theme = 'Frost';
+  const save = ui.save();
+  await expect(ui.validate()).rejects.toMatchObject({ status: 429 });
+  expect(() => ui.discard()).toThrow(Refused);
+  expect((await save).values).toEqual(values);
+  expect(client.save).toHaveBeenCalledExactlyOnceWith(
+    cap.target,
+    expect.objectContaining({ values }),
+    expect.any(AbortSignal),
+  );
+  expect(context.hint).toHaveBeenCalledExactlyOnceWith();
+  await expect(ui.save()).rejects.toMatchObject({ status: 409 });
+  expect((await ui.preferences()).outcome).toBe('current');
+});
+it('E0 retains conflicting drafts across invalidation without sharing payloads', async () => {
+  const { ui, draft, client, values } = fixture();
+  await draft();
+  ui.invalidate({ key: 'private' });
+  await ui.validate();
+  ui.invalidate('changed');
+  await expect(ui.save()).rejects.toMatchObject({ status: 409 });
+  expect(await ui.preferences()).toMatchObject({ outcome: 'review', draft: values });
+  await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
+  ui.discard();
+  await draft();
+  client.validate.mockRejectedValueOnce(new Refused(409));
+  await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
+  expect(ui.failure('component')).toBe('changed');
+  expect(client.save).not.toHaveBeenCalled();
+  ui.discard();
+  await draft();
+  client.validate.mockResolvedValueOnce({ revision: 'z', changed: [], values, validation: 'x' });
+  await expect(ui.validate()).rejects.toMatchObject({ status: 0 });
+  expect(() => ui.current()).toThrow(Refused);
+});
+it('E0 compares authoritative state after lost or interrupted save without replay', async () => {
+  for (const matches of [true, false]) {
+    const { ui, draft, client, values, current } = fixture();
+    await draft();
+    await ui.validate();
+    client.save.mockRejectedValueOnce(new TypeError());
+    await expect(ui.save()).rejects.toThrow(TypeError);
+    expect(ui.failure('feature')).toBe('unknown-write');
+    await ui.projects();
+    expect(ui.failure('feature')).toBe('unknown-write');
+    expect(() => ui.discard()).toThrow(Refused);
+    await expect(ui.save()).rejects.toMatchObject({ status: 409 });
+    client.preferences.mockResolvedValueOnce(matches ? { ...current, values } : current);
+    expect((await ui.preferences()).outcome).toBe(matches ? 'matches' : 'different');
+    expect(ui.failure('feature')).toBeUndefined();
+    expect(client.save).toHaveBeenCalledOnce();
+    ui.discard();
+    ui.dispose();
+  }
+});
+it('E0 never retries a validation or a write after a hint, conflict or shutdown', async () => {
+  const { ui, draft, client, context } = fixture();
+  await draft();
+  const validating = ui.validate();
+  ui.invalidate('changed');
+  await expect(validating).rejects.toMatchObject({ status: 409 });
+  ui.discard();
+  await draft();
+  await ui.validate();
+  expect(ui.failure('component')).toBeUndefined();
+  client.save.mockResolvedValueOnce({
+    ...appearance(),
+    source: 'saved',
+    revision: 'x',
+    values: { ...appearance().values, theme: 'Carbon' },
+  });
+  const delayed = ui.save();
+  ui.invalidate('changed');
+  await expect(delayed).rejects.toMatchObject({ status: 409 });
+  expect(() => ui.preview(appearance().values)).toThrow(Refused);
+  await ui.preferences();
+  ui.discard();
+  await draft();
+  await ui.validate();
+  client.save.mockRejectedValueOnce(new Refused(409));
+  await expect(ui.save()).rejects.toMatchObject({ status: 409 });
+  expect(context.pause).not.toHaveBeenCalled();
+  ui.discard();
+  await draft();
+  await ui.validate();
+  const save = ui.save();
+  ui.dispose();
+  await expect(save).rejects.toMatchObject({ name: 'AbortError' });
+  expect(context.hint).not.toHaveBeenCalled();
+});

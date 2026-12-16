@@ -1,4 +1,5 @@
 import type { Wire } from '../dist/descriptor.js';
+import { workspace, commands } from './foundation.ts';
 import { channel, Refused } from './client.ts';
 import { consume, Gap, jitter, reconnect } from './events.ts';
 
@@ -41,15 +42,58 @@ export function session(
 ) {
   const life = new AbortController();
   const api = channel(life.signal);
+  let scoped: ReturnType<typeof workspace> | undefined;
+  let hints: BroadcastChannel | undefined;
+  function release() {
+    scoped?.dispose();
+    scoped = undefined;
+    hints?.close();
+    hints = undefined;
+  }
+  function access() {
+    if (!caps || !model || closing || life.signal.aborted) throw new Refused(401);
+    try {
+      api.ensure();
+    } catch (e) {
+      mask();
+      end();
+      throw e;
+    }
+    if (!scoped) {
+      scoped = workspace(
+        {
+          client: api,
+          clock: () => performance.now(),
+          pause,
+          mask,
+          lost: end,
+          hint: () => hints?.postMessage('changed'),
+        },
+        caps,
+      );
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          hints = new BroadcastChannel('freezeci.presentation/1');
+          hints.onmessage = (e) => scoped?.invalidate(e.data);
+        } catch {
+          /* Hints are optional. */
+        }
+      }
+    }
+    return scoped;
+  }
   let caps: Wire['Capabilities'] | undefined;
   let deadline: ReturnType<typeof setTimeout>, refresh: ReturnType<typeof setTimeout>;
   let model: View | undefined;
   let closing = false;
+  let navigation = 0;
+  let offlineCheck = false;
   let navigating = false,
     renewing = false;
   let observation = new AbortController();
   let reviewing = new AbortController();
   function stop() {
+    release();
     life.abort();
     clearTimeout(deadline);
     clearTimeout(refresh);
@@ -68,7 +112,7 @@ export function session(
     try {
       api.ensure();
       model = { ...model, ...change, epoch: api.epoch() };
-      update(model);
+      if (!offlineCheck) update(model);
     } catch {
       end();
     }
@@ -213,11 +257,15 @@ export function session(
     if (closing || life.signal.aborted || renewing) return;
     renewing = true;
     try {
+      const sequence = navigation;
       const selected = model?.selected;
       const previous = caps;
       caps = await api.renew(selected ? [selected.operation] : []);
       if (closing || life.signal.aborted) return;
       expire();
+      if (scoped && !scoped.matches(caps)) release();
+      const restoring = offlineCheck;
+      offlineCheck = false;
       if (previous && previous.epoch !== caps.epoch) {
         mask();
         observation.abort();
@@ -229,8 +277,11 @@ export function session(
           plan: null,
           message: 'The library changed. Checking the latest records…',
         });
+        const rotation = navigation;
         const page = await api.list();
-        const row = selected ? await api.status(selected.operation) : null;
+        if (rotation !== navigation) return;
+        const row = sequence === rotation && selected ? await api.status(selected.operation) : null;
+        if (rotation !== navigation) return;
         display({
           reason: caps.reason,
           page,
@@ -238,17 +289,17 @@ export function session(
           message: 'Activity refreshed from the local library.',
         });
         observe(row);
-      } else if (previous?.reason !== caps.reason) display({ reason: caps.reason });
+      } else if (restoring || previous?.reason !== caps.reason) display({ reason: caps.reason });
     } catch {
       if (!closing) end();
       return;
     } finally {
       renewing = false;
+      if (!life.signal.aborted && !closing)
+        refresh = setTimeout(() => {
+          void renew();
+        }, 1600);
     }
-    if (!life.signal.aborted)
-      refresh = setTimeout(() => {
-        void renew();
-      }, 1600);
   }
   async function review(preview: Plan, signal: AbortSignal) {
     let plan = preview;
@@ -290,6 +341,7 @@ export function session(
   }
   async function run(task: (cap: Wire['Capabilities']) => Promise<void>) {
     if (closing || !model || navigating || !caps || life.signal.aborted) return;
+    navigation++;
     navigating = true;
     display({ working: true, message: '' });
     try {
@@ -305,10 +357,18 @@ export function session(
   return {
     stop,
     end,
+    access,
+    offline() {
+      if (!model || closing || life.signal.aborted) return;
+      offlineCheck = true;
+      mask();
+      clearTimeout(refresh);
+      void renew();
+    },
     alive: (epoch: string) => {
       try {
         api.ensure();
-        return !closing && api.epoch() === epoch && !life.signal.aborted;
+        return !closing && !offlineCheck && api.epoch() === epoch && !life.signal.aborted;
       } catch {
         return false;
       }
@@ -342,6 +402,7 @@ export function session(
     async close() {
       if (closing || life.signal.aborted) return;
       closing = true;
+      release();
       mask();
       model = undefined;
       observation.abort();
@@ -390,6 +451,8 @@ export function session(
           model?.plan?.decision === 'approved'
         )
           return;
+        const id = !row ? 'pin' : row.cancellable ? 'cancel' : 'reconcile';
+        if (!commands(cap, row ?? undefined).find((item) => item.id === id)?.enabled) return;
         const target = cap.target,
           epoch = cap.epoch;
         const next = !row

@@ -23,7 +23,7 @@ const cap: Wire['Capabilities'] = {
   reason: 'ready',
   views: [],
 };
-function setup() {
+function setup(reserve = false) {
   const origin = new URL('http://127.0.0.1:39020/');
   const tab = { isSecureContext: true };
   vi.stubGlobal('window', Object.assign(tab, { top: tab }));
@@ -41,7 +41,7 @@ function setup() {
     expires,
     idleUntil,
     leaseMs,
-    nonces,
+    nonces: reserve ? [...nonces, key(900)] : nonces,
     epoch,
   };
   const requests: string[] = [];
@@ -116,6 +116,9 @@ it('Q3 checks trusted tab context, time, disposal and no retry before transport'
   const t = setup();
   expect(trusted()).toBe(true);
   for (const target of [
+    'http://127.0.0.1:39020/settings/',
+    'http://127.0.0.1:39020/#credential',
+    'http://user@127.0.0.1:39020/',
     'https://127.0.0.1:39020/',
     'http://localhost:39020/',
     'http://127.0.0.1/',
@@ -321,7 +324,7 @@ it('Q6 validates per-state receipt identity and rejects phantom success or contr
   t.life.abort();
 });
 it('Q2 distinguishes an invalid or interrupted refusal from a genuinely interrupted accepted reply', async () => {
-  const t = setup();
+  const t = setup(true);
   await t.api.pair(code);
   const plan: Wire['Plan'] = {
     operation: randomUUID(),
@@ -394,7 +397,7 @@ it('Q4 refuses contradictory capabilities without replacing the last scoped leas
 });
 
 it('Q5 and Q8 bind decision changes and cancellations to the same subject and the same request', async () => {
-  const t = setup();
+  const t = setup(true);
   await t.api.pair(code);
   const subject = randomUUID();
   const plan: Wire['Plan'] = {
@@ -443,7 +446,7 @@ it('Q5 and Q8 bind decision changes and cancellations to the same subject and th
   );
   await refused(t.api.submit(approved));
   const calls = t.requests.length;
-  await refused(t.api.cancel(subject, body));
+  await refused(t.api.cancel(subject, body), 429);
   expect(t.requests).toHaveLength(calls);
   expect(t.writes).toEqual(cap.nonces);
   expect(t.requests.filter((r) => r === 'POST /local/v1/operations')).toHaveLength(1);
@@ -451,7 +454,7 @@ it('Q5 and Q8 bind decision changes and cancellations to the same subject and th
 });
 
 it('Q6 rejects conflicting action identity and transport metadata even on successful HTTP responses', async () => {
-  const t = setup();
+  const t = setup(true);
   await t.api.pair(code);
   const entry = row();
   const plan: Wire['Plan'] = {
@@ -554,6 +557,7 @@ it('E0 correlates scope, epoch and presentation replies and reserves one nonce f
   t.send({ ...save, changed: ['theme'], revision: key(99) });
   await refused(t.api.validate(scope, draft));
   await refused(t.api.save(scope, save), 429);
+  await refused(t.api.preview({ action: 'pin', target: scope, epoch: cap.epoch }), 429);
   t.send(null, 204);
   await t.api.close();
   expect(t.writes).toEqual(cap.nonces);

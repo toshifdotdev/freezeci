@@ -231,6 +231,13 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       reducedMotion: 'reduce',
     });
     const page = await opened(context, host.origin, issues, scripts);
+    async function skip() {
+      const before = page.url();
+      await page.getByRole('link', { name: 'Skip to main' }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('main')).toBeFocused();
+      assert.equal(page.url(), before);
+    }
     if (audit) await page.evaluate(axe.source);
     const carbon = 'rgb(21, 23, 25)',
       frost = 'rgb(241, 245, 250)';
@@ -243,6 +250,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert(!(await metrics(page)).overflow);
       if (audit) await checkAxe(page);
     }
+    await skip();
     await page.getByRole('radio', { name: 'Carbon' }).focus();
     await page.keyboard.press('Tab');
     await expect(page.getByLabel('Pairing code', { exact: true })).toBeFocused();
@@ -260,6 +268,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     ]);
     const elapsed = Math.round(performance.now() - now);
     assert.equal(host.ids().length, 1);
+    await skip();
+    await expect(page.getByRole('heading', { name: 'Capture activity' })).toBeVisible();
     assert.equal(firstPage.status(), 200);
     assert(!firstPage.headers()['content-encoding']);
     const bytes = (await firstPage.body()).length;
@@ -278,6 +288,12 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       counts.reduce((n, r) => n + gzipSync(r, { level: 9 }).length, 0);
     const raw = inventory.manifest.inlineRaw + counts.reduce((n, r) => n + r.length, 0);
     assert(counts.length && gzip <= 350 * 1024);
+    const checked = page.waitForResponse(
+      (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await checked;
+    await expect(page.getByRole('heading', { name: 'Capture activity' })).toBeVisible();
     const action = (name: string) => page.getByRole('button', { name, exact: true });
     const rows = page.locator('ol li');
     await expect(rows).toHaveCount(50);

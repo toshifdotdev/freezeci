@@ -14,7 +14,8 @@ const edges = new Map<string, string[]>([
     'src/paired.tsx',
     ['react', '@heroui/react/button', '../dist/descriptor.js', './client', './session'],
   ],
-  ['src/session.ts', ['../dist/descriptor.js', './client.ts', './events.ts']],
+  ['src/session.ts', ['../dist/descriptor.js', './client.ts', './events.ts', './foundation.ts']],
+  ['src/foundation.ts', ['../dist/descriptor.js', './client.ts']],
   ['src/events.ts', ['../dist/descriptor.js']],
   ['src/client.ts', ['openapi-fetch', '../dist/protocol.js', '../dist/descriptor.js']],
   [

@@ -1,3 +1,5 @@
+import { request as localRequest } from 'node:http';
+import { build, signer } from '../m182/fixture.ts';
 import { pairedWorkflow } from '../../ci/paired-workflow.mts';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
@@ -420,6 +422,19 @@ async function principals() {
         failure: (request, e) => failure('pin', request, e, true),
       },
     );
+    const peerPrefs = await second.preferences((await second.check()).revision, () => true);
+    assert.equal(peerPrefs.source, 'defaults');
+    await second.preferences((await second.check()).revision, () => true, {
+      revision: peerPrefs.revision,
+      values: { ...peerPrefs.values, theme: 'Carbon' },
+    });
+    const confirmed = await second.preferences((await second.check()).revision, () => true);
+    assert.equal(confirmed.source, 'saved');
+    assert.equal(confirmed.values.theme, 'Carbon');
+    assert.equal(
+      (await reads.preferences((await reads.check()).revision, () => true)).source,
+      'defaults',
+    );
     const peer = await second.prepare({
       action: 'pin',
       session: crypto.randomUUID(),
@@ -778,6 +793,8 @@ try {
     Math.ceil(performance.now() - started),
   );
   assert(idle <= 150 * 1048576);
+  await presentationJourney();
+  assert.deepEqual(await lib.list(), baseline);
 } finally {
   try {
     if (pty) await pty.finish();
@@ -786,4 +803,148 @@ try {
     sdk.close();
     lib.close();
   }
+}
+
+async function presentationJourney() {
+  const before = await reads.list();
+  let saved: Wire['Preferences'] | undefined;
+  let previous = '';
+  const sizes: number[] = [];
+  const elapsed: number[] = [];
+  for (const write of [true, false]) {
+    const t = await terminal();
+    try {
+      const origin = t.origin;
+      const url = new URL(origin);
+      assert.equal(url.origin, origin);
+      assert.equal(url.hostname, '127.0.0.1');
+      assert.equal(url.protocol, 'http:');
+      assert(url.port);
+      assert.notEqual(origin, previous);
+      previous = origin;
+      async function call(
+        name: string,
+        limit: number,
+        m?: ReturnType<ReturnType<typeof signer>['message']>,
+      ) {
+        const request = m?.request ?? crypto.randomUUID();
+        const path = '/local/v1/' + name;
+        if (m) assert.equal(m.path, path);
+        return await new Promise<unknown>((resolve, reject) => {
+          const req = localRequest(
+            origin + path,
+            {
+              method: m?.method ?? 'GET',
+              agent: false,
+              headers: {
+                Origin: origin,
+                'Sec-Fetch-Site': 'same-origin',
+                'Sec-Fetch-Dest': 'empty',
+                'Sec-Fetch-Mode': 'cors',
+                'X-Freezeci-Contract': build.contract,
+                'X-Freezeci-Revision': build.revision,
+                'X-Freezeci-Request': request,
+                ...(m ? { 'X-Freezeci-Proof': m.proof } : {}),
+                ...(m?.bearer ? { Authorization: 'Bearer ' + m.bearer } : {}),
+                ...(m?.scope ? { 'X-Freezeci-Scope': m.scope } : {}),
+                ...(m?.nonce ? { 'X-Freezeci-Nonce': m.nonce } : {}),
+                ...(m?.bytes.length
+                  ? { 'Content-Type': 'application/json', 'Content-Length': String(m.bytes.length) }
+                  : {}),
+              },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              let size = 0;
+              res.on('error', reject);
+              res.on('data', (b: Buffer) => {
+                size += b.length;
+                if (size > limit) res.destroy(Error('projection'));
+                else chunks.push(b);
+              });
+              res.on('end', () => {
+                try {
+                  assert.equal(res.statusCode, 200);
+                  assert.equal(res.headers['x-request-id'], request);
+                  assert.equal(res.headers['cache-control'], 'no-store');
+                  assert.equal(Number(res.headers['content-length']), size);
+                  sizes.push(size);
+                  resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+                } catch (e) {
+                  reject(e);
+                }
+              });
+            },
+          );
+          req.on('error', reject);
+          req.setTimeout(4000, () => req.destroy(Error('timeout')));
+          req.end(m?.bytes.length ? m.bytes : undefined);
+        });
+      }
+      const v = dto.Version.parse(await call('version', 1024));
+      const key = signer(origin, v.challenge);
+      const tab = dto.Session.parse(await call('session/exchange', 65536, key.exchange(t.code).m));
+      const cap = dto.Capabilities.parse(
+        await call('capabilities', 16384, key.message('/local/v1/capabilities', { tab })),
+      );
+      const scope = cap.target;
+      const read = (name: string, max: number) =>
+        call(name, max, key.message('/local/v1/' + name, { tab, scope }));
+      assert.equal(dto.Projects.parse(await read('projects', 32768)).project, profile);
+      const start = performance.now();
+      const overview = dto.Overview.parse(await read('overview', 32768));
+      elapsed.push(Math.ceil(performance.now() - start));
+      assert.equal(overview.scope, scope);
+      assert.equal(overview.epoch, cap.epoch);
+      assert.equal(overview.disk.status, 'unknown');
+      assert.equal(overview.activity.observed, Math.min(before.length, 50));
+      assert.equal(overview.activity.more, before.length > 50);
+      const prefs = async () => dto.Preferences.parse(await read('preferences', 8192));
+      const current = await prefs();
+      if (write) {
+        assert.equal(current.source, profile === 'checkout' ? 'defaults' : 'saved');
+        if (profile === 'reservation') assert.equal(current.values.theme, 'Frost');
+        const draft = {
+          revision: current.revision,
+          values: {
+            ...current.values,
+            theme: profile === 'checkout' ? 'Frost' : 'Carbon',
+            code: profile === 'checkout' ? '125' : '112.5',
+          },
+        };
+        const validate = key.message('/local/v1/preferences/validate', {
+          method: 'POST',
+          tab,
+          scope,
+          nonce: cap.nonces[0]!,
+          content: JSON.stringify(draft),
+        });
+        const diff = dto.Diff.parse(await call('preferences/validate', 8192, validate));
+        assert.deepEqual(diff.changed, ['theme', 'code']);
+        assert.deepEqual(await prefs(), current);
+        const commit = key.message('/local/v1/preferences/presentation', {
+          method: 'PUT',
+          tab,
+          scope,
+          nonce: cap.nonces[1]!,
+          content: JSON.stringify({ ...draft, validation: diff.validation }),
+        });
+        saved = dto.Preferences.parse(await call('preferences/presentation', 8192, commit));
+        assert.deepEqual(saved.values, draft.values);
+        assert.notEqual(saved.revision, current.revision);
+      } else assert.deepEqual(current, saved);
+    } finally {
+      await t.finish();
+    }
+  }
+  assert.deepEqual(await reads.list(), before);
+  assert.equal(sizes.length, 15);
+  console.log(
+    'M183 presentation',
+    profile,
+    ...elapsed,
+    sizes[4],
+    sizes[13],
+    Math.max(sizes[5]!, sizes[6]!, sizes[7]!, sizes[8]!, sizes[14]!),
+  );
 }

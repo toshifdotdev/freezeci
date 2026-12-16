@@ -97,6 +97,7 @@ export function trusted() {
     location.protocol === 'http:' &&
     location.hostname === '127.0.0.1' &&
     !!location.port &&
+    location.href === location.origin + '/' &&
     !location.search &&
     !navigator.serviceWorker?.controller
   );
@@ -214,6 +215,7 @@ export function channel(signal: AbortSignal) {
     ensure();
     let nonce = '';
     if (write) {
+      if (!closing && nonces.length < 2) throw new Refused(429);
       nonce = nonces.shift() ?? '';
       check(nonce && !used.has(nonce));
       used.add(nonce);
@@ -241,7 +243,6 @@ export function channel(signal: AbortSignal) {
   }
   function scoped(scope: string, write = false, stop?: AbortSignal) {
     check(/^[0-9a-f]{64}$/.test(scope));
-    if (write && nonces.length < 2) throw new Refused(429);
     const req = request(write, {}, stop);
     return { ...req, params: { header: { ...req.params.header, 'X-Freezeci-Scope': scope } } };
   }
