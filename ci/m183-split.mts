@@ -349,6 +349,22 @@ const remove = (path: string) => {
   rmSync(path, { recursive: true });
   assert(!existsSync(path));
 };
+// Diagnostic comparison only. Each raw export has already been authenticated.
+function delivery(core: string, ui: string) {
+  const id = file(join(ui, app, '.next/BUILD_ID'))
+    .toString()
+    .trim();
+  assert.match(id, /^[A-Za-z0-9_-]{8,80}$/);
+  const { files } = JSON.parse(file(join(core, 'apps/local-api/assets.json')).toString());
+  const html = Buffer.from(files['/'].data, 'base64').toString();
+  delete files['/'];
+  return {
+    id,
+    extra: sha(Buffer.from(JSON.stringify(files))),
+    html,
+    masked: html.replaceAll(id, '<build>'),
+  };
+}
 async function exercise() {
   const reference = installed(process.cwd(), original);
   assert.equal(reference.size, 354);
@@ -361,6 +377,7 @@ async function exercise() {
   captureStore();
   const generatedControl = closure(generated);
   let sealed = generatedControl;
+  let previous: ReturnType<typeof delivery> | undefined;
   for (const n of [1, 2]) {
     const dir = join(work, n === 1 ? 'first' : 'second');
     mkdirSync(dir, { mode: 0o700 });
@@ -420,6 +437,19 @@ async function exercise() {
     assert.deepEqual(inventory, reference);
     stage(n * 10 + 5);
     await bindPair(core, ui, run);
+    const current = delivery(core, ui);
+    if (previous) {
+      console.log(
+        'M183 split delivery',
+        Number(current.id !== previous.id),
+        Number(current.extra === previous.extra),
+        Number(current.html === previous.html),
+        Number(current.masked === previous.masked),
+      );
+      assert.equal(current.extra, previous.extra);
+      assert(current.masked === previous.masked);
+    }
+    previous = current;
     const header = JSON.parse(
       file(join(core, 'apps/local-api/NOTICES.txt')).toString().split('\n')[0]!,
     );

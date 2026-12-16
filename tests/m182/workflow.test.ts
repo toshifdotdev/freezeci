@@ -68,7 +68,33 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
   const native = 'check native keyring node ci/m182-coverage.mts --native';
   expect(jobs.split(native)).toHaveLength(2);
-  expect(jobs).toContain('check live keyring pnpm m182:integration\n    ' + native + '\n    ;;');
+  const candidate = 'check live keyring node ci/m183-split.mts live';
+  expect(jobs.split(candidate)).toHaveLength(2);
+  expect(jobs.split('  live)')[0]).not.toContain(candidate);
+  expect(jobs.split('  live)\n')[1]?.split('\n    ;;')[0]).toBe(
+    [
+      '    test "$FREEZECI_M182_TIER" = live',
+      '    test "$FREEZECI_M182_LIVE" = true',
+      '    test -S /var/run/docker.sock',
+      '    if [[ "${FREEZECI_M183_SPLIT:-false}" = true ]]; then',
+      '      test "$workflow" = .github/workflows/m1-8-3.yml',
+      '      ' + candidate,
+      '    else',
+      '      check live keyring pnpm m182:integration',
+      '    fi',
+      '    ' + native,
+    ].join('\n'),
+  );
+  const split = parse(read('.github/workflows/m1-8-3.yml'));
+  const suite = split.jobs.check;
+  expect(suite.env.FREEZECI_M183_SPLIT).toBe("${{ inputs.tier == 'split' }}");
+  expect(suite.if).toContain("(inputs.tier == 'split' && inputs.live)");
+  const splitGates = (suite.steps as Step[]).filter(
+    (v) => v.run?.includes('m182-docker.sh prepare') || v.run?.includes('m182-run.sh live'),
+  );
+  expect(splitGates).toHaveLength(2);
+  for (const step of splitGates)
+    expect(step.if).toBe("${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}");
   expect(runner).toContain('PrivateNetwork=yes');
   expect(runner).toContain('--no-new-privs');
   expect(runner).toContain('IPAddressDeny=any');
