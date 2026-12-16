@@ -442,6 +442,11 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await page.keyboard.press('Control+k');
       const query = page.getByRole('combobox', { name: 'Search commands' });
       await expect(query).toBeFocused();
+      const drawer = page.getByRole('dialog', { name: 'Commands' });
+      const bounds = await drawer.boundingBox();
+      assert(bounds && Math.abs(bounds.x + bounds.width - width) < 1 && bounds.y === 0);
+      if (width === 320) assert.equal(bounds.width, 320);
+      await expect(drawer.locator('.command-scope')).toContainText('Overview');
       await query.fill('cancel');
       await expect(page.getByRole('option')).toHaveAttribute('aria-disabled', 'true');
       await query.press('Enter');

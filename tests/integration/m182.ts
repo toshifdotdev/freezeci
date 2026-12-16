@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createConnection } from 'node:net';
 import { chromium, expect, type Page } from '@playwright/test';
+import { workspaceTimings } from './m183-paint.ts';
 import { dropAccepted } from '../browser/m182-drop.ts';
 import { Id, Response } from '@freezeci/contracts/v1';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
@@ -847,6 +848,7 @@ try {
         await expect(page.locator('body')).not.toContainText(known.operation);
       } else {
         await expect(editor.getByRole('radio', { name: density, exact: true })).toBeChecked();
+        await workspaceTimings(page, profile, hostTheme);
         await button(page, 'End session').click();
         await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
       }

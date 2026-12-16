@@ -504,6 +504,7 @@ export function Paired() {
   const [view, setView] = useState<View | null>(null);
   const [message, setMessage] = useState('');
   const [pairing, setPairing] = useState(false);
+  const [shortcutEnabled, enableShortcut] = useState(true);
   const input = useRef<HTMLInputElement>(null);
   const scope = useRef<Session | null>(null);
   const panel = useRef<HTMLDivElement>(null);
@@ -653,7 +654,13 @@ export function Paired() {
             // Masking is synchronous on loss of authority. Keep that hidden
             // node out of the next public pairing render.
             <div key="protected" ref={panel}>
-              <Dashboard key={view.epoch + view.reason} view={view} api={api}>
+              <Dashboard
+                key={view.epoch + view.reason}
+                view={view}
+                api={api}
+                shortcutEnabled={shortcutEnabled}
+                enableShortcut={enableShortcut}
+              >
                 {(split) => <Activity view={view} api={api} split={split} />}
               </Dashboard>
             </div>

@@ -104,6 +104,13 @@ for (const source of lines) {
     /^M182 gaps (?:[1-9]\d?|10\d|11[0123])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
+  if (
+    label === 'live' &&
+    /^M183 paint (?:checkout|reservation) (?:palette|input|navigation|theme) (?:incomplete|30 \d{1,5} \d{1,5}(?:\.5)? \d{1,5} \d{1,5} \d{1,2})$/.test(
+      line,
+    )
+  )
+    counters.push(line);
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
   if (line.startsWith('M182 native ') && label !== 'native') continue;
   if (line.startsWith('M182 memory ') && label !== 'live') continue;
@@ -299,6 +306,33 @@ try {
         {
           once(new RegExp('^M182 live ' + project + ' '));
           once(new RegExp('^M183 presentation ' + project + ' '));
+          for (const [task, limit] of Object.entries({
+            palette: 100,
+            input: 100,
+            navigation: 200,
+            theme: 350,
+          })) {
+            const prefix = 'M183 paint ' + project + ' ' + task + ' ';
+            const rows = counters.filter((row) => row.startsWith(prefix));
+            assert.equal(rows.length, 1);
+            const [count, min, median, p95, max, misses] = rows[0]!
+              .slice(prefix.length)
+              .split(' ')
+              .map(Number);
+            assert(
+              count === 30 &&
+                min &&
+                median &&
+                p95 &&
+                max &&
+                min > 0 &&
+                min <= median &&
+                median <= p95 &&
+                p95 <= max &&
+                max <= limit &&
+                misses === 0,
+            );
+          }
         }
         once(new RegExp('^M18 verified ' + project + '$'));
       }

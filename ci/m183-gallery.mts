@@ -12,6 +12,25 @@ export async function inspectGallery(page: Page) {
   await expect(page.locator('.g-sample')).toHaveCount(2);
   await page.getByRole('button', { name: 'Inspect example' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  const readings = page.locator('.g-measurements section');
+  await expect(readings).toHaveCount(2);
+  await expect(readings.first()).toContainText('Reference');
+  await expect(readings.last()).toContainText('Preview');
+  await expect(readings.locator('dl > div:last-child dd')).toHaveText([
+    'Manual check',
+    'Manual check',
+  ]);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'reduce' });
+  await page.getByRole('button', { name: 'Inspect example' }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(readings.locator('dl > div:last-child dd')).toHaveText([/ to 1$/, / to 1$/]);
+  const values = await readings.locator('dl > div:last-child dd').allTextContents();
+  assert(
+    values.length === 2 &&
+      values.every((value) => value.endsWith(' to 1') && Number.parseFloat(value) > 4.5),
+  );
   const explorer = page.getByLabel('Synthetic API explorer');
   await explorer.getByLabel('Example response').selectOption('4');
   await expect(explorer.locator('pre')).toContainText('"reason": "conflict"');

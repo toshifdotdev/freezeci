@@ -113,7 +113,11 @@ export function Dashboard({
   view,
   api,
   children,
+  shortcutEnabled,
+  enableShortcut,
 }: {
+  shortcutEnabled: boolean;
+  enableShortcut: (value: boolean) => void;
   view: View;
   api: Session;
   children: (split: number) => ReactNode;
@@ -389,7 +393,15 @@ export function Dashboard({
             >
               Minimize motion
             </button>
-            <CommandDrawer entries={api.menu()} go={go} blocked={blocked} />
+            <CommandDrawer
+              entries={api.menu()}
+              go={go}
+              blocked={blocked}
+              project={project}
+              location={labels[pane]}
+              shortcutEnabled={shortcutEnabled}
+              enableShortcut={enableShortcut}
+            />
           </div>
         </div>
         <NetworkStatus />

@@ -1159,34 +1159,88 @@
 }
 .paired dialog.command-drawer {
   position: fixed;
-  inset: 0;
-  margin: clamp(1rem, 12svh, 7rem) auto auto;
-  width: min(36rem, 100% - 1.5rem);
-  max-height: 80svh;
-  padding: 1.125rem;
-  border-radius: 12px;
-  box-shadow: 0 14px 80px #0004;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(26rem, 100%);
+  max-width: 100%;
+  height: 100dvh;
+  max-height: 100dvh;
+  padding: 1em 1.25em;
+  border: 0;
+  border-left: 1px solid var(--handle);
+  border-radius: 0;
+  box-shadow: -12px 0 40px #0003;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--handle);
+  overflow: auto;
   overscroll-behavior: contain;
+}
+.paired .command-drawer[open] {
+  display: flex;
+  flex-direction: column;
+}
+.paired .command-drawer > * {
+  flex: none;
+}
+@media (max-width: 40rem) {
+  .paired dialog.command-drawer {
+    width: 100%;
+    padding: 0.875em;
+    border: 0;
+  }
 }
 .paired .command-drawer :is(h2, button) {
   margin: 0;
 }
-.command-drawer input {
-  display: block;
-  width: 100%;
-  height: 2.875rem;
-  padding-inline: 0.85rem;
-  border-radius: 0.5rem;
+.paired .command-drawer h2 {
+  font-size: 1.25em;
+}
+.command-search {
+  display: flex;
+  align-items: center;
+  gap: 0.625em;
+  padding-inline: 0.75em;
+  border-radius: 0.5em;
   border: 1px solid var(--handle);
   background: var(--paper);
-  margin-block: 0.75rem 1rem;
+  margin-block: 0.75em 1em;
 }
-.command-drawer input:focus-visible {
-  outline: 2px solid var(--key-focus);
+.command-search input {
+  flex: 1;
+  min-width: 0;
+  height: 2.875em;
+  background: transparent;
+}
+.command-search input:focus {
+  outline: none;
+}
+.command-search:focus-within,
+.command-drawer footer input:focus-visible {
+  outline: 3px solid var(--key-focus);
   outline-offset: 2px;
+}
+.command-drawer kbd {
+  display: inline-block;
+  padding: 0.1em 0.375em;
+  border: 1px solid var(--edge);
+  border-radius: 0.3125em;
+  font:
+    500 0.875em/1.6 var(--font-geist-mono),
+    monospace;
+  background: var(--paper);
+  color: var(--secondary);
+}
+.paired .command-drawer .command-scope {
+  margin: 0;
+  padding-bottom: 1em;
+  color: var(--text);
+}
+.command-scope span {
+  color: var(--quiet);
+}
+.command-drawer [role='listbox'] {
+  border-block: 1px solid var(--edge);
+  padding-block: 0.75em;
 }
 .command-drawer [role='option'] {
   min-height: 2.75rem;
@@ -1194,6 +1248,7 @@
   border-radius: 5px;
   font-size: 0.9375em;
   font-weight: 500;
+  flex-wrap: wrap;
 }
 .command-drawer [role='option'] small {
   margin-left: auto;
@@ -1204,10 +1259,37 @@
 .command-drawer :is(p, footer) {
   font-size: 0.875em;
 }
+.command-detail {
+  padding-block: 1.25em;
+}
+.command-detail strong {
+  font-weight: 600;
+}
 .command-drawer footer {
-  margin-top: 1em;
+  margin-top: auto;
   border-top: 1px solid var(--edge);
   padding-top: 0.75em;
+}
+.command-drawer footer kbd:not(:first-child) {
+  margin-left: 0.5em;
+}
+.command-drawer footer label {
+  display: flex;
+  align-items: center;
+  gap: 0.625em;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+.command-drawer footer input {
+  width: 1.2em;
+  height: 1.2em;
+  flex: none;
+  accent-color: var(--ice);
+}
+@media (forced-colors: active) {
+  .command-search:focus-within {
+    outline-color: Highlight;
+  }
 }
 @container (min-width:35em) {
   .workspace .activity .column-names {

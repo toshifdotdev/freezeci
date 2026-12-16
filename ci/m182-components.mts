@@ -321,8 +321,36 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Minimize motion').click();
           await page.keyboard.press('Control+k');
           const search = page.getByRole('combobox', { name: 'Search commands' });
+          await expect(search).toBeFocused();
+          const keyboard = page.getByRole('checkbox', {
+            name: 'Enable Ctrl or Cmd + K in this tab',
+          });
+          await keyboard.uncheck();
+          await expect(keyboard).toBeFocused();
+          await expect(keyboard).toBeInViewport();
+          await page.keyboard.press('Escape');
+          await expect(search).toHaveCount(0);
+          const trigger = page.locator('.open-commands');
+          await expect(trigger).not.toHaveAttribute('aria-keyshortcuts');
+          assert(
+            await trigger.evaluate((el) =>
+              el.dispatchEvent(
+                new KeyboardEvent('keydown', {
+                  key: 'k',
+                  ctrlKey: true,
+                  bubbles: true,
+                  cancelable: true,
+                }),
+              ),
+            ),
+          );
+          await expect(search).toHaveCount(0);
+          await trigger.click();
+          await expect(keyboard).not.toBeChecked();
+          await keyboard.check();
           await search.fill('missing');
           await expect(page.getByText(/No matching commands/)).toBeVisible();
+          await expect(page.locator('.command-drawer footer')).not.toContainText('Enter');
           await search.press('Enter');
           await expect(search).toBeVisible();
           await search.fill('');

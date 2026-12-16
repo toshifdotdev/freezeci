@@ -32,7 +32,15 @@ export function CommandDrawer({
   entries,
   go,
   blocked,
+  project,
+  location,
+  shortcutEnabled,
+  enableShortcut,
 }: {
+  project: string;
+  location: string;
+  shortcutEnabled: boolean;
+  enableShortcut: (value: boolean) => void;
   entries: Choice[];
   go: (id: Destination) => void;
   blocked: string;
@@ -44,7 +52,7 @@ export function CommandDrawer({
   const [query, search] = useState('');
   const [position, move] = useState(0);
   const list = entries.filter((e) =>
-    (labels[e.id] + ' ' + e.help + ' ' + terms[e.id])
+    (labels[e.id] + ' ' + e.help + ' ' + terms[e.id] + ' ' + project)
       .toLowerCase()
       .includes(query.trim().toLowerCase()),
   );
@@ -65,7 +73,7 @@ export function CommandDrawer({
         shortcut(
           e,
           e.target.isContentEditable || !!e.target.closest('input,textarea,select,[role=textbox]'),
-          'k',
+          shortcutEnabled ? 'k' : null,
         )
       ) {
         e.preventDefault();
@@ -74,11 +82,11 @@ export function CommandDrawer({
     };
     window.addEventListener('keydown', handle);
     return () => window.removeEventListener('keydown', handle);
-  }, []);
+  }, [shortcutEnabled]);
   useLayoutEffect(() => {
-    if (dialog.current?.open)
+    if (dialog.current?.open && document.activeElement === input.current)
       dialog.current.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
-  }, [active]);
+  }, [active?.id, query, opened]);
   function choose(entry: Choice) {
     if (reason(entry)) return;
     dialog.current?.close();
@@ -91,11 +99,11 @@ export function CommandDrawer({
         ref={trigger}
         className="open-commands"
         aria-haspopup="dialog"
-        aria-keyshortcuts="Control+k Meta+k"
+        aria-keyshortcuts={shortcutEnabled ? 'Control+k Meta+k' : undefined}
         onClick={open}
       >
         <Glyph name="search" />
-        Search commands<kbd>Ctrl K</kbd>
+        Search commands{shortcutEnabled && <kbd>Ctrl K</kbd>}
       </button>
       <dialog
         aria-labelledby="command-title"
@@ -115,39 +123,49 @@ export function CommandDrawer({
             <Glyph name="cancel" />
           </button>
         </div>
-        {opened && (
-          <input
-            type="text"
-            role="combobox"
-            aria-label="Search commands"
-            placeholder="Search commands"
-            aria-expanded="true"
-            aria-controls="command-list"
-            aria-activedescendant={active ? 'cmd-' + active.id : undefined}
-            ref={input}
-            value={query}
-            maxLength={80}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(e) => {
-              search(e.target.value);
-              move(0);
-            }}
-            onKeyDown={(e) => {
-              if (e.nativeEvent.isComposing || !active) return;
-              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-                e.preventDefault();
-                move(
-                  (list.indexOf(active) + (e.key === 'ArrowDown' ? 1 : -1) + list.length) %
-                    list.length,
-                );
-              } else if (e.key === 'Enter' && !e.repeat) {
-                e.preventDefault();
-                choose(active);
-              }
-            }}
-          />
-        )}
+        <div className="command-search">
+          <Glyph name="search" />
+          {opened && (
+            <input
+              type="text"
+              role="combobox"
+              aria-label="Search commands"
+              placeholder="Search commands"
+              aria-describedby="cmd-help"
+              aria-expanded="true"
+              aria-controls="command-list"
+              aria-activedescendant={active ? 'cmd-' + active.id : undefined}
+              ref={input}
+              value={query}
+              maxLength={80}
+              autoComplete="off"
+              spellCheck={false}
+              onChange={(e) => {
+                search(e.target.value);
+                move(0);
+              }}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing || !active) return;
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  move(
+                    (list.indexOf(active) + (e.key === 'ArrowDown' ? 1 : -1) + list.length) %
+                      list.length,
+                  );
+                } else if (e.key === 'Enter' && !e.repeat) {
+                  e.preventDefault();
+                  choose(active);
+                }
+              }}
+            />
+          )}
+          <kbd aria-hidden="true">Esc</kbd>
+        </div>
+        <p className="command-scope">
+          <span>{project}</span>
+          <span aria-hidden="true"> / </span>
+          {location}
+        </p>
         <div role="listbox" id="command-list" aria-label="Local commands">
           {list.map((e, i) => (
             <div
@@ -171,11 +189,40 @@ export function CommandDrawer({
             </div>
           ))}
         </div>
-        <p id="cmd-help" aria-live="polite" aria-atomic="true">
-          {active ? reason(active) || active.help : 'No matching commands. Try “history” or “pin”.'}
-        </p>
-        <p>Review requests still need a separate decision in your terminal.</p>
-        <footer>↑ ↓ Move · Enter Choose · Esc Close</footer>
+        <section className="command-detail" aria-label="Command details">
+          {active && <strong>{labels[active.id]}</strong>}
+          <p id="cmd-help" aria-live="polite" aria-atomic="true">
+            {active
+              ? reason(active) || active.help
+              : 'No matching commands. Try “history” or “pin”.'}
+          </p>
+          {active?.purpose === 'review' && (
+            <p>Review requests still need a separate decision in your terminal.</p>
+          )}
+        </section>
+        <footer>
+          <p>
+            {active && (
+              <>
+                <kbd>↑ ↓</kbd> Move{' '}
+              </>
+            )}
+            {active && !reason(active) && (
+              <>
+                <kbd>Enter</kbd> {active.purpose === 'review' ? 'Preview' : 'Open'}{' '}
+              </>
+            )}
+            <kbd>Esc</kbd> Close
+          </p>
+          <label>
+            <input
+              type="checkbox"
+              checked={shortcutEnabled}
+              onChange={(event) => enableShortcut(event.currentTarget.checked)}
+            />
+            Enable Ctrl or Cmd + K in this tab
+          </label>
+        </footer>
       </dialog>
     </>
   );

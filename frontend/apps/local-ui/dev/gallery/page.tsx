@@ -321,18 +321,55 @@ function Explorer() {
     </section>
   );
 }
+// Snapshot only the two synthetic canvases when inspection is requested.
+// An opaque sRGB value is required on both sides of this local contrast reading.
+function luminance(value: string) {
+  const rgb = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value);
+  if (!rgb) return;
+  const channel = (n: number) => {
+    const fraction = Number(rgb[n]) / 255;
+    return fraction <= 0.04045 ? fraction / 12.92 : ((fraction + 0.055) / 1.055) ** 2.4;
+  };
+  return channel(1) * 0.2126 + channel(2) * 0.7152 + channel(3) * 0.0722;
+}
+
 function measure(node: HTMLElement | null) {
-  const sample = node?.querySelector('.workspace');
-  if (!sample) return '';
-  const style = getComputedStyle(sample);
-  return (
-    Math.round(sample.getBoundingClientRect().width) +
-    ' px wide · ' +
-    style.fontSize +
-    ' body · ' +
-    style.lineHeight +
-    ' line height'
-  );
+  if (!node) return [];
+  return Array.from(node.querySelectorAll<HTMLElement>('.g-sample'), (sample) => {
+    const style = getComputedStyle(sample);
+    const content = getComputedStyle(sample.querySelector('.workspace')!);
+    const fg = luminance(style.color),
+      bg = luminance(style.backgroundColor);
+    const ratio =
+      fg === undefined || bg === undefined || matchMedia('(forced-colors: active)').matches
+        ? null
+        : (Math.max(fg, bg) + 0.05) / (Math.min(fg, bg) + 0.05);
+    return {
+      width: Math.round(sample.getBoundingClientRect().width),
+      size: content.fontSize,
+      line: content.lineHeight,
+      ink: style.color,
+      paper: style.backgroundColor,
+      ratio,
+    };
+  });
+}
+
+function inspection(story: Story) {
+  switch (story[0]) {
+    case 'Pin request':
+    case 'Receipt':
+    case 'Operation history':
+      return ['Operations', 'Selection, feedback and receipt'];
+    case 'Appearance':
+      return ['Appearance', 'Change review and stale draft'];
+    case 'Machine overview':
+      return ['Overview', 'Machine status and empty results'];
+    case 'Saved evidence':
+      return ['Gallery only', 'Layers, text equivalent and confirmation'];
+    default:
+      return ['Gallery only', 'Static task composition'];
+  }
 }
 
 export default function Gallery() {
@@ -348,8 +385,8 @@ export default function Gallery() {
   const [node, pick] = useState('');
   const [frame, replay] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
-  const live = useRef<HTMLDivElement>(null);
-  const [metrics, setMetrics] = useState('');
+  const canvases = useRef<HTMLDivElement>(null);
+  const [metrics, setMetrics] = useState<ReturnType<typeof measure>>([]);
   useEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const stop = () => replay(0);
@@ -540,7 +577,7 @@ export default function Gallery() {
             isDisabled={!story}
             aria-haspopup="dialog"
             onPress={() => {
-              setMetrics(measure(live.current));
+              setMetrics(measure(canvases.current));
               dialog.current?.showModal();
             }}
           >
@@ -565,11 +602,10 @@ export default function Gallery() {
           </Button>
           {settings.reduced && <p>Reduced motion keeps the final frame visible.</p>}
         </div>
-        <div className="g-previews" data-width={width} data-compare={!!reference}>
+        <div ref={canvases} className="g-previews" data-width={width} data-compare={!!reference}>
           {reference && <Preview sample={reference} pinned />}
           <div
             className="g-live"
-            ref={live}
             data-replay={!!frame && !settings.reduced}
             onAnimationEnd={(event) => {
               if (
@@ -591,7 +627,42 @@ export default function Gallery() {
           <p>
             {story?.[0]} · {story?.[1]} · {settings.theme} · {settings.density}
           </p>
-          <p>Geist Sans · {metrics}</p>
+          {story && <p>{inspection(story).join(' · ')}</p>}
+          <div className="g-measurements">
+            {metrics.map((m, i) => {
+              const frozen = reference && i === 0;
+              return (
+                <section key={frozen ? 'pinned' : 'current'}>
+                  <h3>{frozen ? 'Reference' : 'Preview'}</h3>
+                  <dl>
+                    <div>
+                      <dt>Canvas</dt>
+                      <dd>{m.width} px</dd>
+                    </div>
+                    <div>
+                      <dt>Body / line</dt>
+                      <dd>
+                        {m.size} / {m.line}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Text</dt>
+                      <dd>{m.ink}</dd>
+                    </div>
+                    <div>
+                      <dt>Paper</dt>
+                      <dd>{m.paper}</dd>
+                    </div>
+                    <div>
+                      <dt>Contrast</dt>
+                      <dd>{m.ratio === null ? 'Manual check' : m.ratio.toFixed(2) + ' to 1'}</dd>
+                    </div>
+                  </dl>
+                </section>
+              );
+            })}
+          </div>
+          <p>Measured on opening. This reading covers the base text pair only.</p>
           <p>
             {story ? story.length - 3 : 0} detail rows ·{' '}
             {settings.reduced ? 'Reduced motion' : 'System motion'}
@@ -600,10 +671,18 @@ export default function Gallery() {
             Preview uses <code>--text</code> on <code>--paper</code>. Focus uses{' '}
             <code>--key-focus</code>.
           </p>
-          <p>
-            Tab through display, buttons, filters, hierarchy and comparison. Escape closes this
-            window.
-          </p>
+          <details>
+            <summary>Variants and keyboard order</summary>
+            <p>
+              System follows the device. Compare Carbon and Frost at Compact, Comfortable or
+              Spacious density. The selected row uses <code>--tint</code> with the independent focus
+              outline.
+            </p>
+            <p>
+              Tab through display, buttons, filters, hierarchy and comparison. Escape closes this
+              window.
+            </p>
+          </details>
           <p>
             Examples are static. Device settings take priority for reduced motion and forced colors.
           </p>
