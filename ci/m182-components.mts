@@ -136,11 +136,35 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             assert((await input.inputValue()) === fresh);
             assert.deepEqual(host.ids(), []);
           }
-          await input.fill('');
+          await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+          await expect(input).toHaveValue('');
+          await expect(input).toBeFocused();
+          assert.deepEqual(host.ids(), []);
           await input.press('Enter');
           await expect(page.getByRole('status')).toContainText('32 lowercase');
           await input.fill(fresh);
           await button('Pair tab').click();
+          const activity = page.getByRole('heading', { name: 'Capture activity' });
+          await expect(activity).toBeVisible();
+          const main = page.locator('main');
+          const appearance = page.getByRole('radio', { name: 'Carbon' });
+          for (const inside of [true, false]) {
+            await (inside ? button('Refresh activity') : appearance).focus();
+            const checked = page.waitForResponse(
+              (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+            );
+            // Observe the synchronous mask before any host response can re-render.
+            const masked = await page.evaluate(() => {
+              window.dispatchEvent(new Event('offline'));
+              return document.querySelector('main > div')?.hasAttribute('hidden');
+            });
+            assert.equal(masked, true);
+            await checked;
+            await expect(activity).toBeVisible();
+            await expect(inside ? main : appearance).toBeFocused();
+            assert.equal(host.ids().length, 1);
+            assert.deepEqual(fixture.requests, []);
+          }
           await button('Older records').click();
           await expect(page.locator('li button')).toHaveCount(1);
           await page.locator('li button').click();
