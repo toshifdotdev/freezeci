@@ -90,7 +90,7 @@ case "$1" in
     test -z "$routes"
     check "$1" node ci/m183-split.mts "$1"
     if [[ "$1" = split ]]; then
-      candidate() ( cd "$work/second/core" && exec pnpm "$@" )
+      candidate() ( cd "$work/trial/core" && exec pnpm "$@" )
       check consumer candidate m182:consumer
       check companion candidate exec node ci/m182-companion.mts
       check compatibility candidate m18:browser

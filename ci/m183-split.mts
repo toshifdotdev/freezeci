@@ -22,7 +22,7 @@ import { splitPins } from './m183-pins.mts';
 
 const env = process.env;
 const action = process.argv[2];
-assert(['split', 'live', 'rollback'].includes(action!));
+assert(['split', 'live', 'rollback', 'client', 'bind'].includes(action!));
 assert(
   env.GITHUB_WORKFLOW_REF === 'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main',
 );
@@ -295,7 +295,7 @@ function closure(dir: string) {
   return bytes;
 }
 
-const active = join(work, 'second', 'core');
+const active = join(work, 'trial', 'core');
 const driver = 'scripts/packed-consumer.ts';
 function liveAdapter() {
   // Resolve the installed pair outside the fixture. The live child checks
@@ -342,7 +342,7 @@ function liveSeal() {
 const remove = (path: string) => {
   assert(
     dirname(path) === work &&
-      ['first', 'plan', 'second', 'rollback', 'seed-store'].includes(path.slice(work.length + 1)),
+      ['plan', 'trial', 'rollback', 'seed-store'].includes(path.slice(work.length + 1)),
   );
   const meta = lstatSync(path);
   assert(meta.isDirectory() && meta.uid === process.getuid!() && realpathSync(path) === path);
@@ -354,18 +354,20 @@ function delivery(core: string, ui: string) {
   const id = file(join(ui, app, '.next/BUILD_ID'))
     .toString()
     .trim();
-  assert.match(id, /^[A-Za-z0-9_-]{8,80}$/);
+  assert.equal(id, revision);
   const { files } = JSON.parse(file(join(core, 'apps/local-api/assets.json')).toString());
-  const html = Buffer.from(files['/'].data, 'base64').toString();
+  const html = sha(Buffer.from(files['/'].data, 'base64'));
   delete files['/'];
   return {
     id,
     extra: sha(Buffer.from(JSON.stringify(files))),
     html,
-    masked: html.replaceAll(id, '<build>'),
+    assets: new Map(
+      Object.keys(files).map((path) => [path, sha(Buffer.from(files[path].data, 'base64'))]),
+    ),
   };
 }
-async function exercise() {
+function exercise() {
   const reference = installed(process.cwd(), original);
   assert.equal(reference.size, 354);
   const licensed = new Set<string>(),
@@ -379,7 +381,10 @@ async function exercise() {
   let sealed = generatedControl;
   let previous: ReturnType<typeof delivery> | undefined;
   for (const n of [1, 2]) {
-    const dir = join(work, n === 1 ? 'first' : 'second');
+    // Hold the absolute path and build ID fixed. The first workspace,
+    // including all build state, must be gone before the second install.
+    const dir = join(work, 'trial');
+    assert(!lstatSync(dir, { throwIfNoEntry: false }));
     mkdirSync(dir, { mode: 0o700 });
     for (let parent = dir; ; parent = dirname(parent)) {
       for (const file of ['node_modules', 'pnpm-workspace.yaml', '.npmrc'])
@@ -401,7 +406,7 @@ async function exercise() {
       if (side === 'ui') {
         for (const [name, bytes] of sealed)
           write(join(path, 'packages/contracts/dist', name), bytes);
-        prepareClient(path);
+        prepareClient(path, revision);
       }
       install(path);
       const graphInput = graph(side, path);
@@ -428,7 +433,7 @@ async function exercise() {
         sealed = closure(join(core, generated));
         assert.deepEqual(sealed, generatedControl);
       } else {
-        buildClient(ui, run);
+        execFileSync(process.execPath, [import.meta.filename, 'client'], { stdio: 'inherit' });
         assert.deepEqual(closure(join(ui, 'packages/contracts/dist')), sealed);
       }
       graph(side, path);
@@ -436,20 +441,7 @@ async function exercise() {
     }
     assert.deepEqual(inventory, reference);
     stage(n * 10 + 5);
-    await bindPair(core, ui, run);
-    const current = delivery(core, ui);
-    if (previous) {
-      console.log(
-        'M183 split delivery',
-        Number(current.id !== previous.id),
-        Number(current.extra === previous.extra),
-        Number(current.html === previous.html),
-        Number(current.masked === previous.masked),
-      );
-      assert.equal(current.extra, previous.extra);
-      assert(current.masked === previous.masked);
-    }
-    previous = current;
+    execFileSync(process.execPath, [import.meta.filename, 'bind'], { stdio: 'inherit' });
     const header = JSON.parse(
       file(join(core, 'apps/local-api/NOTICES.txt')).toString().split('\n')[0]!,
     );
@@ -457,6 +449,32 @@ async function exercise() {
       assert.match(header[key], /^[a-f0-9]{64}$/);
       console.log('M183 split digest', n, key, header[key]);
     }
+    const current = delivery(core, ui);
+    if (previous) {
+      const changed = [0, 0, 0],
+        added = [0, 0, 0];
+      for (const [path, digest] of current.assets) {
+        const i = path.endsWith('.js') ? 0 : path.endsWith('.css') ? 1 : 2;
+        if (!previous.assets.has(path)) added[i]++;
+        if (![...previous.assets.values()].includes(digest)) changed[i]++;
+      }
+      console.log(
+        'M183 split changes',
+        previous.assets.size,
+        current.assets.size,
+        ...added,
+        ...changed,
+      );
+      console.log(
+        'M183 split delivery',
+        Number(current.id === previous.id),
+        Number(current.extra === previous.extra),
+        Number(current.html === previous.html),
+      );
+      assert.equal(current.extra, previous.extra);
+      assert.equal(current.html, previous.html);
+    }
+    previous = current;
     graph('core', core);
     graph('ui', ui);
     if (n === 1) {
@@ -472,8 +490,19 @@ async function exercise() {
   }
   console.log('M183 split ready 2 1');
 }
-if (action === 'split') await exercise();
-else if (action === 'live') {
+if (action === 'split') exercise();
+else if (action === 'bind' || action === 'client') {
+  // New process per order, including all transitive module resolution.
+  const ui = join(work, 'trial', 'ui');
+  graph('ui', ui);
+  if (action === 'client') {
+    assert(!existsSync(active));
+    buildClient(ui, run);
+  } else {
+    graph('core', active);
+    await bindPair(active, ui, run);
+  }
+} else if (action === 'live') {
   const seal = file(join(work, 'seal')).toString();
   assert.equal(seal, liveSeal());
   assert.equal(execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(), revision);
@@ -482,7 +511,7 @@ else if (action === 'live') {
   console.log('M183 split installed 1 1');
 } else {
   assert.equal(file(join(work, 'seal')).toString(), liveSeal());
-  remove(join(work, 'second'));
+  remove(join(work, 'trial'));
   remove(plan);
   const dest = join(work, 'rollback');
   mkdirSync(dest, { mode: 0o700 });

@@ -98,7 +98,8 @@ if (
   throw new Error('Generated browser contract mismatch');
 `;
 
-export function prepareClient(ui: string) {
+export function prepareClient(ui: string, revision: string) {
+  assert.match(revision, /^[0-9a-f]{40}$/);
   assert.match(ui, /^\/tmp\/freezeci-182-\d+\//);
   assert.equal(realpathSync(ui), ui);
   const cwd = join(ui, app);
@@ -142,7 +143,10 @@ export function prepareClient(ui: string) {
     return (
       "import { writeFileSync } from 'node:fs';\n" +
       once(body, anchor, anchor + observer) +
-      "\nconfig.transpilePackages = ['@freezeci/ui', '@freezeci/contracts'];\n"
+      "\nconfig.transpilePackages = ['@freezeci/ui', '@freezeci/contracts'];\n" +
+      'config.generateBuildId = async () => ' +
+      JSON.stringify(revision) +
+      ';\n'
     );
   });
   create(join(ui, controls, 'index.ts'), "export { Button } from '@heroui/react/button';\n");

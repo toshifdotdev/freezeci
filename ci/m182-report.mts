@@ -77,7 +77,8 @@ for (const source of lines) {
     /^M183 split digest [12] (?:closure|contractManifest|assetManifest) [a-f0-9]{64}$/.test(line)
   )
     counters.push(line);
-  if (label === 'split' && /^M183 split delivery(?: [01]){4}$/.test(line)) counters.push(line);
+  if (label === 'split' && /^M183 split delivery(?: [01]){3}$/.test(line)) counters.push(line);
+  if (label === 'split' && /^M183 split changes(?: \d{1,3}){8}$/.test(line)) counters.push(line);
   if (label === 'notices' && /^M183 license(?: \d{1,5}){8}$/.test(line)) counters.push(line);
   if (
     label === 'baseline' &&
@@ -206,7 +207,8 @@ try {
     }
     if (label === 'split') {
       once(/^M183 split pairs 2 2$/, 2);
-      once(/^M183 split delivery [01] 1 [01] 1$/);
+      once(/^M183 split delivery 1 1 1$/);
+      once(/^M183 split changes \d{1,3} \d{1,3} 0 0 0 0 0 0$/);
       once(/^M183 split client /, 2);
       once(/^M183 split inventory /, 4);
       for (const n of [1, 2])
@@ -218,7 +220,7 @@ try {
           once(new RegExp('^' + label));
           return counters.find((l) => l.startsWith(label))!.slice(label.length);
         });
-        if (key !== 'assetManifest') assert.equal(values[0], values[1]);
+        assert.equal(values[0], values[1]);
       }
       once(/^M183 split order 1 12 354$/);
       once(/^M183 split order 2 12 354$/);
