@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef } from 'react';
-import { Button, Stepper } from '@freezeci/ui';
+import { useLayoutEffect, useRef, useState } from 'react';
+import { Button, Glyph, Stepper } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 
 type Display = Wire['Presentation'];
@@ -63,6 +63,30 @@ function ThemeSample({ theme }: { theme: string }) {
   );
 }
 
+function ReadingSample({ title, display }: { title: string; display: Display }) {
+  return (
+    <section
+      className="reading-sample"
+      aria-label={title}
+      data-scheme={display.theme}
+      data-density={display.density}
+      data-text={display.text}
+      data-code={display.code}
+      data-log={display.log}
+    >
+      <h3>{title}</h3>
+      <small>
+        {display.theme} · {display.density} · {display.text}%
+      </small>
+      <div>
+        <Glyph name="receipt" /> Operation receipt
+      </div>
+      <code>reference · 0123456789</code>
+      <samp>10:42:09 UTC · Sample log</samp>
+    </section>
+  );
+}
+
 export function Appearance({
   saved,
   values,
@@ -89,6 +113,7 @@ export function Appearance({
   const review = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   const system = useRef<HTMLInputElement>(null);
+  const [compare, compareWithSaved] = useState(false);
   const changes = settings.filter((key) => saved[key] !== values[key]);
   const count =
     changes.length === 1 ? '1 unsaved change' : (changes.length || 'No') + ' unsaved changes';
@@ -112,12 +137,58 @@ export function Appearance({
           {stale ? 'Review conflict' : count}
         </Button>
       </div>
+      <div className="display-tools">
+        <details>
+          <summary>Where settings come from</summary>
+          <p>
+            Pairing loads your saved appearance or the defaults. This preview stays in this tab
+            until you validate and save it. System follows your device. Minimizing motion in this
+            tab takes priority over your saved choice.
+          </p>
+        </details>
+        <button
+          type="button"
+          className="jump"
+          aria-expanded={compare}
+          onClick={() => compareWithSaved(!compare)}
+        >
+          <Glyph name="rail" />
+          Compare appearance
+        </button>
+      </div>
+      {compare && (
+        <div className="reading-comparison">
+          <ReadingSample title={stale ? 'Last loaded' : 'Before editing'} display={saved} />
+          <ReadingSample title="Preview" display={values} />
+        </div>
+      )}
       {settings.map((key) => (
         <div className="display-row" data-setting={key} key={key}>
           <div>
             <strong id={'setting-' + key}>{labels[key]}</strong>
             {saved[key] !== values[key] && (
-              <span className="saved-value">Saved as {displayValue(key, saved[key])}</span>
+              <div className="saved-value">
+                {stale ? 'Last loaded' : 'Saved as'} {displayValue(key, saved[key])}
+                {!stale && (
+                  <button
+                    type="button"
+                    className="jump"
+                    aria-label={'Undo ' + labels[key]}
+                    disabled={locked}
+                    onClick={(event) => {
+                      const row = event.currentTarget.closest('.display-row');
+                      const controls = row?.querySelectorAll<HTMLInputElement>('input');
+                      const control = Array.from(controls ?? []).find((el) =>
+                        key === 'split' ? el.type === 'range' : el.value === String(saved[key]),
+                      );
+                      onChange({ ...values, [key]: saved[key] });
+                      control?.focus();
+                    }}
+                  >
+                    Undo
+                  </button>
+                )}
+              </div>
             )}
             {key === 'density' && <p>Changes the space between rows.</p>}
             {key === 'motion' && <p>Reduced motion on this device takes priority.</p>}
@@ -194,7 +265,7 @@ export function Appearance({
             <div key={key}>
               <strong>{labels[key]}</strong>
               <span>
-                Saved
+                {stale ? 'Last loaded' : 'Saved'}
                 <br />
                 {displayValue(key, saved[key])}
               </span>

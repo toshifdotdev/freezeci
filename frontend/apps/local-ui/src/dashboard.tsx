@@ -109,6 +109,44 @@ function Overview({
   );
 }
 
+// A compact rail still needs names on focus and hover. Keep the hint
+// outside the button so moving onto it can never invoke the action.
+function RailItem({ name, children }: { name: string; children: ReactNode }) {
+  const [anchor, show] = useState<'focus' | 'hover'>();
+  useEffect(() => {
+    if (!anchor) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.isComposing) show(undefined);
+    };
+    document.addEventListener('keydown', escape);
+    return () => document.removeEventListener('keydown', escape);
+  }, [anchor]);
+  return (
+    <div
+      className="rail-item"
+      onFocus={(event) => {
+        if (event.target.matches(':focus-visible')) show('focus');
+      }}
+      onBlur={() => show(undefined)}
+      onPointerEnter={(event) => {
+        if (event.pointerType !== 'touch') show('hover');
+      }}
+      onPointerLeave={(event) => {
+        if (anchor === 'hover' && !event.currentTarget.querySelector(':focus-visible'))
+          show(undefined);
+      }}
+      onPointerDown={() => show(undefined)}
+    >
+      {children}
+      {anchor && (
+        <div className="rail-hint" role="tooltip">
+          {name}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Dashboard({
   view,
   api,
@@ -341,41 +379,46 @@ export function Dashboard({
       <div className="rail">
         <div className="rail-title">
           <span>Local</span>
-          <button
-            type="button"
-            aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
-            aria-expanded={!collapsed}
-            onClick={() => collapse(!collapsed)}
-          >
-            <Glyph name="rail" />
-          </button>
+          <RailItem name={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
+            <button
+              type="button"
+              aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+              aria-expanded={!collapsed}
+              onClick={() => collapse(!collapsed)}
+            >
+              <Glyph name="rail" />
+            </button>
+          </RailItem>
         </div>
         <nav aria-label="Local workspace">
           {sections.map((id) => (
-            <button
-              key={id}
-              type="button"
-              title={unavailable(id) || labels[id]}
-              aria-label={labels[id]}
-              aria-current={pane === id ? 'page' : undefined}
-              aria-disabled={!!unavailable(id)}
-              onClick={() => go(id)}
-            >
-              <Glyph name={id} />
-              <span>{labels[id]}</span>
-            </button>
+            <RailItem name={labels[id]} key={id}>
+              <button
+                type="button"
+                aria-describedby={unavailable(id) ? 'navigation-paused' : undefined}
+                aria-label={labels[id]}
+                aria-current={pane === id ? 'page' : undefined}
+                aria-disabled={!!unavailable(id)}
+                onClick={() => go(id)}
+              >
+                <Glyph name={id} />
+                <span>{labels[id]}</span>
+              </button>
+            </RailItem>
           ))}
         </nav>
-        <Button
-          className="quiet-action"
-          aria-label="End session"
-          onPress={() => {
-            void api.close();
-          }}
-        >
-          <Glyph name="exit" />
-          <span>End session</span>
-        </Button>
+        <RailItem name="End session">
+          <Button
+            className="quiet-action"
+            aria-label="End session"
+            onPress={() => {
+              void api.close();
+            }}
+          >
+            <Glyph name="exit" />
+            <span>End session</span>
+          </Button>
+        </RailItem>
       </div>
       <div className="desk">
         <div className="work-line">
@@ -405,6 +448,7 @@ export function Dashboard({
           </div>
         </div>
         <NetworkStatus />
+        {blocked && <p id="navigation-paused">{blocked}</p>}
         <div ref={content} tabIndex={-1} className="view">
           {pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
