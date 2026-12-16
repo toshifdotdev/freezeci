@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles' || inputs.tier == 'intake') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -52,10 +52,21 @@ assert.equal(
   job.env.FREEZECI_M182_TIER,
   "${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}",
 );
+assert.deepEqual(
+  job.steps.flatMap((s: { run?: string; if?: string }) =>
+    s.run === 'bash ci/m183-intake.sh' ? [s.if] : [],
+  ),
+  ["${{ inputs.tier == 'intake' && !inputs.live && inputs.delivery == 'off' }}"],
+);
 const gates = (stage: string) =>
   job.steps.flatMap((s: { run?: string; if?: string }) =>
     s.run === 'bash ci/m182-run.sh ' + stage ? [s.if] : [],
   );
+assert.deepEqual(gates('acquire'), ["${{ inputs.tier != 'intake' }}"]);
+assert.deepEqual(gates('fast'), [
+  "${{ inputs.tier == 'rehearse' }}",
+  "${{ inputs.tier != 'rehearse' && inputs.tier != 'intake' }}",
+]);
 for (const stage of ['nested', 'suite'])
   assert.deepEqual(gates(stage), ["${{ inputs.live || inputs.tier == 'verify' }}"]);
 assert.deepEqual(gates('browser'), [

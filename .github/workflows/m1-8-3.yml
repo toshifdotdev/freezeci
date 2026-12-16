@@ -27,7 +27,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, styles, verify, build, screen, rehearse]
+        options: [live, styles, verify, build, screen, rehearse, intake]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -70,7 +70,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
+      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles' || inputs.tier == 'intake') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -109,7 +109,7 @@ jobs:
               [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SHAPES-640x360 ]]
               [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
               ;;
-            build|screen|verify|styles|live)
+            build|screen|verify|styles|live|intake)
               test "$DELIVERY" = off
               test "$SCENE" = start
               ;;
@@ -154,10 +154,16 @@ jobs:
           tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
+      - name: Verify disposable frontend intake
+        if: ${{ inputs.tier == 'intake' && !inputs.live && inputs.delivery == 'off' }}
+        timeout-minutes: 8
+        run: bash ci/m183-intake.sh
       - name: Acquire frozen dependencies and check the public inventory
+        if: ${{ inputs.tier != 'intake' }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh acquire
       - name: Prepare disposable test services
+        if: ${{ inputs.tier != 'intake' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -237,7 +243,7 @@ jobs:
           echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "M183 frames screened $result"
       - name: Offline build, contracts, graph, export and verified package
-        if: ${{ inputs.tier != 'rehearse' }}
+        if: ${{ inputs.tier != 'rehearse' && inputs.tier != 'intake' }}
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
