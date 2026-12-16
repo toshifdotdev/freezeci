@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -49,13 +49,19 @@ assert.equal(
 assert.equal(workflow.on.workflow_dispatch.inputs.ui_lock.required, true);
 assert.equal(job.env.FREEZECI_UI_LOCK, '${{ inputs.ui_lock }}');
 assert.equal(
-  job.steps.filter(
-    (s: { run?: string }) =>
-      s.run === 'bash ci/m182-run.sh nested' &&
-      (s as { if?: string }).if === "${{ inputs.live || inputs.tier == 'verify' }}",
-  ).length,
-  1,
+  job.env.FREEZECI_M182_TIER,
+  "${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}",
 );
+const gates = (stage: string) =>
+  job.steps.flatMap((s: { run?: string; if?: string }) =>
+    s.run === 'bash ci/m182-run.sh ' + stage ? [s.if] : [],
+  );
+for (const stage of ['nested', 'suite'])
+  assert.deepEqual(gates(stage), ["${{ inputs.live || inputs.tier == 'verify' }}"]);
+assert.deepEqual(gates('browser'), [
+  "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}",
+]);
+assert.deepEqual(gates('coverage'), ["${{ success() && steps.suite.outcome == 'success' }}"]);
 for (const step of job.steps) {
   if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))
     assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");

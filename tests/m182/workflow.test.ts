@@ -72,10 +72,21 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(jobs.split('check live keyring pnpm m182:integration')).toHaveLength(2);
   expect(jobs.split('  live)')[0]).not.toContain('check live keyring pnpm m182:integration');
   const active = read('.github/workflows/m1-8-3.yml');
-  const suite = parse(active).jobs.check;
+  const current = parse(active);
+  const suite = current.jobs.check;
+  const fields = current.on.workflow_dispatch.inputs;
   expect(active).not.toMatch(/download-artifact|actions\/cache|secrets\.|id-token/);
-  expect(parse(active).on.workflow_dispatch.inputs.delivery.default).toBe('off');
-  expect(suite.if).toContain("inputs.delivery == 'off' && inputs.scene == 'start'");
+  expect(fields.delivery.default).toBe('off');
+  expect(fields.tier.options).toEqual(['live', 'styles', 'verify', 'build', 'screen', 'rehearse']);
+  expect(suite.if).toContain(
+    "((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start'",
+  );
+  expect(active).toMatch(
+    /build\|screen\|verify\|styles\|live\)\s+test "\$DELIVERY" = off\s+test "\$SCENE" = start/,
+  );
+  expect(suite.env.FREEZECI_M182_TIER).toBe(
+    "${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}",
+  );
   expect(suite.steps.filter((s: Step) => s.uses?.includes('upload-artifact'))).toEqual([
     {
       name: 'Send the verified public synthetic crop',
@@ -95,9 +106,23 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   ]);
   expect(suite.if).toContain("(inputs.tier == 'live' && inputs.live)");
   expect(suite.env.FREEZECI_UI_LOCK).toBe('${{ inputs.ui_lock }}');
-  expect(suite.steps.find((s: Step) => s.run === 'bash ci/m182-run.sh nested').if).toBe(
-    "${{ inputs.live || inputs.tier == 'verify' }}",
-  );
+  const stages = (suite.steps as Step[])
+    .filter((s) => s.run?.startsWith('bash ci/m182-run.sh '))
+    .map((s) => [s.run?.split(' ').at(-1), s.if]);
+  expect(stages).toEqual([
+    ['acquire', undefined],
+    ['fast', "${{ inputs.tier == 'rehearse' }}"],
+    ['fast', "${{ inputs.tier != 'rehearse' }}"],
+    ['nested', "${{ inputs.live || inputs.tier == 'verify' }}"],
+    ['styles', "${{ inputs.tier == 'styles' && !inputs.live }}"],
+    ['suite', "${{ inputs.live || inputs.tier == 'verify' }}"],
+    [
+      'browser',
+      "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}",
+    ],
+    ['live', "${{ inputs.live && inputs.tier == 'live' }}"],
+    ['coverage', "${{ success() && steps.suite.outcome == 'success' }}"],
+  ]);
   const splitGates = (suite.steps as Step[]).filter(
     (v) => v.run?.includes('m182-docker.sh prepare') || v.run?.includes('m182-run.sh live'),
   );

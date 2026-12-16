@@ -27,7 +27,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, styles, verify, build, rehearse]
+        options: [live, styles, verify, build, screen, rehearse]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -70,7 +70,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
+      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -84,7 +84,7 @@ jobs:
       FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
       FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
       REVIEW_DIGEST: ${{ inputs.workflow_digest }}
-      FREEZECI_M182_TIER: ${{ inputs.tier == 'build' && 'fast' || inputs.tier == 'verify' && 'browser' || inputs.tier }}
+      FREEZECI_M182_TIER: ${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}
       FREEZECI_UI_LOCK: ${{ inputs.ui_lock }}
       NEXT_TELEMETRY_DISABLED: '1'
     defaults:
@@ -109,7 +109,7 @@ jobs:
               [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SHAPES-640x360 ]]
               [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
               ;;
-            build|verify|styles|live)
+            build|screen|verify|styles|live)
               test "$DELIVERY" = off
               test "$SCENE" = start
               ;;
@@ -256,7 +256,7 @@ jobs:
         run: bash ci/m182-run.sh suite
       - name: Clean Chromium, accessibility and network faults
         id: browser
-        if: ${{ success() && (inputs.live || inputs.tier == 'verify') }}
+        if: ${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh browser
       - name: Reserve time for live verification and cleanup

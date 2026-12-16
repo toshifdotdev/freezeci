@@ -247,6 +247,27 @@ function Activity({ view, api }: { view: View; api: Session }) {
   );
 }
 
+const invalidCode =
+  'Use the 32 lowercase hexadecimal characters from your terminal in a fresh local tab.';
+
+function LockMark() {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinejoin="round"
+    >
+      <rect x="5" y="10" width="14" height="11" rx="2" />
+      <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" />
+    </svg>
+  );
+}
+
 export function Paired() {
   const [palette, select] = useState<(typeof themes)[number]>('System');
   const [view, setView] = useState<View | null>(null);
@@ -306,9 +327,7 @@ export function Paired() {
     const code = input.current.value;
     input.current.value = '';
     if (!trusted() || !/^[a-f0-9]{32}$/.test(code)) {
-      setMessage(
-        'Use the 32 lowercase hexadecimal characters from your terminal in a fresh local tab.',
-      );
+      setMessage(invalidCode);
       input.current.focus();
       return;
     }
@@ -334,7 +353,7 @@ export function Paired() {
     void api.pair(code);
   }
   return (
-    <div className="compat paired" data-palette={palette}>
+    <div className="compat paired" data-palette={palette} data-entry={!hasSession}>
       <a
         className="skip"
         href="#main"
@@ -348,13 +367,34 @@ export function Paired() {
       <div className="frame">
         <header className="topline">
           <div className="brand">
-            <svg aria-hidden="true" width="32" height="32" viewBox="0 0 32 32" fill="none">
-              <g stroke="currentColor" strokeWidth="2" strokeLinejoin="round">
-                <path d="M16 2 28 9v14l-12 7L4 23V9z" />
-                <path d="m4 9 12 7 12-7M16 16v14M16 2v8m-4-2 4 3 4-3M9 21l7-5 7 5" />
-              </g>
+            <svg aria-hidden="true" width="27" height="27" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M1 6 12 .3 23 6 12 11.7ZM1 8.25 11 13.48V23.7L1 18.38ZM13 13.48 23 8.25V12.3L13 17.5ZM13 19.72 23 14.5V18.35L13 23.7Z" />
             </svg>
             FreezeCI
+          </div>
+          <div className="session-scope">
+            <span>
+              <svg
+                aria-hidden="true"
+                width="17"
+                height="17"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              >
+                <rect x="2" y="4" width="20" height="13" rx="2" />
+                <path d="M8 21h8m-4-4v4" />
+              </svg>
+              This machine
+            </span>
+            {!hasSession && (
+              <span>
+                <LockMark />
+                Tab not paired
+              </span>
+            )}
           </div>
           <fieldset>
             <legend className="sr-only">Appearance</legend>
@@ -381,61 +421,81 @@ export function Paired() {
             </div>
           ) : (
             <>
-              <div className="intro">
-                <span className="index">Local session / Terminal pairing</span>
-                <h1>Pair this tab</h1>
+              <ol className="pair-steps" aria-label="Local session steps">
+                <li aria-current="step">
+                  <span aria-hidden="true">
+                    1<span> / 3</span>
+                  </span>
+                  Pair this tab
+                </li>
+                <li>
+                  <span aria-hidden="true">2</span>View activity
+                </li>
+                <li>
+                  <span aria-hidden="true">3</span>Review requests
+                </li>
+              </ol>
+              <div className="pair-intro">
+                <h1>Pair this tab with your terminal</h1>
                 <p>
-                  Enter the single-use code shown by <code>freezeci ui</code> on this machine. Keep
-                  that terminal open to review requests.
+                  Use the one-time code shown by <code>freezeci ui</code> on this machine.
+                  <br />
+                  Keep the terminal open. Actions still need your approval there.
                 </p>
               </div>
               <div className="pair-body">
-                <div>
+                <div className="pair-label">
                   <label htmlFor="pair-code">Pairing code</label>
+                  <span id="code-tip">32 characters · Expires after 60 seconds</span>
+                </div>
+                <div className="pair-controls">
                   <input
                     ref={input}
                     id="pair-code"
                     type="password"
+                    placeholder="Code from your terminal"
                     autoComplete="off"
                     autoCapitalize="none"
                     autoCorrect="off"
                     spellCheck={false}
                     maxLength={32}
                     disabled={pairing}
+                    aria-invalid={message === invalidCode}
                     aria-describedby="code-tip response"
+                    onChange={() => {
+                      if (message) setMessage('');
+                    }}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && !e.repeat && !e.nativeEvent.isComposing) connect();
                     }}
                   />
-                  <p id="code-tip">32 characters · Expires after 60 seconds</p>
                   <Button className="action" isDisabled={pairing} onPress={connect}>
                     {pairing ? 'Pairing…' : 'Pair tab'}
                   </Button>
-                  <p role="status" id="response">
-                    {message}
-                  </p>
                 </div>
-                <aside aria-label="Terminal controls">
-                  <h2>In your terminal</h2>
-                  <dl>
-                    <dt>
-                      <code>pair</code>
-                    </dt>
-                    <dd>Replace an expired or used code.</dd>
-                    <dt>
-                      <code>sessions</code>
-                    </dt>
-                    <dd>List paired tabs.</dd>
-                    <dt>
-                      <code>stop</code>
-                    </dt>
-                    <dd>End every session and close the service.</dd>
-                  </dl>
-                </aside>
+                <p role="status" id="response" aria-atomic="true">
+                  {pairing ? 'Checking the code with your terminal…' : message}
+                </p>
+                <p className="pair-privacy">
+                  <LockMark />
+                  Projects and private data stay hidden until you pair.
+                </p>
               </div>
-              <p className="footnote">
-                Keep this tab visible. Switching away clears the session from your browser.
-              </p>
+              <section className="pair-help" aria-labelledby="pair-help-title">
+                <h2 id="pair-help-title">Can’t find the code?</h2>
+                <p>
+                  Type <code>pair</code> in the terminal that started this dashboard to replace an
+                  expired or used code.
+                </p>
+                <details>
+                  <summary>Session controls</summary>
+                  <p>
+                    Switching away clears this tab. In the same terminal, type <code>sessions</code>{' '}
+                    to list paired tabs or <code>stop</code> to end all sessions and close the
+                    service.
+                  </p>
+                </details>
+              </section>
             </>
           )}
         </main>

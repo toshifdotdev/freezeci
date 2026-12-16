@@ -239,8 +239,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert.equal(page.url(), before);
     }
     if (audit) await page.evaluate(axe.source);
-    const carbon = 'rgb(21, 23, 25)',
-      frost = 'rgb(241, 245, 250)';
+    const carbon = 'rgb(25, 27, 30)',
+      frost = 'rgb(248, 250, 252)';
     for (const palette of ['System', 'Frost', 'Carbon']) {
       await page.getByText(palette, { exact: true }).click();
       const bg = await page
@@ -250,17 +250,55 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert(!(await metrics(page)).overflow);
       if (audit) await checkAxe(page);
     }
+    const entry = page.getByLabel('Pairing code', { exact: true });
+    const submit = page.getByRole('button', { name: 'Pair tab', exact: true });
+    await expect(page.getByText('Tab not paired', { exact: true })).toBeVisible();
+    await expect(entry).toHaveAttribute('type', 'password');
+    await expect(entry).toHaveAttribute('autocomplete', 'off');
+    await expect(entry).toHaveAttribute('maxlength', '32');
+    await expect(entry).toHaveAccessibleDescription(/32 characters.*60 seconds/);
+    await expect(page.locator('.activity,.decision,.focus-record,.action-rail')).toHaveCount(0);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+    });
+    const fieldBox = await entry.boundingBox();
+    const buttonBox = await submit.boundingBox();
+    assert(fieldBox && buttonBox && fieldBox.height >= 44 && buttonBox.height >= 44);
+    if (width <= 390) {
+      assert(buttonBox.y >= fieldBox.y + fieldBox.height && buttonBox.x === fieldBox.x);
+      assert(Math.abs(fieldBox.width - buttonBox.width) < 1);
+    } else {
+      assert(buttonBox.x >= fieldBox.x + fieldBox.width && Math.abs(buttonBox.y - fieldBox.y) < 1);
+    }
+    const help = page.locator('.pair-help summary');
+    await help.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pair-help details p')).toBeVisible();
+    assert(!(await metrics(page)).overflow);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.pair-help details p')).toBeHidden();
     await skip();
     await page.getByRole('radio', { name: 'Carbon' }).focus();
     await page.keyboard.press('Tab');
     const input = page.getByLabel('Pairing code', { exact: true });
     await expect(input).toBeFocused();
+    await expect(input).toHaveCSS('outline-width', '3px');
+    await expect(input).toHaveCSS('outline-color', 'rgb(197, 180, 255)');
     await input.fill('abcd');
     await page.evaluate(() => window.dispatchEvent(new Event('offline')));
     await expect(input).toHaveValue('');
     await expect(input).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('status')).toContainText('32 lowercase');
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await input.fill('ABC');
+    await expect(input).toHaveAttribute('aria-invalid', 'false');
+    await expect(page.getByRole('status')).toBeEmpty();
+    await submit.click();
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    assert.equal(host.ids().length, 0);
     assert.equal(fixture.tally().checks, 0);
     console.log('M182 phase browser-pair');
     const now = performance.now();
@@ -340,7 +378,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await checked;
     }
     await expect(activity).toBeVisible();
-    const rows = page.locator('ol li');
+    const rows = page.locator('.activity ol li');
     await expect(rows).toHaveCount(50);
     if (!audit) console.log('M182 page', width, await rows.count(), bytes);
     await action('Older records').click();
@@ -411,6 +449,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
     assert.equal(host.ids().length, 0);
     await expect(rows).toHaveCount(0);
+    await expect(page.locator('li button')).toHaveCount(0);
+    await expect(page.locator('.pair-steps [aria-current="step"]')).toBeVisible();
     if (!audit)
       console.log(
         'M182 view',
