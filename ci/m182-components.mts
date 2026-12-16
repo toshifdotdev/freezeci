@@ -401,6 +401,16 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(button('Focus on details')).toBeFocused();
           await page.locator('.receipt').press('Escape');
           await expect(page.locator('li button[aria-current]')).toBeFocused();
+          await button('Find an operation').click();
+          await expect(searchBox).toBeFocused();
+          await searchBox.fill('no visible record');
+          await expect(page.locator('.outside-filter')).toContainText('outside these results');
+          await page.locator('.receipt').press('Escape');
+          await expect(button('Close filters')).toBeFocused();
+          await button('Clear filters').click();
+          await expect(searchBox).toBeFocused();
+          await expect(page.locator('.outside-filter')).toHaveCount(0);
+          await button('Close filters').click();
           await button('Focus on details').click();
           await button('Show operation list').click();
           await button('Resize panes').click();

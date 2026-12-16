@@ -964,7 +964,10 @@
   min-width: 0;
 }
 .workspace .focus-record .record-line {
-  margin-block: 1.5em 0.75em;
+  margin-block: 1em;
+  background: var(--tint);
+  padding: 0.875em 1em;
+  border-inline-start: 3px solid var(--accent);
   gap: 0.5em;
 }
 .workspace .focus-record .index {
@@ -980,6 +983,75 @@
 .workspace .focus-record :is(code, time) {
   font-size: var(--code, 0.825em);
   line-height: 1.6;
+}
+.workspace .receipt-fields > div {
+  display: flex;
+  gap: 0.25em 1em;
+  flex-wrap: wrap;
+  align-items: baseline;
+  padding-block: 0.5em;
+}
+.workspace .receipt-fields dt {
+  color: var(--quiet);
+  font-size: 0.875em;
+}
+.workspace .receipt-fields dd {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  margin-inline-start: auto;
+  text-align: end;
+}
+.workspace .receipt-note,
+.workspace .operation-name,
+.paired .fc-notice {
+  display: flex;
+  gap: 0.625em;
+  align-items: baseline;
+}
+.workspace :is(.operation-name, .receipt-note) svg,
+.paired .fc-notice svg {
+  flex: none;
+  align-self: flex-start;
+  margin-top: 0.15em;
+}
+.workspace .receipt-note svg,
+.workspace .operation-name svg {
+  color: var(--quiet);
+}
+.paired .fc-notice {
+  margin-block: 1em;
+  padding: 1.25em;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+  border-radius: 0.5em;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+.paired .fc-notice p {
+  margin-block: 0.5em 0;
+  color: var(--secondary);
+  font-size: 0.9375em;
+}
+.paired .fc-notice .jump {
+  margin-top: 1em;
+  padding: 0.5em 0.875em;
+  border: 1px solid var(--handle);
+  border-radius: 0.4em;
+}
+.paired .fc-notice[data-tone='warning'] :is(strong, svg) {
+  color: light-dark(#814300, #ffca86);
+}
+.paired .fc-notice[data-tone='check'] svg {
+  color: var(--success);
+}
+.workspace .outside-filter {
+  color: var(--quiet);
+  font-size: 0.875em;
+}
+.workspace .column-names {
+  display: none;
 }
 .workspace .detail-label {
   font-size: 0.9375em;
@@ -1138,8 +1210,21 @@
   padding-top: 0.75em;
 }
 @container (min-width:35em) {
+  .workspace .activity .column-names {
+    display: grid;
+    color: var(--quiet);
+    padding: 0.75em 0.875em;
+    font-size: 0.9em;
+  }
+  .workspace .column-names span {
+    font-size: 0.9375em;
+  }
+  .workspace .column-names span:last-child {
+    text-align: end;
+  }
+  .workspace .activity .column-names,
   .workspace .activity li button {
-    grid-template-columns: minmax(7em, 1.4fr) 9ch minmax(7rem, 1.25fr) auto;
+    grid-template-columns: minmax(0, 1.4fr) 9ch minmax(0, 1.25fr) 12ch;
     gap: 0.75em;
   }
   .workspace .activity li :is(code, time, strong) {
@@ -1153,6 +1238,7 @@
     text-align: left;
   }
   .workspace .activity li time {
+    text-align: end;
     grid-column: 4;
     grid-row: 1;
   }

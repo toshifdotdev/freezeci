@@ -305,3 +305,19 @@
   margin-block: 1em;
   border-radius: 6px;
 }
+
+.g-sample progress {
+  display: block;
+  width: 100%;
+  height: 0.625em;
+  margin-block: 1em;
+  accent-color: var(--ice);
+}
+@media (prefers-reduced-motion: reduce) {
+  .g-sample progress:indeterminate {
+    visibility: hidden;
+  }
+}
+.g-sample [data-motion='Reduced'] progress:indeterminate {
+  visibility: hidden;
+}

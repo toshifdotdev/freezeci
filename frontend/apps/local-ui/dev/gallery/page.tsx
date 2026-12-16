@@ -2,7 +2,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Button, FilterBar, Glyph, Hierarchy, Stepper } from '@freezeci/ui';
+import { Button, FilterBar, Glyph, Hierarchy, Notice, Stepper } from '@freezeci/ui';
 
 const stories = [
   ['Pin request', 'Denied', 'The reviewer declined the pin.', 'Retention stayed unchanged.'],
@@ -159,6 +159,7 @@ function Layers({ verified }: { verified: boolean }) {
 function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
   const { settings, story } = sample;
   const [title, state, message, ...lines] = story;
+  const feedback = ['Conflict', 'Recovery', 'Denied', 'Success'].includes(state);
   return (
     <section className="paired g-sample" data-palette={settings.theme}>
       <div
@@ -179,12 +180,32 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
         </strong>
         {title === 'Saved evidence' && <Layers verified={state === 'Verified'} />}
         <div lang={title === 'Long labels' ? 'de' : 'en'}>
-          <p aria-busy={state === 'Loading'}>{message}</p>
-          <ol>
-            {lines.map((line) => (
-              <li key={line}>{line}</li>
-            ))}
-          </ol>
+          {state === 'Loading' ? (
+            <div aria-busy="true">
+              <p>{message}</p>
+              <progress aria-label="Reading operations" />
+            </div>
+          ) : state === 'Interrupted' ? (
+            <>
+              <p>{message}</p>
+              <progress aria-label="Checks confirmed" value={1} max={3} />
+            </>
+          ) : feedback ? (
+            <Notice
+              tone={state === 'Success' ? 'check' : state === 'Recovery' ? 'info' : 'warning'}
+              title={message}
+              detail={story[3]}
+            />
+          ) : (
+            <p>{message}</p>
+          )}
+          {!feedback && (
+            <ol>
+              {lines.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ol>
+          )}
         </div>
       </div>
     </section>

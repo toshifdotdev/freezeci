@@ -156,6 +156,7 @@ export function CommandDrawer({
               role="option"
               aria-selected={active === e}
               aria-disabled={!!reason(e)}
+              aria-describedby={active === e ? 'cmd-help' : undefined}
               onPointerMove={() => {
                 if (position !== i) move(i);
               }}
@@ -170,7 +171,7 @@ export function CommandDrawer({
             </div>
           ))}
         </div>
-        <p>
+        <p id="cmd-help" aria-live="polite" aria-atomic="true">
           {active ? reason(active) || active.help : 'No matching commands. Try “history” or “pin”.'}
         </p>
         <p>Review requests still need a separate decision in your terminal.</p>

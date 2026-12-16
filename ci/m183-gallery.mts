@@ -6,6 +6,7 @@ export async function inspectGallery(page: Page) {
   await page.getByRole('button', { name: 'Search examples' }).click();
   await page.getByRole('searchbox').fill('recovery');
   await expect(page.locator('.g-sample')).toContainText('Recovery');
+  await expect(page.locator('.g-sample .fc-notice')).toContainText('Connection restored');
   await page.getByRole('button', { name: 'Pin reference' }).click();
   await page.getByRole('searchbox').fill('unknown');
   await expect(page.locator('.g-sample')).toHaveCount(2);
@@ -47,6 +48,8 @@ export async function inspectGallery(page: Page) {
   await expect(scene).toContainText('3.9 MiB');
   await page.getByLabel('Matching examples').selectOption('1');
   await expect(scene).toContainText('Copy status unknown');
+  await expect(scene.getByRole('progressbar')).toHaveAttribute('value', '1');
+  await expect(scene.getByRole('progressbar')).toHaveAttribute('max', '3');
   await expect(scene.locator('.g-copy')).toHaveCount(0);
   assert.equal(await page.locator('html').getAttribute('data-fault'), null);
 }

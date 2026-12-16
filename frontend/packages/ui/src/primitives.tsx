@@ -1,6 +1,8 @@
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import {
   CircleCheck,
+  Info,
+  TriangleAlert,
   Clock,
   House,
   ListChecks,
@@ -16,6 +18,8 @@ import {
 import { spring } from 'motion';
 
 const icons = {
+  info: Info,
+  warning: TriangleAlert,
   overview: House,
   activity: ListChecks,
   preferences: Sun,
@@ -73,6 +77,29 @@ export function usePaneMotion(
     surface.onfinish = stop;
     return stop;
   }, [ref, section, reduced]);
+}
+
+type NoticeProps = {
+  tone: 'info' | 'warning' | 'search' | 'check' | 'clock';
+  title: string;
+  detail: string;
+  action?: { label: string; run: () => void };
+};
+export function Notice({ tone, title, detail, action }: NoticeProps) {
+  return (
+    <div className="fc-notice" data-tone={tone}>
+      <Glyph name={tone} />
+      <div>
+        <strong>{title}</strong>
+        <p>{detail}</p>
+        {action && (
+          <button type="button" className="jump" onClick={action.run}>
+            {action.label}
+          </button>
+        )}
+      </div>
+    </div>
+  );
 }
 
 type StepProps = {

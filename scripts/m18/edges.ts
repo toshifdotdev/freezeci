@@ -54,7 +54,7 @@ export function inspectModule(file: string, source: string) {
       source.trim() !==
       "export { Button } from '" +
         button +
-        "';\nexport { FilterBar, Glyph, Hierarchy, Stepper, usePaneMotion } from './src/primitives';"
+        "';\nexport { FilterBar, Glyph, Hierarchy, Notice, Stepper, usePaneMotion } from './src/primitives';"
     )
       throw new Error('Unexpected control export');
     return [button, './src/primitives'];

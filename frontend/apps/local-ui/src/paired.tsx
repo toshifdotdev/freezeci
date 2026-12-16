@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, FilterBar, Glyph } from '@freezeci/ui';
+import { Button, FilterBar, Glyph, Notice } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
@@ -38,28 +38,53 @@ function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan
         <span className="index">{titles[row.action]}</span>
         <h2>{outcomes[row.state]}</h2>
       </div>
-      <p>Operation</p>
-      <code>{row.operation}</code>
-      <p>Terminal decision</p>
-      <span>Decision unavailable</span>
-      <p>Created</p>
-      <time dateTime={new Date(row.created).toISOString()}>
-        {new Date(row.created).toISOString().replace('T', ' ').slice(0, 19)} UTC
-      </time>
-      {row.subject && (
-        <p>
-          For operation <code>{row.subject}</code>
-        </p>
-      )}
+      <dl className="receipt-fields">
+        <div>
+          <dt>Operation</dt>
+          <dd>
+            <code>{row.operation}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Created</dt>
+          <dd>
+            <time dateTime={new Date(row.created).toISOString()}>
+              {new Date(row.created).toISOString().replace('T', ' ').slice(0, 19)} UTC
+            </time>
+          </dd>
+        </div>
+        {row.subject && (
+          <div>
+            <dt>For operation</dt>
+            <dd>
+              <code>{row.subject}</code>
+            </dd>
+          </div>
+        )}
+        <div>
+          <dt>Terminal decision</dt>
+          <dd>Decision unavailable</dd>
+        </div>
+        {row.receipt && (
+          <div>
+            <dt>Receipt ID</dt>
+            <dd>
+              <code className="receipt-id">{row.receipt.id}</code>
+            </dd>
+          </div>
+        )}
+      </dl>
       {row.receipt ? (
         <>
-          <p>Receipt</p>
-          <code>{row.receipt.id}</code>
           <div className="receipt-result" data-state={row.receipt.result}>
             <Glyph name={row.receipt.result === 'complete' ? 'check' : 'cancel'} />
             {row.receipt.result} · exit {row.receipt.exit}
             {row.receipt.reason !== 'none' && ' · ' + row.receipt.reason}
           </div>
+          <p className="receipt-note">
+            <Glyph name="info" />
+            This receipt shows the recorded result. Refresh activity to check the current capture.
+          </p>
         </>
       ) : (
         <p>
@@ -91,6 +116,8 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   const focusButton = useRef<HTMLButtonElement>(null);
   const adjustButton = useRef<HTMLButtonElement>(null);
   const solo = !!selected && expanded === selected.operation;
+  const history = useRef<HTMLElement>(null);
+  const filterButton = useRef<HTMLButtonElement>(null);
   const [search, find] = useState('');
   const [filter, limit] = useState('All outcomes');
   const [filters, openFilters] = useState(false);
@@ -101,10 +128,18 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
         field.toLowerCase().includes(search.trim().toLowerCase()),
       ),
   );
+  const outsideFilter = selected && !shown.some((item) => item.operation === selected.operation);
   function reset() {
     find('');
     limit('All outcomes');
   }
+  function clearFilters() {
+    reset();
+    history.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+  }
+  useLayoutEffect(() => {
+    if (filters) history.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
+  }, [filters]);
   const prefixes = page.items.map((item) => item.operation.slice(0, 8));
   const collisions = new Set(prefixes.filter((id, i) => prefixes.indexOf(id) !== i));
   const feedback = useRef<HTMLParagraphElement>(null);
@@ -292,9 +327,11 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                 return;
               }
               if (e.key === 'Escape')
-                row.current?.parentElement
-                  ?.querySelector<HTMLButtonElement>('li button[aria-current]')
-                  ?.focus();
+                (
+                  history.current?.querySelector<HTMLButtonElement>(
+                    'li button[aria-current]:enabled',
+                  ) ?? filterButton.current
+                )?.focus();
             }}
           >
             <Outcome
@@ -316,16 +353,17 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             </p>
           </div>
         )}
-        <section className="activity" aria-labelledby="records" hidden={solo}>
+        <section className="activity" ref={history} aria-labelledby="records" hidden={solo}>
           <div className="record-line">
             <h2 id="records">Operation records</h2>
-            <span>
+            <span aria-live="polite" aria-atomic="true">
               {shown.length} of {page.items.length} on page{page.next ? ' · more available' : ''}
             </span>
           </div>
           <button
             className="jump"
             type="button"
+            ref={filterButton}
             aria-expanded={filters}
             onClick={() => {
               if (filters) reset();
@@ -344,59 +382,79 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
               onFilter={limit}
             />
           )}
+          {outsideFilter && filters && (
+            <p className="outside-filter">
+              The selected operation is outside these results. Its details remain open.
+            </p>
+          )}
           {!page.items.length ? (
-            <p>No records on this page. Refresh to check for changes.</p>
+            <Notice
+              tone="info"
+              title="No records on this page."
+              detail="Refresh to check for changes."
+            />
           ) : !shown.length ? (
-            <div>
-              <p>No matching operations on this page.</p>
-              <button type="button" className="jump" onClick={reset}>
-                Clear filters
-              </button>
-            </div>
+            <Notice
+              tone="search"
+              title="No matching operations on this page."
+              detail="Try a different reference or clear your filters."
+              action={{ label: 'Clear filters', run: clearFilters }}
+            />
           ) : (
-            <ol>
-              {shown.map((item) => (
-                <li key={item.operation}>
-                  <button
-                    type="button"
-                    disabled={busy}
-                    aria-current={item.operation === selected?.operation ? 'true' : undefined}
-                    onClick={() => {
-                      void api.select(item.operation);
-                    }}
-                  >
-                    <span>{titles[item.action]}</span>
-                    <code
-                      data-full={collisions.has(item.operation.slice(0, 8))}
-                      title={item.operation}
+            <>
+              <div className="column-names" aria-hidden="true">
+                <span>Operation</span>
+                <span>Reference</span>
+                <span>Outcome</span>
+                <span>Created (UTC)</span>
+              </div>
+              <ol>
+                {shown.map((item) => (
+                  <li key={item.operation}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      aria-current={item.operation === selected?.operation ? 'true' : undefined}
+                      onClick={() => {
+                        void api.select(item.operation);
+                      }}
                     >
-                      {item.operation}
-                    </code>
-                    <time
-                      title={'Created ' + new Date(item.created).toISOString()}
-                      dateTime={new Date(item.created).toISOString()}
-                    >
-                      <span className="sr-only">
-                        Created {new Date(item.created).toISOString().slice(0, 10)}{' '}
+                      <span className="operation-name">
+                        <Glyph name={item.action} />
+                        {titles[item.action]}
                       </span>
-                      {new Date(item.created).toISOString().slice(11, 19)} UTC
-                    </time>
-                    <strong data-state={item.state}>
-                      <Glyph
-                        name={
-                          item.state === 'complete'
-                            ? 'check'
-                            : item.state === 'failed' || item.state === 'denied'
-                              ? 'cancel'
-                              : 'clock'
-                        }
-                      />
-                      {outcomes[item.state]}
-                    </strong>
-                  </button>
-                </li>
-              ))}
-            </ol>
+                      <code
+                        data-full={collisions.has(item.operation.slice(0, 8))}
+                        title={item.operation}
+                      >
+                        {item.operation}
+                      </code>
+                      <time
+                        title={'Created ' + new Date(item.created).toISOString()}
+                        dateTime={new Date(item.created).toISOString()}
+                      >
+                        <span className="sr-only">
+                          Created {new Date(item.created).toISOString().slice(0, 10)}{' '}
+                        </span>
+                        {new Date(item.created).toISOString().slice(11, 19)} UTC
+                      </time>
+                      <strong data-state={item.state}>
+                        <Glyph
+                          name={
+                            item.state === 'complete'
+                              ? 'check'
+                              : item.state === 'failed' || item.state === 'denied'
+                                ? 'cancel'
+                                : 'clock'
+                          }
+                        />
+                        {outcomes[item.state]}
+                      </strong>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </>
           )}
           {page.next && (
             <Button

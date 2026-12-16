@@ -350,7 +350,7 @@ async function parity(operation: string, expected: Wire['Status']['state'], page
     await expect(panel.locator('.receipt-result')).toContainText(
       local.receipt.result + ' · exit ' + local.receipt.exit,
     );
-    await expect(panel.locator('code:has(+ .receipt-result)')).toHaveText(local.receipt.id);
+    await expect(panel.locator('code.receipt-id')).toHaveText(local.receipt.id);
     await expect(panel).toContainText('Decision unavailable');
     if (local.subject) await expect(panel).toContainText(local.subject);
   }
@@ -828,9 +828,9 @@ try {
       const known = recordsBefore.slice(0, 50).find((item) => item.receipt);
       assert(known);
       await page.locator('li button').filter({ hasText: known.operation }).click();
-      await expect(
-        page.getByLabel('Selected operation').locator('code:has(+ .receipt-result)'),
-      ).toHaveText(known.receipt!.id);
+      await expect(page.getByLabel('Selected operation').locator('code.receipt-id')).toHaveText(
+        known.receipt!.id,
+      );
       await button(page, 'Appearance').click();
       const editor = page.locator('.appearance');
       await expect(editor).toBeVisible();
