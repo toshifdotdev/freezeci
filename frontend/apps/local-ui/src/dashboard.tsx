@@ -1,0 +1,372 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { Wire } from '@freezeci/contracts/descriptor';
+import { Button } from '@freezeci/ui';
+import { Appearance } from './appearance';
+import { CommandDrawer, Glyph, labels, type Destination } from './controls';
+import { problem } from './foundation';
+import type { Session, View } from './session';
+
+type Display = Wire['Presentation'];
+type Section = 'activity' | 'overview' | 'preferences';
+type Summary = Pick<Wire['Overview'], 'health' | 'reason' | 'activity' | 'checkedAt'>;
+const sections: Section[] = ['overview', 'activity', 'preferences'];
+const pinState = {
+  ready: 'Available for review',
+  pinned: 'Pinned',
+  pending: 'Pin pending',
+  hold: 'Review required',
+};
+function Overview({
+  project,
+  summary,
+  open,
+}: {
+  project: string;
+  summary: Summary;
+  open: () => void;
+}) {
+  const stamp = new Date(summary.checkedAt).toISOString();
+  return (
+    <>
+      <div className="record-line">
+        <h1>This machine</h1>
+        <button type="button" className="jump" onClick={open}>
+          View operations <span aria-hidden="true">→</span>
+        </button>
+      </div>
+      <p role="status">
+        Checked <time dateTime={stamp}>{stamp.replace('T', ' ').slice(0, 19)} UTC</time>
+      </p>
+      <section className="host" aria-label="Project status">
+        <h2>{project}</h2>
+        <dl>
+          <div>
+            <dt>Library health</dt>
+            <dd>{summary.health}</dd>
+          </div>
+          <div>
+            <dt>Capture</dt>
+            <dd>{pinState[summary.reason]}</dd>
+          </div>
+          <div>
+            <dt>Recent activity</dt>
+            <dd>
+              {summary.activity.observed}
+              {summary.activity.more ? ' or more' : ''} operation
+              {summary.activity.observed === 1 && !summary.activity.more ? '' : 's'}
+            </dd>
+          </div>
+          <div>
+            <dt>Disk capacity</dt>
+            <dd>Unknown · not inspected</dd>
+          </div>
+        </dl>
+      </section>
+      <p>Only the project paired with this tab is visible. Review requests need your terminal.</p>
+    </>
+  );
+}
+
+export function Dashboard({
+  view,
+  api,
+  children,
+}: {
+  view: View;
+  api: Session;
+  children: ReactNode;
+}) {
+  const [pane, show] = useState<Section>('activity');
+  const [host, report] = useState<Summary>();
+  const [saved, baseline] = useState<Display>();
+  const [values, preview] = useState<Display>();
+  const [source, origin] = useState<'defaults' | 'saved'>();
+  const [validated, validate] = useState(false);
+  const [stale, conflict] = useState(false);
+  const [message, tell] = useState('');
+  const [busy, wait] = useState(true);
+  const [collapsed, collapse] = useState(false);
+  const content = useRef<HTMLDivElement>(null);
+  const initial = useRef(true);
+  const mounted = useRef(false);
+  const active = useRef(false);
+  const project = view.project === 'checkout' ? 'Checkout' : 'Reservation';
+  const dirty =
+    !!values &&
+    !!saved &&
+    Object.keys(values).some((k) => values[k as keyof Display] !== saved[k as keyof Display]);
+  const blocked =
+    busy || view.working
+      ? 'Wait for the current check.'
+      : dirty || stale
+        ? 'Save or discard your display changes.'
+        : view.unresolved
+          ? 'Check the pending outcome first.'
+          : view.plan?.decision === 'waiting' || view.plan?.decision === 'approved'
+            ? 'Finish the terminal review first.'
+            : '';
+  function unavailable(id: Destination) {
+    return id === 'activity' && view.unresolved && !busy && !view.working && !dirty && !stale
+      ? ''
+      : blocked;
+  }
+  function current() {
+    return mounted.current && api.alive(view.epoch);
+  }
+  function apply(record: Wire['Preferences']) {
+    baseline(record.values);
+    preview(record.values);
+    origin(record.source);
+    validate(false);
+    conflict(false);
+    collapse(!record.values.rail);
+  }
+  useEffect(() => {
+    mounted.current = true;
+    let cancelled = false;
+    async function load() {
+      try {
+        const { record } = await api.access().preferences();
+        if (!cancelled && current()) apply(record);
+      } catch {
+        if (!cancelled && current())
+          tell('Appearance could not load. Open Appearance to try again.');
+      } finally {
+        if (!cancelled) wait(false);
+      }
+    }
+    void load();
+    return () => {
+      cancelled = true;
+      mounted.current = false;
+    };
+  }, [api, view.epoch]);
+  useLayoutEffect(() => {
+    if (initial.current) {
+      initial.current = false;
+      return;
+    }
+    content.current?.focus();
+  }, [pane]);
+  async function request(task: 'overview' | 'preferences' | 'discard' | 'validate' | 'save') {
+    if (active.current || !current()) return;
+    active.current = true;
+    wait(true);
+    tell('');
+    try {
+      const scope = api.access();
+      if (task === 'overview') {
+        const { health, reason, activity, checkedAt } = await scope.overview();
+        if (current() && reason === view.reason) report({ health, reason, activity, checkedAt });
+        else if (current()) tell('The capture changed. Check the project again.');
+      } else if (task === 'validate') {
+        await scope.validate();
+        if (current()) {
+          validate(true);
+          tell('Changes validated. Review them before saving.');
+        }
+      } else if (task === 'save') {
+        const record = await scope.save();
+        if (current()) {
+          apply(record);
+          tell('Appearance saved on this machine.');
+        }
+      } else {
+        if (task === 'discard') scope.discard();
+        const { record } = await scope.preferences();
+        if (current()) {
+          apply(record);
+          if (task === 'discard') {
+            tell('Draft discarded. Current settings loaded.');
+          }
+        }
+      }
+    } catch (error) {
+      if (!mounted.current) return;
+      if (task === 'save' && problem(error, true) === 'unknown-write') {
+        try {
+          const { outcome, record } = await api.reconcileAppearance();
+          if (!current()) throw Error();
+          apply(record);
+          conflict(true);
+          tell(
+            outcome === 'matches'
+              ? 'Save reply lost. Current values match. Reload before editing.'
+              : 'Save reply lost. Current values differ. Reload before editing.',
+          );
+        } catch {
+          api.end('Save outcome unknown. Pair again and check Appearance before editing.');
+        }
+      } else {
+        validate(false);
+        if (task === 'validate' || task === 'save' || task === 'discard') conflict(true);
+        tell(
+          task === 'overview'
+            ? 'Project check unavailable. Try again.'
+            : 'Display settings could not be confirmed. Reload before editing.',
+        );
+      }
+    } finally {
+      active.current = false;
+      if (mounted.current) wait(false);
+    }
+  }
+  function change(next: Display) {
+    if (!current() || busy || stale) return;
+    try {
+      const draft = api.access().preview(next);
+      preview(draft);
+      collapse(!draft.rail);
+      validate(false);
+      tell('');
+    } catch {
+      conflict(true);
+      validate(false);
+      tell('Display settings changed. Reload before editing.');
+    }
+  }
+  function go(id: Destination) {
+    if (unavailable(id) || active.current || !current()) return;
+    try {
+      const scope = api.access();
+      if (pane === 'preferences') scope.discard();
+      scope.select(id, view.selected ?? undefined);
+      tell('');
+      if (id === 'overview') {
+        report(undefined);
+        show(id);
+        void request(id);
+      } else if (id === 'preferences') {
+        baseline(undefined);
+        show(id);
+        void request(id);
+      } else {
+        show('activity');
+        if (id === 'pin') void api.plan(null);
+        else if (id === 'cancel' || id === 'reconcile') {
+          if (view.selected) void api.plan(view.selected);
+        } else if (pane === 'activity') content.current?.focus();
+      }
+    } catch {
+      tell('Selection unavailable. Check the current project and try again.');
+    }
+  }
+  return (
+    <div
+      className="workspace"
+      data-theme={pane === 'preferences' || source === 'saved' ? values?.theme : undefined}
+      data-collapse={collapsed}
+      data-density={values?.density}
+      data-motion={values?.motion}
+      data-text={values?.text}
+      data-code={values?.code}
+      data-log={values?.log}
+      data-layout={values?.layout}
+      data-split={values?.split}
+    >
+      <div className="rail">
+        <div className="rail-title">
+          <span>Local</span>
+          <button
+            type="button"
+            aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+            aria-expanded={!collapsed}
+            onClick={() => collapse(!collapsed)}
+          >
+            <Glyph name="rail" />
+          </button>
+        </div>
+        <nav aria-label="Local workspace">
+          {sections.map((id) => (
+            <button
+              key={id}
+              type="button"
+              title={unavailable(id) || labels[id]}
+              aria-label={labels[id]}
+              aria-current={pane === id ? 'page' : undefined}
+              aria-disabled={!!unavailable(id)}
+              onClick={() => go(id)}
+            >
+              <Glyph name={id} />
+              <span>{labels[id]}</span>
+            </button>
+          ))}
+        </nav>
+        <Button
+          className="quiet-action"
+          aria-label="End session"
+          onPress={() => {
+            void api.close();
+          }}
+        >
+          <Glyph name="exit" />
+          <span>End session</span>
+        </Button>
+      </div>
+      <div className="desk">
+        <div className="work-line">
+          <span className="project">
+            <i aria-hidden="true" />
+            {project} <span> / {labels[pane]}</span>
+          </span>
+          <CommandDrawer entries={api.menu()} go={go} blocked={blocked} />
+        </div>
+        <div ref={content} tabIndex={-1} className="view">
+          {pane === 'activity' ? (
+            children
+          ) : pane === 'overview' && host ? (
+            <Overview project={project} summary={host} open={() => go('activity')} />
+          ) : (
+            <>
+              <h1>{pane === 'overview' ? 'This machine' : 'Appearance'}</h1>
+              {pane === 'preferences' && saved && values ? (
+                <>
+                  <p>
+                    {source === 'saved' ? 'Saved on this machine' : 'Using defaults'} · Preview
+                    changes in this tab before saving.
+                  </p>
+                  <Appearance
+                    saved={saved}
+                    values={values}
+                    onChange={change}
+                    onValidate={() => {
+                      void request('validate');
+                    }}
+                    onSave={() => {
+                      void request('save');
+                    }}
+                    onDiscard={() => {
+                      void request('discard');
+                    }}
+                    validated={validated}
+                    busy={busy}
+                    stale={stale}
+                    message={message}
+                  />
+                </>
+              ) : (
+                <>
+                  <p role="status">{busy ? 'Checking the local service…' : message}</p>
+                  {!busy && (
+                    <button
+                      type="button"
+                      className="jump"
+                      onClick={() => {
+                        void request(pane);
+                      }}
+                    >
+                      Try again
+                    </button>
+                  )}
+                </>
+              )}
+            </>
+          )}
+          {message && (pane === 'activity' || (pane === 'overview' && host)) && (
+            <p role="alert">{message}</p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

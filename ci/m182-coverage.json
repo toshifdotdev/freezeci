@@ -103,6 +103,9 @@
   ],
   "hooks": [
     "frontend/apps/local-ui/src/compatibility.tsx",
+    "frontend/apps/local-ui/src/appearance.tsx",
+    "frontend/apps/local-ui/src/controls.tsx",
+    "frontend/apps/local-ui/src/dashboard.tsx",
     "frontend/apps/local-ui/src/paired.tsx"
   ],
   "ui": [

@@ -43,6 +43,7 @@ export function session(
   const life = new AbortController();
   const api = channel(life.signal);
   let scoped: ReturnType<typeof workspace> | undefined;
+  let reconciling = false;
   let hints: BroadcastChannel | undefined;
   function release() {
     scoped?.dispose();
@@ -68,6 +69,9 @@ export function session(
           isSuspended: () => !!offlineCheck,
           pause,
           mask,
+          uncertain: () => {
+            reconciling = true;
+          },
           lost: end,
           hint: () => hints?.postMessage('changed'),
         },
@@ -271,7 +275,10 @@ export function session(
       caps = renewed;
       offlineCheck = undefined;
       expire();
-      if (scoped && !scoped.matches(caps)) release();
+      if (scoped && !scoped.matches(caps)) {
+        if (reconciling) return end('The session changed. Pair again to check Appearance.');
+        release();
+      }
       if (previous && previous.epoch !== caps.epoch) {
         mask();
         observation.abort();
@@ -367,6 +374,18 @@ export function session(
     stop,
     end,
     access,
+    menu: () => (caps ? commands(caps, model?.selected ?? undefined) : []),
+    async reconcileAppearance() {
+      if (!reconciling || !scoped) throw new Refused(409);
+      const owner = scoped;
+      const { outcome, record } = await owner.preferences();
+      if (scoped !== owner || !reconciling || (outcome !== 'matches' && outcome !== 'different'))
+        throw new Refused(409);
+      owner.discard();
+      reconciling = false;
+      display({});
+      return { outcome, record };
+    },
     offline() {
       if (pairing) return end('Pairing interrupted. Request a fresh code in the terminal.');
       if (!model || closing || life.signal.aborted) return;
@@ -378,7 +397,9 @@ export function session(
     alive: (epoch: string) => {
       try {
         api.ensure();
-        return !closing && !offlineCheck && api.epoch() === epoch && !life.signal.aborted;
+        return (
+          !reconciling && !closing && !offlineCheck && api.epoch() === epoch && !life.signal.aborted
+        );
       } catch {
         return false;
       }
@@ -492,6 +513,14 @@ export function session(
       run(async () => {
         const plan = model?.plan;
         if (plan?.decision !== 'approved') return;
+        // A previous preferences write can leave only the reserved revoke proof.
+        // Wait for normal renewal and require a new press. No request went out.
+        if (!api.canSubmit()) {
+          display({
+            message: 'No request sent. Wait for the session to renew, then submit again.',
+          });
+          return;
+        }
         reviewing.abort();
         observation.abort();
         display({

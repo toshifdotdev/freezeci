@@ -280,6 +280,7 @@ export function channel(signal: AbortSignal) {
   return {
     ensure,
     deadline: () => lease,
+    canSubmit: () => nonces.length >= 2,
     epoch: () => epoch,
     async pair(code: string) {
       check(!secret && !session && /^[0-9a-f]{32}$/.test(code));

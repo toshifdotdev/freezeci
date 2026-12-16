@@ -48,6 +48,7 @@ function create() {
     validate: vi.fn<wire.Client['validate']>(),
     save: vi.fn<wire.Client['save']>(),
     ensure: vi.fn<wire.Client['ensure']>(),
+    canSubmit: vi.fn(() => true),
     epoch: vi.fn(() => caps.epoch),
     deadline: vi.fn(() => performance.now() + 5000),
     pair: vi.fn<wire.Client['pair']>().mockResolvedValue(undefined),
@@ -507,6 +508,12 @@ it('Q7 recovers a lost response through an authenticated record and clears it if
   const completed = row();
   completed.operation = plan.operation;
   completed.receipt!.id = plan.operation;
+  port.canSubmit.mockReturnValueOnce(false);
+  await ui.submit();
+  expect(last().plan?.decision).toBe('approved');
+  expect(last().unresolved).toBeNull();
+  expect(port.submit).not.toHaveBeenCalled();
+  expect(last().message).toContain('No request sent');
   port.submit.mockRejectedValueOnce(new wire.Refused(503));
   port.status.mockResolvedValueOnce(completed);
   port.list.mockResolvedValueOnce({ items: [completed], next: null });

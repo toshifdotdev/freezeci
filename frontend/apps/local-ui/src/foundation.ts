@@ -94,7 +94,7 @@ export function commands(c: Cap, row?: Activity) {
       help: entry.help,
       shortcut: entry.shortcut,
       purpose: entry.purpose,
-      reason: enabled ? 'ready' : id === 'pin' ? c.reason : 'unavailable',
+      reason: enabled ? ('ready' as const) : id === 'pin' ? c.reason : ('unavailable' as const),
       enabled,
     };
   });
@@ -195,6 +195,7 @@ type Context = {
   clock: () => number;
   isSuspended: () => boolean;
   mask: () => void;
+  uncertain?: () => void;
   lost: () => void;
   hint: () => void;
   pause: (ms: number, signal: AbortSignal) => Promise<void>;
@@ -407,6 +408,7 @@ export function workspace(context: Context, cap: Cap) {
         stale = true;
         if (problem(e, true) === 'unknown-write') {
           unknown = values;
+          context.uncertain?.();
           context.mask();
         }
         return refuse(e, 'feature', true);

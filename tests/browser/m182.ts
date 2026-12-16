@@ -91,6 +91,7 @@ async function pair(page: Page, code: string) {
   await input.press('Enter');
   await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
   await expect(input).toHaveCount(0);
+  await expect(page.locator('.workspace')).toHaveAttribute('data-density', 'Comfortable');
   await expect(page.locator('main')).toBeFocused();
 }
 async function unpaired(page: Page) {
@@ -403,6 +404,47 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
         );
         await checkAxe(page);
       }
+    }
+    if (!audit && (width === 1440 || width === 320)) {
+      await action('Overview').click();
+      await expect(page.getByLabel('Project status')).toContainText('not inspected');
+      await page.keyboard.press('Control+k');
+      const query = page.getByRole('combobox', { name: 'Search commands' });
+      await expect(query).toBeFocused();
+      await query.fill('cancel');
+      await expect(page.getByRole('option')).toHaveAttribute('aria-disabled', 'true');
+      await query.press('Enter');
+      await expect(query).toBeVisible();
+      await query.press('Escape');
+      await expect(query).toBeHidden();
+      await page.getByRole('button', { name: /Search commands/ }).click();
+      await expect(query).toHaveValue('');
+      await query.fill('appearance');
+      await query.press('Enter');
+      const compact = page.getByRole('radio', { name: 'Compact', exact: true });
+      await expect(compact).not.toBeChecked();
+      await page.getByText('Compact', { exact: true }).click();
+      await expect(action('Operations')).toHaveAttribute('aria-disabled', 'true');
+      await expect(action('Save appearance')).toBeDisabled();
+      await action('Validate changes').click();
+      await expect(action('Save appearance')).toBeEnabled();
+      assert(!(await metrics(page)).overflow);
+      await action('Save appearance').click();
+      await expect(page.getByRole('status')).toContainText('Appearance saved');
+      await action('Operations').click();
+      await expect(rows).toHaveCount(50);
+      await action('Appearance').click();
+      await expect(compact).toBeChecked();
+      await page.getByText('Spacious', { exact: true }).click();
+      await action('Discard changes').click();
+      await expect(compact).toBeChecked();
+      await action('Operations').click();
+      await expect(activity).toBeVisible();
+      await clean(page);
+      assert.equal(fixture.requests.length, 0);
+      await page.waitForResponse(
+        (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+      );
     }
     await page.emulateMedia({ forcedColors: 'active' });
     await action('Review pin').focus();

@@ -17,7 +17,16 @@ const edges = new Map<string, string[]>([
   ['app/page.tsx', ['../src/compatibility', limit]],
   ['src/assets.d.ts', []],
   ['app/pair/page.tsx', ['../../src/paired']],
-  ['src/paired.tsx', ['react', controls, descriptor, './client', './session']],
+  [
+    'src/paired.tsx',
+    ['react', controls, descriptor, './client', './session', './dashboard', './controls'],
+  ],
+  [
+    'src/dashboard.tsx',
+    ['react', descriptor, controls, './appearance', './controls', './foundation', './session'],
+  ],
+  ['src/appearance.tsx', ['react', controls, descriptor]],
+  ['src/controls.tsx', ['react', './foundation']],
   ['src/session.ts', [descriptor, './client.ts', './events.ts', './foundation.ts']],
   ['src/foundation.ts', [descriptor, './client.ts']],
   ['src/events.ts', [descriptor]],
@@ -64,7 +73,13 @@ export function inspectModule(file: string, source: string) {
           if (spec === './detail' && !typeOnly) throw new Error('Eager detail module');
           if (
             (spec === protocol ||
-              (spec === descriptor && ['src/paired.tsx', 'src/session.ts'].includes(file))) &&
+              (spec === descriptor &&
+                [
+                  'src/paired.tsx',
+                  'src/dashboard.tsx',
+                  'src/appearance.tsx',
+                  'src/session.ts',
+                ].includes(file))) &&
             !typeOnly
           )
             throw new Error('Expected type-only browser contract');

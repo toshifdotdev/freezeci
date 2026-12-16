@@ -6,6 +6,9 @@ import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
 
+import { Dashboard } from './dashboard';
+import { Glyph } from './controls';
+
 const themes = ['System', 'Carbon', 'Frost'] as const;
 const titles = { pin: 'Pin capture', cancel: 'Cancel queued pin', reconcile: 'Reconcile record' };
 const outcomes = {
@@ -28,28 +31,46 @@ const reasons = {
 function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan: () => void }) {
   return (
     <section className="focus-record" aria-label="Selected operation">
+      <div className="detail-label">
+        <Glyph name="receipt" />
+        {row.receipt ? 'Local receipt' : 'Operation detail'}
+      </div>
       <div className="record-line">
         <span className="index">{titles[row.action]}</span>
         <h2>{outcomes[row.state]}</h2>
       </div>
-      <p className="identifier">{row.operation}</p>
+      <p>Operation</p>
+      <code>{row.operation}</code>
+      <p>Terminal decision</p>
+      <span>Decision unavailable</span>
+      <p>Created</p>
+      <time dateTime={new Date(row.created).toISOString()}>
+        {new Date(row.created).toISOString().replace('T', ' ').slice(0, 19)} UTC
+      </time>
       {row.subject && (
         <p>
           For operation <code>{row.subject}</code>
         </p>
       )}
       {row.receipt ? (
-        <p>
-          Local receipt · exit {row.receipt.exit} · {row.receipt.result}
-          {row.receipt.reason !== 'none' && ' · ' + row.receipt.reason}
-        </p>
+        <>
+          <p>Receipt</p>
+          <code>{row.receipt.id}</code>
+          <div className="receipt-result" data-state={row.receipt.result}>
+            <Glyph name={row.receipt.result === 'complete' ? 'check' : 'cancel'} />
+            {row.receipt.result} · exit {row.receipt.exit}
+            {row.receipt.reason !== 'none' && ' · ' + row.receipt.reason}
+          </div>
+        </>
       ) : (
         <p>
           {row.cancellable
             ? 'Waiting to start. Cancellation needs a separate terminal decision.'
             : row.recoverable
               ? 'The signed record is available for reconciliation. This will never repeat the pin.'
-              : 'Waiting for a verified outcome. Do not submit again.'}
+              : row.state === 'queued' || row.state === 'started' || row.state === 'uncertain'
+                ? 'Waiting for a verified outcome. Do not submit again.'
+                : 'No receipt is available for this record.'}
         </p>
       )}
       {(row.cancellable || row.recoverable) && (
@@ -65,6 +86,8 @@ function Activity({ view, api }: { view: View; api: Session }) {
   const { page, working, selected, plan } = view;
   const busy =
     !!view.unresolved || working || plan?.decision === 'waiting' || plan?.decision === 'approved';
+  const prefixes = page.items.map((item) => item.operation.slice(0, 8));
+  const collisions = new Set(prefixes.filter((id, i) => prefixes.indexOf(id) !== i));
   const feedback = useRef<HTMLParagraphElement>(null);
   const focus = useRef<HTMLHeadingElement>(null);
   const row = useRef<HTMLDivElement>(null);
@@ -79,45 +102,32 @@ function Activity({ view, api }: { view: View; api: Session }) {
   }, [working, view.epoch, plan?.decision, selected?.state]);
   return (
     <>
-      <div className="intro">
-        <span className="index">
-          Local session / {view.project === 'checkout' ? 'Checkout' : 'Reservation'}
-        </span>
-        <div className="record-line">
-          <h1>Capture activity</h1>
+      <div className="record-line activity-title">
+        <h1>Capture activity</h1>
+        <div className="action-rail">
+          {view.reason === 'ready' && (
+            <Button
+              className="action"
+              onPress={() => {
+                void api.plan(null);
+              }}
+              isDisabled={busy}
+            >
+              <Glyph name="pin" /> Review pin
+            </Button>
+          )}
           <Button
             className="quiet-action"
             onPress={() => {
-              void api.close();
-            }}
-          >
-            End session
-          </Button>
-        </div>
-        <p>{reasons[view.reason]}</p>
-      </div>
-      <div className="action-rail">
-        {view.reason === 'ready' && (
-          <Button
-            className="action"
-            onPress={() => {
-              void api.plan(null);
+              void api.refresh();
             }}
             isDisabled={busy}
           >
-            Review pin
+            <Glyph name="reconcile" /> Refresh activity
           </Button>
-        )}
-        <Button
-          className="quiet-action"
-          onPress={() => {
-            void api.refresh();
-          }}
-          isDisabled={busy}
-        >
-          Refresh activity
-        </Button>
+        </div>
       </div>
+      <p>{reasons[view.reason]}</p>
       {view.unresolved && (
         <div className="decision">
           <p>
@@ -171,7 +181,9 @@ function Activity({ view, api }: { view: View; api: Session }) {
               <p>
                 {plan.decision === 'denied'
                   ? 'Declined in the terminal.'
-                  : 'This approval is no longer active.'}
+                  : plan.decision === 'consumed'
+                    ? 'Approval consumed.'
+                    : 'This approval is no longer active.'}
               </p>
             )}
             {busy && (
@@ -189,56 +201,106 @@ function Activity({ view, api }: { view: View; api: Session }) {
         {selected?.receipt && outcomes[selected.state] + '. '}
         {view.message || (working ? 'Checking the local service…' : '')}
       </p>
-      {selected && (
-        <div ref={row} tabIndex={-1}>
-          <Outcome
-            row={selected}
-            busy={busy}
-            plan={() => {
-              void api.plan(selected);
-            }}
-          />
-        </div>
-      )}
-      <section className="activity" aria-labelledby="records">
-        <h2 id="records">Operation records</h2>
-        {!page.items.length ? (
-          <p>No records on this page. Refresh to check for changes.</p>
-        ) : (
-          <ol>
-            {page.items.map((item) => (
-              <li key={item.operation}>
-                <button
-                  type="button"
-                  disabled={busy}
-                  aria-current={item.operation === selected?.operation ? 'true' : undefined}
-                  onClick={() => {
-                    void api.select(item.operation);
-                  }}
-                >
-                  <span>{titles[item.action]}</span>
-                  <code>{item.operation}</code>
-                  <time dateTime={new Date(item.created).toISOString()}>
-                    {new Date(item.created).toISOString().replace('T', ' ').slice(0, 19)} UTC
-                  </time>
-                  <strong>{outcomes[item.state]}</strong>
-                </button>
-              </li>
-            ))}
-          </ol>
-        )}
-        {page.next && (
-          <Button
-            className="quiet-action"
-            isDisabled={busy}
-            onPress={() => {
-              if (page.next) void api.refresh(page.next);
+      <div className="records">
+        {selected ? (
+          <div
+            className="receipt"
+            ref={row}
+            tabIndex={-1}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape')
+                row.current?.parentElement
+                  ?.querySelector<HTMLButtonElement>('li button[aria-current]')
+                  ?.focus();
             }}
           >
-            Older records
-          </Button>
+            <Outcome
+              row={selected}
+              busy={busy}
+              plan={() => {
+                void api.plan(selected);
+              }}
+            />
+          </div>
+        ) : (
+          <div className="receipt empty-receipt">
+            <Glyph name="receipt" />
+            <h2>Operation detail</h2>
+            <p>
+              {page.items.length
+                ? 'Select an operation to inspect its status and any local receipt.'
+                : 'When an operation is recorded, its details will appear here.'}
+            </p>
+          </div>
         )}
-      </section>
+        <section className="activity" aria-labelledby="records">
+          <div className="record-line">
+            <h2 id="records">Operation records</h2>
+            <span>
+              {page.items.length}
+              {page.next ? ' shown · more available' : ' shown'}
+            </span>
+          </div>
+          {!page.items.length ? (
+            <p>No records on this page. Refresh to check for changes.</p>
+          ) : (
+            <ol>
+              {page.items.map((item) => (
+                <li key={item.operation}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-current={item.operation === selected?.operation ? 'true' : undefined}
+                    onClick={() => {
+                      void api.select(item.operation);
+                    }}
+                  >
+                    <span>{titles[item.action]}</span>
+                    <code
+                      data-full={collisions.has(item.operation.slice(0, 8))}
+                      title={item.operation}
+                    >
+                      {item.operation}
+                    </code>
+                    <time
+                      title={'Created ' + new Date(item.created).toISOString()}
+                      dateTime={new Date(item.created).toISOString()}
+                    >
+                      <span className="sr-only">
+                        Created {new Date(item.created).toISOString().slice(0, 10)}{' '}
+                      </span>
+                      {new Date(item.created).toISOString().slice(11, 19)} UTC
+                    </time>
+                    <strong data-state={item.state}>
+                      <Glyph
+                        name={
+                          item.state === 'complete'
+                            ? 'check'
+                            : item.state === 'failed' || item.state === 'denied'
+                              ? 'cancel'
+                              : 'clock'
+                        }
+                      />
+                      {outcomes[item.state]}
+                    </strong>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
+          {page.next && (
+            <Button
+              className="quiet-action"
+              isDisabled={busy}
+              onPress={() => {
+                if (page.next) void api.refresh(page.next);
+              }}
+            >
+              Older records
+            </Button>
+          )}
+        </section>
+      </div>
       <p className="footnote">
         Switching away clears this tab. Check activity after pairing again. Closing a tab does not
         cancel a started pin.
@@ -280,7 +342,10 @@ export function Paired() {
   const hasSession = view !== null;
   function clear() {
     if (input.current) input.current.value = '';
-    if (panel.current) panel.current.hidden = true;
+    if (panel.current) {
+      panel.current.hidden = true;
+      panel.current.querySelector<HTMLDialogElement>('dialog[open]')?.close();
+    }
   }
   useEffect(() => {
     const hide = () => {
@@ -344,6 +409,7 @@ export function Paired() {
         clear();
         scope.current = null;
         setView(null);
+        select('System');
         setPairing(false);
         setMessage(reason);
       },
@@ -417,7 +483,9 @@ export function Paired() {
             // Masking is synchronous on loss of authority. Keep that hidden
             // node out of the next public pairing render.
             <div key="protected" ref={panel}>
-              <Activity view={view} api={scope.current} />
+              <Dashboard key={view.epoch + view.reason} view={view} api={scope.current}>
+                <Activity view={view} api={scope.current} />
+              </Dashboard>
             </div>
           ) : (
             <>

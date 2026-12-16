@@ -1,0 +1,225 @@
+import { useLayoutEffect, useRef } from 'react';
+import { Button } from '@freezeci/ui';
+import type { Wire } from '@freezeci/contracts/descriptor';
+
+type Display = Wire['Presentation'];
+type Setting = keyof Display;
+const defaults: Display = {
+  theme: 'System',
+  density: 'Comfortable',
+  text: '100',
+  code: '100',
+  log: '100',
+  motion: 'System',
+  layout: 'inspection',
+  split: 65,
+  rail: true,
+};
+const scales = ['100', '112.5', '125'] as const;
+const options = {
+  theme: ['System', 'Carbon', 'Frost'],
+  density: ['Compact', 'Comfortable', 'Spacious'],
+  text: scales,
+  code: scales,
+  log: scales,
+  motion: ['System', 'Standard', 'Reduced'],
+  layout: ['inspection', 'comparison', 'single'],
+  rail: [true, false],
+} as const satisfies { [K in Exclude<Setting, 'split'>]: readonly Display[K][] };
+const labels = {
+  theme: 'Theme',
+  density: 'Density',
+  text: 'Text size',
+  motion: 'Motion',
+  code: 'Code size',
+  log: 'Log size',
+  layout: 'Layout',
+  split: 'First pane width',
+  rail: 'Navigation rail',
+} satisfies Record<Setting, string>;
+const settings = Object.keys(labels) as Setting[];
+
+function displayValue(key: Setting, value: Display[Setting]) {
+  if (typeof value === 'boolean') return value ? 'Shown' : 'Hidden';
+  if (key === 'layout') return String(value).replace(/^./, (letter) => letter.toUpperCase());
+  if (key === 'theme' || key === 'density' || key === 'motion') return String(value);
+  return value + '%';
+}
+
+function ThemeSample({ theme }: { theme: string }) {
+  return (
+    <b className="theme-sample" data-sample={theme} aria-hidden="true">
+      <svg viewBox="0 0 224 68" fill="currentColor" preserveAspectRatio="none">
+        <rect x="9" y="10" width="15" height="9" rx="2" fill="var(--action)" />
+        <rect x="174" y="9" width="40" height="11" rx="2" fill="var(--action)" />
+        <path d="M41 10h56v5H41zM41 36h173v12H41z" />
+        <path
+          d="M12 30h9m-9 10h9m-9 10h9M48 29h74M48 42h50M48 55h66M188 29h18m-18 13h18m-18 13h18"
+          stroke="currentColor"
+          strokeWidth="3"
+        />
+      </svg>
+    </b>
+  );
+}
+
+export function Appearance({
+  saved,
+  values,
+  onChange,
+  onValidate,
+  onSave,
+  onDiscard,
+  validated,
+  busy,
+  stale,
+  message,
+}: {
+  saved: Display;
+  values: Display;
+  onChange: (next: Display) => void;
+  onValidate: () => void;
+  onSave: () => void;
+  onDiscard: () => void;
+  validated: boolean;
+  busy: boolean;
+  stale: boolean;
+  message: string;
+}) {
+  const review = useRef<HTMLHeadingElement>(null);
+  const feedback = useRef<HTMLParagraphElement>(null);
+  const system = useRef<HTMLInputElement>(null);
+  const changes = settings.filter((key) => saved[key] !== values[key]);
+  const count =
+    changes.length === 1 ? '1 unsaved change' : (changes.length || 'No') + ' unsaved changes';
+  const locked = busy || stale;
+  const inactive = locked || !changes.length;
+  useLayoutEffect(() => {
+    if (busy) return;
+    if (stale || validated) review.current?.focus();
+    else if (message && document.activeElement === document.body) feedback.current?.focus();
+  }, [busy, stale, validated, message]);
+
+  return (
+    <div className="appearance">
+      <div className="display-summary">
+        <p>Only you on this machine. Your project and access rules stay unchanged.</p>
+        <Button
+          className="quiet-action"
+          isDisabled={!changes.length && !stale}
+          onPress={() => review.current?.focus()}
+        >
+          {stale ? 'Review conflict' : count}
+        </Button>
+      </div>
+      {settings.map((key) => (
+        <div className="display-row" data-setting={key} key={key}>
+          <div>
+            <strong id={'setting-' + key}>{labels[key]}</strong>
+            {saved[key] !== values[key] && (
+              <span className="saved-value">Saved as {displayValue(key, saved[key])}</span>
+            )}
+            {key === 'density' && <p>Changes the space between rows.</p>}
+            {key === 'motion' && <p>Reduced motion on this device takes priority.</p>}
+            {key === 'split' && <p>Applies when two panes fit side by side.</p>}
+          </div>
+          {key === 'split' ? (
+            <div className="display-split">
+              <input
+                type="range"
+                aria-labelledby="setting-split"
+                aria-valuetext={values.split + '%'}
+                disabled={locked}
+                min={25}
+                max={75}
+                step={1}
+                value={values.split}
+                onChange={(event) => onChange({ ...values, split: event.target.valueAsNumber })}
+              />
+              <strong>{values.split}%</strong>
+            </div>
+          ) : (
+            <fieldset disabled={locked} aria-labelledby={'setting-' + key}>
+              {options[key].map((value) => (
+                <label key={String(value)}>
+                  <input
+                    ref={key === 'theme' && value === 'System' ? system : null}
+                    type="radio"
+                    className="sr-only"
+                    name={'display-' + key}
+                    value={String(value)}
+                    checked={values[key] === value}
+                    onChange={() => onChange({ ...values, [key]: value })}
+                  />
+                  <span>
+                    {key === 'theme' && <ThemeSample theme={String(value)} />}
+                    {displayValue(key, value)}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
+        </div>
+      ))}
+      <Button
+        className="quiet-action"
+        isDisabled={locked || settings.every((key) => defaults[key] === values[key])}
+        onPress={() => {
+          onChange({ ...defaults });
+          system.current?.focus();
+        }}
+      >
+        Reset appearance
+      </Button>
+      {(stale || !!changes.length) && (
+        <section className="display-review" aria-labelledby="display-review">
+          <h2 id="display-review" tabIndex={-1} ref={review}>
+            {stale ? 'Review a display conflict' : 'Review display changes'}
+          </h2>
+          {stale && (
+            <p role="alert">
+              Saving is paused. Discard changes to load the latest settings, then edit again.
+            </p>
+          )}
+          {changes.map((key) => (
+            <div key={key}>
+              <strong>{labels[key]}</strong>
+              <span>
+                Saved
+                <br />
+                {displayValue(key, saved[key])}
+              </span>
+              <span>
+                Proposed
+                <br />
+                {displayValue(key, values[key])}
+              </span>
+            </div>
+          ))}
+        </section>
+      )}
+      <p role="status" aria-atomic="true" tabIndex={-1} ref={feedback}>
+        {message || (busy ? 'Checking display settings…' : '')}
+      </p>
+      <div className="display-actions">
+        <Button
+          className="quiet-action"
+          isDisabled={busy || (!stale && !changes.length)}
+          onPress={onDiscard}
+        >
+          Discard changes
+        </Button>
+        <Button
+          className={validated ? 'quiet-action' : 'action'}
+          isDisabled={inactive || validated}
+          onPress={onValidate}
+        >
+          Validate changes
+        </Button>
+        <Button className="action" isDisabled={inactive || !validated} onPress={onSave}>
+          Save appearance
+        </Button>
+      </div>
+    </div>
+  );
+}

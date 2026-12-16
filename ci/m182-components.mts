@@ -83,9 +83,27 @@ export async function exercise(sources: Map<string, string>, counter: string) {
       assert(script.includes(counter) && !script.includes('write.mjs'));
       const fixture = sample(Array.from({ length: 51 }, row));
       let secondProject = false;
+      let lost = false,
+        writes = 0;
+      let release: (() => void) | undefined;
       const host = await start(
         {
           ...fixture.api,
+          async preferences(...args) {
+            const result = await fixture.api.preferences(...args);
+            if (args[2]) {
+              writes++;
+              if (lost) {
+                lost = false;
+                throw Error('Synthetic lost reply');
+              }
+            } else if (writes === 1 && !release) {
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            }
+            return result;
+          },
           check: async () => {
             const current = await fixture.api.check();
             return secondProject
@@ -172,6 +190,58 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             assert.equal(host.ids().length, 1);
             assert.deepEqual(fixture.requests, []);
           }
+          await button('Collapse navigation').click();
+          await button('Expand navigation').click();
+          await button('Overview').click();
+          await expect(page.getByLabel('Project status')).toContainText('not inspected');
+          await button('View operations').click();
+          await page.keyboard.press('Control+k');
+          const search = page.getByRole('combobox', { name: 'Search commands' });
+          await search.fill('missing');
+          await expect(page.getByText(/No matching commands/)).toBeVisible();
+          await search.fill('');
+          await search.press('ArrowUp');
+          await search.press('Enter');
+          await expect(search).toBeVisible();
+          await search.press('ArrowDown');
+          await search.fill('appearance');
+          await search.press('Enter');
+          const editor = page.locator('.appearance');
+          await editor.getByText('Compact', { exact: true }).click();
+          await button('Reset appearance').click();
+          await expect(button('Validate changes')).toBeDisabled();
+          await editor.getByText('Frost', { exact: true }).click();
+          await editor.getByText('Spacious', { exact: true }).click();
+          await editor.getByText('Reduced', { exact: true }).click();
+          await page.getByRole('slider').press('ArrowLeft');
+          await button('Validate changes').click();
+          await expect(button('Save appearance')).toBeEnabled();
+          lost = true;
+          await button('Save appearance').click();
+          try {
+            await expect.poll(() => !!release).toBe(true);
+            await expect(editor).toBeHidden();
+            await page.locator('.topline').getByText('Frost', { exact: true }).click();
+            await expect(editor).toBeHidden();
+          } finally {
+            release?.();
+          }
+          await expect(editor).toContainText('Current values match');
+          await expect(button('Save appearance')).toBeDisabled();
+          await button('Discard changes').click();
+          await expect(editor).toContainText('Draft discarded');
+          await page.waitForResponse(
+            (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+          );
+          await button('Reset appearance').click();
+          await button('Validate changes').click();
+          await button('Save appearance').click();
+          await expect(editor).toContainText('Appearance saved');
+          assert.equal(writes, 2);
+          await button('Operations').click();
+          await page.waitForResponse(
+            (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+          );
           await button('Older records').click();
           await expect(page.locator('li button')).toHaveCount(1);
           await page.locator('li button').click();
@@ -229,9 +299,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(page.getByText(/No records on this page/)).toBeVisible();
           await expect(review).toHaveCount(0);
           await expect(outcome).toHaveCount(0);
-          await expect(
-            page.getByText('Local session / Reservation', { exact: true }),
-          ).toBeVisible();
+          await expect(page.locator('.workspace .project')).toHaveText('Reservation / Operations');
           await expect(button('Review pin')).toHaveCount(0);
           const target = row();
           const refused = row();
