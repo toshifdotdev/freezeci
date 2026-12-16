@@ -73,7 +73,26 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(jobs.split('  live)')[0]).not.toContain('check live keyring pnpm m182:integration');
   const active = read('.github/workflows/m1-8-3.yml');
   const suite = parse(active).jobs.check;
-  expect(active).not.toMatch(/upload-artifact|download-artifact|actions\/cache|secrets\.|id-token/);
+  expect(active).not.toMatch(/download-artifact|actions\/cache|secrets\.|id-token/);
+  expect(parse(active).on.workflow_dispatch.inputs.delivery.default).toBe('off');
+  expect(suite.if).toContain("inputs.delivery == 'off' && inputs.scene == 'start'");
+  expect(suite.steps.filter((s: Step) => s.uses?.includes('upload-artifact'))).toEqual([
+    {
+      name: 'Send the verified public synthetic crop',
+      id: 'send',
+      if: "${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}",
+      'timeout-minutes': 2,
+      uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
+      with: {
+        path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip',
+        archive: false,
+        'if-no-files-found': 'error',
+        'include-hidden-files': false,
+        'retention-days': 1,
+        overwrite: false,
+      },
+    },
+  ]);
   expect(suite.if).toContain("(inputs.tier == 'live' && inputs.live)");
   expect(suite.env.FREEZECI_UI_LOCK).toBe('${{ inputs.ui_lock }}');
   expect(suite.steps.find((s: Step) => s.run === 'bash ci/m182-run.sh nested').if).toBe(

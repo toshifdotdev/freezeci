@@ -1,4 +1,5 @@
 // Verify the paired workflow, the frozen registry union and per-lock capacity.
+import { scenes } from './m183-frame.mts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -35,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -66,12 +67,35 @@ assert.deepEqual(
   [
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1',
     'actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce',
+    'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
   ],
 );
 assert.equal(job.steps[0].with['persist-credentials'], false);
 assert.equal(job.steps[2].with['package-manager-cache'], false);
-assert(job.steps.slice(-3).every((step: { if: string }) => step.if.includes('always()')));
-assert.doesNotMatch(source, /upload-artifact|download-artifact|actions\/cache|secrets\.|id-token/);
+const steps = job.steps;
+const send = steps.find((s: { id?: string }) => s.id === 'send');
+assert.equal(
+  steps.filter((s: { uses?: string }) => s.uses?.startsWith('actions/upload-artifact@')).length,
+  1,
+);
+assert.equal(workflow.on.workflow_dispatch.inputs.delivery.default, 'off');
+assert.equal(workflow.on.workflow_dispatch.inputs.scene.default, 'start');
+assert.deepEqual(workflow.on.workflow_dispatch.inputs.scene.options, scenes);
+assert.equal(
+  send.if,
+  "${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}",
+);
+assert.deepEqual(send.with, {
+  path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip',
+  archive: false,
+  'if-no-files-found': 'error',
+  'include-hidden-files': false,
+  'retention-days': 1,
+  overwrite: false,
+});
+assert(steps.slice(-7, -4).every((step: { if: string }) => step.if.includes('always()')));
+assert.equal(steps.at(-1).if, "${{ always() && inputs.tier == 'rehearse' }}");
+assert.doesNotMatch(source, /download-artifact|actions\/cache|secrets\.|id-token/);
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 for (const [side, path] of [
