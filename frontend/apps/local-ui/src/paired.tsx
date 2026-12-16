@@ -1,8 +1,8 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button } from '@heroui/react/button';
-import type { Wire } from '../dist/descriptor.js';
+import { Button } from '@freezeci/ui';
+import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
 

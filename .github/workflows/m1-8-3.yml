@@ -8,7 +8,11 @@ on:
         type: string
         required: true
       lock:
-        description: Independently reviewed SHA-256 of the resolved lock
+        description: Independently reviewed SHA-256 of the core lock
+        type: string
+        required: true
+      ui_lock:
+        description: Independently reviewed SHA-256 of the frontend lock
         type: string
         required: true
       workflow_digest:
@@ -23,7 +27,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, locks, styles, project, split, cohort]
+        options: [live, styles, verify, build]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -39,9 +43,8 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      ((inputs.tier == 'live' && inputs.live) || (inputs.tier == 'split' && inputs.live) ||
-       (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live) ||
-       (inputs.tier == 'project' && !inputs.live) || (inputs.tier == 'cohort' && !inputs.live)) &&
+      ((inputs.tier == 'live' && inputs.live) ||
+       ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -55,8 +58,8 @@ jobs:
       FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
       FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
       REVIEW_DIGEST: ${{ inputs.workflow_digest }}
-      FREEZECI_M182_TIER: ${{ inputs.tier == 'split' && 'live' || inputs.tier }}
-      FREEZECI_M183_SPLIT: ${{ inputs.tier == 'split' }}
+      FREEZECI_M182_TIER: ${{ inputs.tier == 'build' && 'fast' || inputs.tier == 'verify' && 'browser' || inputs.tier }}
+      FREEZECI_UI_LOCK: ${{ inputs.ui_lock }}
       NEXT_TELEMETRY_DISABLED: '1'
     defaults:
       run:
@@ -77,9 +80,12 @@ jobs:
           test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
           [[ "$REVIEW_DIGEST" =~ ^[a-f0-9]{64}$ ]]
           test "$(sha256sum .github/workflows/m1-8-3.yml | cut -d' ' -f1)" = "$REVIEW_DIGEST"
-          test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
+          test "$FREEZECI_APPROVED_LOCK" = 6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5
           test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
-          test "$(stat -c %s pnpm-lock.yaml)" = 147679
+          test "$(stat -c %s pnpm-lock.yaml)" = 107574
+          test "$FREEZECI_UI_LOCK" = a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a
+          test "$(sha256sum frontend/pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_UI_LOCK"
+          test "$(stat -c %s frontend/pnpm-lock.yaml)" = 101554
           status=$(git status --porcelain=v1 --ignored)
           test -z "$status"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
@@ -107,22 +113,10 @@ jobs:
           tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
-      - name: Compare disposable lockfiles
-        if: ${{ (inputs.tier == 'locks' || inputs.tier == 'project' || inputs.tier == 'cohort') && !inputs.live }}
-        timeout-minutes: 20
-        run: bash ci/m183-locks.sh
-      - name: Regenerate both pinned workspace plans
-        if: ${{ inputs.tier == 'split' && inputs.live }}
-        env:
-          FREEZECI_M182_TIER: split
-        timeout-minutes: 4
-        run: bash ci/m183-locks.sh
       - name: Acquire frozen dependencies and check the public inventory
-        if: ${{ inputs.live || inputs.tier == 'styles' }}
-        timeout-minutes: 4
+        timeout-minutes: 5
         run: bash ci/m182-run.sh acquire
       - name: Prepare disposable test services
-        if: ${{ inputs.live || inputs.tier == 'styles' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -146,30 +140,29 @@ jobs:
           trap - EXIT
           test ! -e "$config"
       - name: Offline build, contracts, graph, export and verified package
-        if: ${{ inputs.live || inputs.tier == 'styles' }}
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
-      - name: Build both install orders and verify the isolated client offline
-        if: ${{ inputs.tier == 'split' && inputs.live }}
-        timeout-minutes: 14
-        run: bash ci/m182-run.sh split
+      - name: Verify independent installs and release pairing in both orders
+        if: ${{ inputs.live || inputs.tier == 'verify' }}
+        timeout-minutes: 12
+        run: bash ci/m182-run.sh nested
       - name: Compare full and selective styles offline
         if: ${{ inputs.tier == 'styles' && !inputs.live }}
         timeout-minutes: 26
         run: bash ci/m182-run.sh styles
       - name: Serial regression, installed consumers and mutation
-        if: ${{ inputs.live }}
+        if: ${{ inputs.live || inputs.tier == 'verify' }}
         id: suite
         timeout-minutes: 7
         run: bash ci/m182-run.sh suite
       - name: Clean Chromium, accessibility and network faults
         id: browser
-        if: ${{ success() && inputs.live }}
+        if: ${{ success() && (inputs.live || inputs.tier == 'verify') }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh browser
       - name: Reserve time for live verification and cleanup
-        if: ${{ inputs.tier == 'split' && inputs.live }}
+        if: ${{ inputs.live }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -180,19 +173,15 @@ jobs:
           (( age >= 0 && age <= 1320 ))
       - name: Prepare pinned synthetic services
         id: docker
-        if: ${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}
+        if: ${{ inputs.live && inputs.tier == 'live' }}
         timeout-minutes: 4
         run: bash ci/m182-docker.sh prepare
       - name: Verify both installed live journeys
-        if: ${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}
+        if: ${{ inputs.live && inputs.tier == 'live' }}
         timeout-minutes: 12
         env:
           FREEZECI_M182_LIVE: 'true'
         run: bash ci/m182-run.sh live
-      - name: Retire both projections and verify rollback offline
-        if: ${{ inputs.tier == 'split' && inputs.live }}
-        timeout-minutes: 4
-        run: bash ci/m182-run.sh rollback
       - name: Measure all affected source coverage without network access
         if: ${{ success() && steps.suite.outcome == 'success' }}
         timeout-minutes: 4
@@ -203,7 +192,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
-          for stage in fast suite browser live coverage styles split rollback; do
+          for stage in fast suite browser live coverage styles nested; do
             unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
             state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
             if [[ -n "$state" ]]; then

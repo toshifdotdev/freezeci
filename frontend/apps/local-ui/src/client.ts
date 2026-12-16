@@ -1,5 +1,5 @@
 import createClient from 'openapi-fetch';
-import type { paths } from '../dist/protocol.js';
+import type { paths } from '@freezeci/contracts/protocol';
 import {
   descriptor,
   type Wire,
@@ -10,7 +10,7 @@ import {
   instruction,
   reasons,
   transcript,
-} from '../dist/descriptor.js';
+} from '@freezeci/contracts/descriptor';
 
 export class Refused extends Error {
   readonly status: number;

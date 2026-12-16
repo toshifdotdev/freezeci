@@ -19,22 +19,17 @@
       }
     ],
     "types": ["node", "react", "react-dom"],
-    "rootDir": ".",
+    "rootDir": "../..",
     "tsBuildInfoFile": ".next/compat.tsbuildinfo"
   },
   "include": [
     "next-env.d.ts",
-    "dist/*.d.ts",
+    "../../packages/ui/index.ts",
     "app/**/*.tsx",
     "src/**/*.tsx",
     "src/**/*.ts",
     ".next/types/**/*.ts",
     ".next/dev/types/**/*.ts"
   ],
-  "exclude": ["node_modules", "out"],
-  "references": [
-    {
-      "path": "../../packages/contracts"
-    }
-  ]
+  "exclude": ["node_modules", "out"]
 }

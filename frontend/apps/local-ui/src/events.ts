@@ -1,4 +1,4 @@
-import { type Wire, accepts, decode, descriptor } from '../dist/descriptor.js';
+import { type Wire, accepts, decode, descriptor } from '@freezeci/contracts/descriptor';
 
 export class Gap extends Error {}
 export const reconnect = [500, 1000, 2000] as const;

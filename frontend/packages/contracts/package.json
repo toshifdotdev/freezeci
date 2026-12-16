@@ -1,0 +1,19 @@
+{
+  "name": "@freezeci/contracts",
+  "version": "0.1.0-m1.4",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./descriptor": {
+      "types": "./dist/descriptor.d.ts",
+      "default": "./dist/descriptor.js"
+    },
+    "./limit": {
+      "types": "./dist/limit.d.ts",
+      "default": "./dist/limit.js"
+    },
+    "./protocol": {
+      "types": "./dist/protocol.d.ts"
+    }
+  }
+}

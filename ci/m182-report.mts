@@ -31,7 +31,7 @@ const coord = (tag: string, file: string, n: string) => {
 };
 function inspect(line: string) {
   for (const hit of line.matchAll(
-    /(?:^|[ /])((?:ci|scripts|tests|apps|packages)\/[a-zA-Z0-9._/-]+\.(?:[cm]?tsx?|js)):(\d{1,6})(?::\d+)?/g,
+    /(?:^|[ /])((?:ci|scripts|tests|apps|frontend|packages)\/[a-zA-Z0-9._/-]+\.(?:[cm]?tsx?|js)):(\d{1,6})(?::\d+)?/g,
   )) {
     const path = hit[1]!;
     coord(
@@ -51,11 +51,14 @@ const allowed = [
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
   /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
-  /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
+  /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
-  /^M182 coverage sources 112 \d{1,3} \d{1,3}$/,
+  /^M182 coverage sources 113 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
+  /^M182 coverage rows 113(?: \d{1,6}){4}$/,
+  /^M183 inventory (?:core 354 302 293 4|ui 295 191 183 3)$/,
+  /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
   /^M182 coverage rows 109(?: \d{1,6}){16}$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
   /^M183 presentation (?:checkout|reservation)(?: \d{1,6}){5}$/,
@@ -66,19 +69,10 @@ for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
   if (
-    (label === 'split' || label === 'rollback' || label === 'live') &&
-    /^M183 split (?:stage|pairs|inventory|client|order|ready|restored|installed|failure|reason)(?: \d{1,9}){1,8}$/.test(
-      line,
-    )
+    label === 'nested' &&
+    /^M183 nested (?:client|order|pair|stage|verified)(?: \d{1,6}){2,3}$/.test(line)
   )
     counters.push(line);
-  if (
-    label === 'split' &&
-    /^M183 split digest [12] (?:closure|contractManifest|assetManifest) [a-f0-9]{64}$/.test(line)
-  )
-    counters.push(line);
-  if (label === 'split' && /^M183 split delivery(?: [01]){3}$/.test(line)) counters.push(line);
-  if (label === 'split' && /^M183 split changes(?: \d{1,3}){8}$/.test(line)) counters.push(line);
   if (label === 'notices' && /^M183 license(?: \d{1,5}){8}$/.test(line)) counters.push(line);
   if (
     label === 'baseline' &&
@@ -104,7 +98,7 @@ for (const source of lines) {
     label === 'coverage' &&
     rc !== '0' &&
     gaps.length < 512 &&
-    /^M182 gaps (?:[1-9]\d?|10\d|11[012])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
+    /^M182 gaps (?:[1-9]\d?|10\d|11[0123])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
@@ -128,7 +122,11 @@ for (const source of lines) {
   const lint = /^\s+(\d+):\d+\s+(?:error|warning)\s+.+?\s+([a-z@/-]{2,70})\s*$/.exec(line);
   if (lint) coord('lint ' + lint[2], current, lint[1]!);
   const ts = /^([a-zA-Z0-9._/-]+)\((\d+),\d+\): error (TS\d{3,6})/.exec(line);
-  if (ts) coord(ts[3]!, ts[1]!, ts[2]!);
+  if (ts) {
+    const path = ts[1]!;
+    const prefix = /^(?:apps\/local-ui|packages\/ui)\//.test(path) ? 'frontend/' : '';
+    coord(ts[3]!, prefix + path, ts[2]!);
+  }
   const fmt = /^\[warn\] ([a-zA-Z0-9._/-]+)$/.exec(line);
   if (fmt && git.has(fmt[1]!)) notes.add('format ' + fmt[1]);
   const err =
@@ -205,28 +203,15 @@ try {
       for (const id of [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368])
         once(new RegExp('^M183 license ' + id + ' '));
     }
-    if (label === 'split') {
-      once(/^M183 split pairs 2 2$/, 2);
-      once(/^M183 split delivery 1 1 1$/);
-      once(/^M183 split changes \d{1,3} \d{1,3} 0 0 0 0 0 0$/);
-      once(/^M183 split client /, 2);
-      once(/^M183 split inventory /, 4);
-      for (const n of [1, 2])
-        for (const side of ['0 354', '1 295'])
-          once(new RegExp('^M183 split inventory ' + n + ' ' + side + '(?: [0-9]{1,3}){3}$'));
-      for (const key of ['closure', 'contractManifest', 'assetManifest']) {
-        const values = [1, 2].map((n) => {
-          const label = 'M183 split digest ' + n + ' ' + key + ' ';
-          once(new RegExp('^' + label));
-          return counters.find((l) => l.startsWith(label))!.slice(label.length);
-        });
-        assert.equal(values[0], values[1]);
-      }
-      once(/^M183 split order 1 12 354$/);
-      once(/^M183 split order 2 12 354$/);
-      once(/^M183 split ready 2 1$/);
+    if (label === 'nested') {
+      once(/^M183 nested verified 2 1 0$/);
+      once(/^M183 nested client /, 3);
+      once(/^M183 nested pair 1 5$/, 3);
+      once(/^M183 inventory core 354 302 293 4$/, 2);
+      once(/^M183 inventory ui 295 191 183 3$/, 2);
+      once(/^M183 nested order 1 12 354$/);
+      once(/^M183 nested order 2 12 354$/);
     }
-    if (label === 'rollback') once(/^M183 split restored 458 354$/);
     if (label === 'styles') {
       once(/^M183 styles summary 10 0$/);
       once(/^M183 styles regression [01] 1 [1-9]\d{0,6}$/, 2);
@@ -257,6 +242,8 @@ try {
       }
     }
     if (label === 'baseline') {
+      once(/^M183 capacity core 107574 42426 0$/);
+      once(/^M183 capacity ui 101554 48446 0$/);
       once(/^M183 index /);
       once(/^M183 gaps /);
       once(/^M183 observation /);
@@ -264,6 +251,8 @@ try {
     }
     if (label === 'inventory') {
       once(/^M18 dependency inventory /);
+      once(/^M183 inventory core 354 302 293 4$/);
+      once(/^M183 inventory ui 295 191 183 3$/);
       once(/^M18 installed /);
     }
     if (label === 'advisory') once(/^M182 advisory packages 458 hits 0$/);
@@ -287,7 +276,6 @@ try {
     if (label === 'paired') once(/^M182 reconnect 3 /);
     if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
     if (label === 'live') {
-      if (process.env.FREEZECI_M183_SPLIT === 'true') once(/^M183 split installed 1 1$/);
       for (const phase of ['before', 'after', 'controlBefore', 'controlAfter'])
         for (const index of [0, 1, 2])
           once(new RegExp('^M182 memory ' + phase + ' ' + index + ' '));
@@ -343,6 +331,7 @@ try {
         'storage-local',
         'local-api',
         'local-ui',
+        'controls',
         'authority',
         'business',
         'hooks',
@@ -350,7 +339,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 112 0$/);
+      once(/^M182 coverage gates 113 0$/);
       const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
       assert(Number.isSafeInteger(added) && added >= 70);
       once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));

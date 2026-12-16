@@ -101,6 +101,18 @@ export async function profile(doc: Manifest) {
         a.origin.workflowAttempt === 1,
       'provenance',
     );
+  demand(await eligibleProfile(p.project, a.origin, doc.profileDigest), 'profile');
+  return d;
+}
+
+// Both capture preparation and restoration require the same exact recipe.
+// The separately frozen frontend is never a producer dependency identity.
+export async function eligibleProfile(
+  project: keyof typeof projects,
+  origin: Manifest['attempt']['origin'],
+  digest: string,
+) {
+  const d = projects[project];
   const currentIntegration = [
     ...integration.slice(0, 3),
     '1dfbc9587799d9dacd04e8193d058ffdade9eb613a447414f22377c9c5c1c577',
@@ -111,16 +123,22 @@ export async function profile(doc: Manifest) {
     'd378db44144785ec3086c0e28ae3d1d02c4ff38c076ccf2af59ea3b05ff1c71a',
   ].flatMap((lock) => [integration, currentIntegration].map((files) => ({ lock, files })));
   // The UI qualification job uses reported-local capture. It grants no CI provenance.
-  if (a.origin.kind === 'local') {
+  if (origin.kind === 'local') {
     approved.push({
       lock: '6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072',
       files: currentIntegration,
     });
-    if (a.origin.dirty === false && a.origin.checkout !== null && a.origin.branch === null)
+    if (origin.dirty === false && origin.checkout !== null && origin.branch === null) {
       approved.push({
         lock: 'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
         files: currentIntegration,
       });
+      if (origin.authority === 'reported')
+        approved.push({
+          lock: '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5',
+          files: currentIntegration,
+        });
+    }
   }
   const expected = await Promise.all(
     approved.flatMap(({ lock, files }) =>
@@ -131,11 +149,10 @@ export async function profile(doc: Manifest) {
           source: d.source,
           lock,
           integration: files,
-          revision: a.origin.checkout,
+          revision: origin.checkout,
         }),
       ),
     ),
   );
-  demand(expected.includes(doc.profileDigest), 'profile');
-  return d;
+  return expected.includes(digest);
 }

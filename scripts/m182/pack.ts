@@ -74,7 +74,10 @@ assert(sources.has(realpathSync(join(root, 'node_modules/express'))));
 // Preserve the host closure notices and the direct frontend runtime and
 // font notices. This is a review inventory, not redistribution clearance.
 const hostPackages = sources.size;
-const client = resolve('apps/local-ui');
+const client = resolve('frontend/apps/local-ui');
+const uiBytes = readFileSync('frontend/pnpm-lock.yaml');
+const frontend = parse(uiBytes.toString(), { maxAliasCount: 0 });
+const assets = snapshot('frontend/apps/local-ui/out', identity, undefined, true);
 const clientPackage = JSON.parse(readFileSync(join(client, 'package.json'), 'utf8'));
 for (const [name, version] of Object.entries(clientPackage.dependencies)) {
   if (name.startsWith('@freezeci/') || name === 'react-resizable-panels') continue;
@@ -82,7 +85,8 @@ for (const [name, version] of Object.entries(clientPackage.dependencies)) {
   const p = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
   assert.equal(p.name, name);
   assert.equal(p.version, version);
-  assert(lock.packages[name + '@' + version]?.resolution.integrity);
+  assert(at.startsWith(resolve('frontend/node_modules/.pnpm') + '/'));
+  assert(frontend.packages[name + '@' + version]?.resolution.integrity);
   sources.add(at);
 }
 const notices: string[] = [
@@ -91,6 +95,9 @@ const notices: string[] = [
     build: identity,
     closure,
     lock: sha(readFileSync('pnpm-lock.yaml')),
+    uiLock: sha(uiBytes),
+    contractManifest: sha(readFileSync('frontend/packages/contracts/package.json')),
+    assetManifest: assets.digest,
   }),
 ];
 for (const source of [...sources].sort()) {
@@ -108,7 +115,7 @@ for (const source of [...sources].sort()) {
 assert(notices.some((x) => /SIL OPEN FONT LICENSE/i.test(x)));
 const bytes = result.outputFiles[0]!.contents;
 assert(bytes.byteLength < 8388608);
-const assets = snapshot('apps/local-ui/out', identity, undefined, true);
+
 assert(assets.manifest.csp.includes("connect-src 'self'"));
 assert(!/unsafe-|data:|blob:|\*/.test(assets.manifest.csp));
 const files = Object.fromEntries(
@@ -132,10 +139,12 @@ const files = Object.fromEntries(
       return [path, { sha: sha256, type: item.type, data: item.body.toString('base64') }];
     }),
 );
+const noticeBody = notices.join('\n\n');
+assert(Buffer.byteLength(noticeBody) <= 8 * 1048576);
 for (const [name, content] of [
   ['assets.json', JSON.stringify({ build: identity, csp: assets.manifest.csp, files })],
   ['host.mjs', bytes],
-  ['NOTICES.txt', notices.join('\n\n')],
+  ['NOTICES.txt', noticeBody],
 ] as const)
   writeFileSync(join(root, name), content, { flag: 'wx', mode: 0o600 });
 execFileSync('pnpm', ['pack', '--pack-destination', dir], {

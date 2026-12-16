@@ -1,22 +1,16 @@
 import { pairedWorkflow } from './paired-workflow.mts';
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { parse } from 'yaml';
+import { approvedInventory } from '../scripts/m18/intake.ts';
 
 assert(
   process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
     process.env.GITHUB_SHA === process.env.FREEZECI_APPROVED_SHA &&
     pairedWorkflow(process.env.GITHUB_WORKFLOW_REF),
 );
-const bytes = readFileSync('pnpm-lock.yaml');
-assert.equal(
-  createHash('sha256').update(bytes).digest('hex'),
-  'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
-);
 // Only already-public, registry-resolved names and exact versions. Never
 // transmit a manifest, lockfile, project, registry config or private scope.
-const inventory = Object.keys(parse(bytes.toString(), { maxAliasCount: 0 }).packages).sort();
+// Query both exact frozen graphs together, once per name and version.
+const { keys: inventory } = approvedInventory(process.env.FREEZECI_APPROVED_LOCK ?? '');
 assert.equal(inventory.length, 458);
 const body: Record<string, string[]> = Object.create(null);
 for (const id of inventory) {

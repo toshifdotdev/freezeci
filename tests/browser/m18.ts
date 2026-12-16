@@ -14,7 +14,7 @@ if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.platform !== '
 const build = buildFor(process.env.GITHUB_SHA ?? '');
 const digest = readFileSync('.m18/digest', 'utf8');
 assert.equal(sha(readFileSync('.m18/manifest.json')), digest);
-const assets = snapshot('apps/local-ui/out', build, digest);
+const assets = snapshot('frontend/apps/local-ui/out', build, digest);
 const host = await serve(assets);
 let browser: Browser | undefined;
 

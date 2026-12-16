@@ -33,9 +33,9 @@ coverage/
 *.freezeci
 *.freezeci-report
 *.exchange/
-/apps/local-ui/.next/
-/apps/local-ui/out/
-/apps/local-ui/next-env.d.ts
+/frontend/apps/local-ui/.next/
+/frontend/apps/local-ui/out/
+/frontend/apps/local-ui/next-env.d.ts
 /.m18/
 /apps/local-api/assets.json
 /apps/local-api/host.mjs

@@ -1,0 +1,8 @@
+packages:
+  - apps/*
+  - packages/*
+onlyBuiltDependencies:
+  - esbuild
+strictPeerDependencies: true
+saveExact: true
+autoInstallPeers: false

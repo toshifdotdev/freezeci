@@ -10,13 +10,13 @@
   },
   "scripts": {
     "build": "tsc -b packages/contracts && node scripts/m182/generate.ts && tsc -b && pnpm --filter @freezeci/checkout bundle",
-    "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit",
+    "typecheck": "tsc -b && tsc -p tsconfig.test.json --noEmit && pnpm --dir frontend typecheck",
     "test": "vitest run --maxWorkers=1 --no-file-parallelism",
     "proof": "node scripts/proof.ts",
     "review:proof": "node scripts/review-proof.ts",
     "faults": "node scripts/faults.ts",
     "test:integration": "vitest run --config vitest.integration.ts",
-    "lint": "eslint . --max-warnings=0",
+    "lint": "eslint . --max-warnings=0 && pnpm --dir frontend lint",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check": "pnpm build && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test && pnpm check:boundaries",
@@ -36,7 +36,8 @@
     "m182:consumer": "node scripts/packed-consumer.ts --m182-pair",
     "m182:browser": "node tests/browser/m182.ts",
     "m182:integration": "node scripts/packed-consumer.ts --m182-live",
-    "m18:integration": "node scripts/packed-consumer.ts --m18-live"
+    "m18:integration": "node scripts/packed-consumer.ts --m18-live",
+    "setup:workspace": "pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies && pnpm --dir frontend install --frozen-lockfile --ignore-scripts --strict-peer-dependencies"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

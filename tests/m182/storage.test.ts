@@ -2990,6 +2990,18 @@ it('Q5 distinguishes a disabled capture, a blocked catalog and refusal after rev
     ).rejects.toThrow(/^approval$/);
     expect(see[1]).toMatchObject({ enabled: true, head: before.head, blocked: null });
     expect(await inventory(o)).toEqual(before);
+    for (const project of ['checkout', 'reservation']) {
+      const reviews: SampleReview[] = [];
+      await expect(
+        captureSample({ ...input, project, enabled: true }, async (review) => {
+          reviews.push(review);
+          return false;
+        }),
+      ).rejects.toThrow(/^approval$/);
+      expect(reviews).toHaveLength(1);
+      expect(reviews[0]).toMatchObject({ enabled: true, head: before.head, blocked: null });
+      expect(await inventory(o)).toEqual(before);
+    }
     await access(o, true, async (s) =>
       append(s, { type: 'exchange', trust: { scope: sha('other'), allowed: true } }),
     );

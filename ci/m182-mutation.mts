@@ -20,7 +20,7 @@ const cases = [
     'Q4 fails closed on suspension',
   ],
   [
-    'apps/local-ui/src/events.ts',
+    'frontend/apps/local-ui/src/events.ts',
     'frame.operation !== operation',
     'false',
     'events',

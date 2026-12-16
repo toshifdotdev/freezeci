@@ -18,8 +18,11 @@ test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
 test "$(sha256sum "$workflow" | cut -d' ' -f1)" = "$REVIEW_DIGEST"
 test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
-test "$FREEZECI_APPROVED_LOCK" = c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4
-test "$(stat -c %s pnpm-lock.yaml)" = 147679
+test "$FREEZECI_APPROVED_LOCK" = 6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5
+test "$(stat -c %s pnpm-lock.yaml)" = 107574
+test "$FREEZECI_UI_LOCK" = a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a
+test "$(sha256sum frontend/pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_UI_LOCK"
+test "$(stat -c %s frontend/pnpm-lock.yaml)" = 101554
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 work="/tmp/freezeci-182-$GITHUB_RUN_ID"
 test -d "$work" && test ! -L "$work"
@@ -58,10 +61,15 @@ keyring() {
 case "$1" in
   acquire)
     unset npm_config_offline
-    check graph-lock pnpm install --frozen-lockfile --lockfile-only --ignore-scripts --strict-peer-dependencies
-    git diff --exit-code --quiet -- pnpm-lock.yaml
-    check installed pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies
-    git diff --exit-code --quiet -- pnpm-lock.yaml
+    for side in . frontend; do
+      store="$work/store-core"
+      if [[ "$side" = frontend ]]; then store="$work/store-ui"; fi
+      flags=(--store-dir="$store" --config.ignore-pnpmfile=true --config.auto-install-peers=false --config.manage-package-manager-versions=false --config.verify-store-integrity=true --config.package-import-method=copy)
+      check graph-lock pnpm --dir "$side" install --frozen-lockfile --lockfile-only --ignore-scripts --strict-peer-dependencies "${flags[@]}"
+      git diff --exit-code --quiet -- pnpm-lock.yaml frontend/pnpm-lock.yaml
+      check installed pnpm --dir "$side" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies "${flags[@]}"
+      git diff --exit-code --quiet -- pnpm-lock.yaml frontend/pnpm-lock.yaml
+    done
     check advisory node ci/m182-audit.mts
     ;;
   fast)
@@ -82,23 +90,11 @@ case "$1" in
     check export pnpm m18:export
     check pack pnpm m182:pack
     ;;
-  split|rollback)
+  nested)
     test "$workflow" = .github/workflows/m1-8-3.yml
-    test "$FREEZECI_M183_SPLIT" = true
-    test "$FREEZECI_M182_TIER" = live
     routes=$(/usr/sbin/ip route show default)
     test -z "$routes"
-    check "$1" node ci/m183-split.mts "$1"
-    if [[ "$1" = split ]]; then
-      candidate() ( cd "$work/trial/core" && exec pnpm "$@" )
-      check consumer candidate m182:consumer
-      check companion candidate exec node ci/m182-companion.mts
-      check compatibility candidate m18:browser
-      check paired candidate m182:browser
-    else
-      check consumer pnpm m182:consumer
-      check companion node ci/m182-companion.mts
-    fi
+    check nested node ci/m183-nested.mts
     ;;
   styles)
     test "$workflow" = .github/workflows/m1-8-3.yml
@@ -130,12 +126,7 @@ case "$1" in
     test "$FREEZECI_M182_TIER" = live
     test "$FREEZECI_M182_LIVE" = true
     test -S /var/run/docker.sock
-    if [[ "${FREEZECI_M183_SPLIT:-false}" = true ]]; then
-      test "$workflow" = .github/workflows/m1-8-3.yml
-      check live keyring node ci/m183-split.mts live
-    else
-      check live keyring pnpm m182:integration
-    fi
+    check live keyring pnpm m182:integration
     check native keyring node ci/m182-coverage.mts --native
     ;;
   coverage)

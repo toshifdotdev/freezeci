@@ -1,3 +1,4 @@
+import { approvedInventory } from '../../scripts/m18/intake.ts';
 import { expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { readFileSync } from 'node:fs';
@@ -68,38 +69,27 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
   const native = 'check native keyring node ci/m182-coverage.mts --native';
   expect(jobs.split(native)).toHaveLength(2);
-  const candidate = 'check live keyring node ci/m183-split.mts live';
-  expect(jobs.split(candidate)).toHaveLength(2);
-  expect(jobs.split('  live)')[0]).not.toContain(candidate);
-  expect(jobs.split('  live)\n')[1]?.split('\n    ;;')[0]).toBe(
-    [
-      '    test "$FREEZECI_M182_TIER" = live',
-      '    test "$FREEZECI_M182_LIVE" = true',
-      '    test -S /var/run/docker.sock',
-      '    if [[ "${FREEZECI_M183_SPLIT:-false}" = true ]]; then',
-      '      test "$workflow" = .github/workflows/m1-8-3.yml',
-      '      ' + candidate,
-      '    else',
-      '      check live keyring pnpm m182:integration',
-      '    fi',
-      '    ' + native,
-    ].join('\n'),
+  expect(jobs.split('check live keyring pnpm m182:integration')).toHaveLength(2);
+  expect(jobs.split('  live)')[0]).not.toContain('check live keyring pnpm m182:integration');
+  const active = read('.github/workflows/m1-8-3.yml');
+  const suite = parse(active).jobs.check;
+  expect(active).not.toMatch(/upload-artifact|download-artifact|actions\/cache|secrets\.|id-token/);
+  expect(suite.if).toContain("(inputs.tier == 'live' && inputs.live)");
+  expect(suite.env.FREEZECI_UI_LOCK).toBe('${{ inputs.ui_lock }}');
+  expect(suite.steps.find((s: Step) => s.run === 'bash ci/m182-run.sh nested').if).toBe(
+    "${{ inputs.live || inputs.tier == 'verify' }}",
   );
-  const split = parse(read('.github/workflows/m1-8-3.yml'));
-  const suite = split.jobs.check;
-  expect(suite.env.FREEZECI_M183_SPLIT).toBe("${{ inputs.tier == 'split' }}");
-  expect(suite.if).toContain("(inputs.tier == 'split' && inputs.live)");
   const splitGates = (suite.steps as Step[]).filter(
     (v) => v.run?.includes('m182-docker.sh prepare') || v.run?.includes('m182-run.sh live'),
   );
   expect(splitGates).toHaveLength(2);
   for (const step of splitGates)
-    expect(step.if).toBe("${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}");
+    expect(step.if).toBe("${{ inputs.live && inputs.tier == 'live' }}");
   expect(runner).toContain('PrivateNetwork=yes');
   expect(runner).toContain('--no-new-privs');
   expect(runner).toContain('IPAddressDeny=any');
   expect(jobs).toContain(
-    'pnpm install --frozen-lockfile --ignore-scripts --strict-peer-dependencies',
+    'pnpm --dir "$side" install --frozen-lockfile --ignore-scripts --strict-peer-dependencies',
   );
   const docker = read('ci/m182-docker.sh');
   for (const marker of [
@@ -121,9 +111,23 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(release).toMatch(/new_id "\$id" \|\| return 1[\s\S]+docker image rm --no-prune "\$ref"/);
   expect(docker).toContain('new_id "$(cat "$work/$slot.state")"');
   const lock = readFileSync('pnpm-lock.yaml');
-  expect(lock.length).toBe(147679);
+  expect(lock.length).toBe(107574);
+  expect(file).toContain('c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4');
+  const ui = readFileSync('frontend/pnpm-lock.yaml');
+  expect(ui.length).toBe(101554);
+  const uiHash = createHash('sha256').update(ui).digest('hex');
+  expect(uiHash).toBe('a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a');
+  expect(active).toContain(uiHash);
+  expect(jobs).toContain(uiHash);
   const digest = createHash('sha256').update(lock).digest('hex');
-  for (const source of [file, jobs, read('ci/m182-audit.mts')]) expect(source).toContain(digest);
+  expect(digest).toBe('6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
+  for (const source of [active, jobs]) expect(source).toContain(digest);
+  const inventory = approvedInventory(digest);
+  expect(inventory.keys).toHaveLength(458);
+  expect(inventory.fingerprint).toBe(
+    '14bff8469736cb33d3ad6dd85060c963dc86954515464d6ae26d65faa2ca5671',
+  );
+  expect(() => approvedInventory(uiHash)).toThrow(/Unapproved lock/);
   for (const path of ['capture/profile', 'restore/profiles'])
     expect(read('packages/storage-local/src/' + path + '.ts')).not.toContain('m1-8-2.yml');
 });

@@ -18,7 +18,7 @@ if [[ -d "$work" && ! -L "$work" ]]; then
   test "$(stat -c %a "$work")" = 700
   rm -rf --one-file-system -- "$work"
   # Never traverse a link or an unowned checkout path. Leave unexpected paths alone.
-  for root in . apps/cli apps/local-ui apps/local-api tools/schema examples/checkout examples/reservation \
+  for root in . apps/cli frontend frontend/apps/local-ui frontend/packages/contracts frontend/packages/ui apps/local-api tools/schema examples/checkout examples/reservation \
     packages/{config,contracts,core,engine,local,runtime,sdk,storage-local,trust}; do
     test "$(realpath -e "$root")" = "$(realpath -s "$root")"
     for leaf in node_modules dist tsconfig.tsbuildinfo; do
@@ -30,7 +30,7 @@ if [[ -d "$work" && ! -L "$work" ]]; then
       rm -rf --one-file-system -- "$path"
     done
   done
-  for path in .m18 apps/local-ui/{.next,out,next-env.d.ts} apps/local-api/{assets.json,host.mjs,NOTICES.txt}; do
+  for path in .m18 frontend/apps/local-ui/{.next,out,next-env.d.ts} apps/local-api/{assets.json,host.mjs,NOTICES.txt}; do
     [[ -e "$path" && ! -L "$path" ]] || continue
     tracked=$(git ls-files -- "$path")
     test -z "$tracked"

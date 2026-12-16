@@ -1,8 +1,10 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { isBuiltin } from 'node:module';
 import ts from 'typescript';
-import { inspectShell, checkGenerator } from './m18/edges.ts';
+import { parse } from 'yaml';
+import { browserAllows, inspectShell, checkGenerator } from './m18/edges.ts';
 
 export function acyclic(graph: Map<string, string[]>) {
   const done = new Set<string>(),
@@ -17,26 +19,10 @@ export function acyclic(graph: Map<string, string[]>) {
   }
   for (const name of graph.keys()) visit(name);
 }
-// Install HeroUI's peers without allowing the shell to import them directly.
-const uiPeers = {
-  '@internationalized/date': '3.12.4',
-  'react-aria': '3.54.0',
-  'react-aria-components': '1.23.0',
-};
+// Only producer projects participate in the root TypeScript reference graph.
 const edges: Record<string, string[]> = {
   contracts: ['zod'],
   'local-api': ['@freezeci/contracts', '@freezeci/local', 'express'],
-  'local-ui': [
-    '@freezeci/contracts',
-    '@heroui/react',
-    '@heroui/styles',
-    'geist',
-    'next',
-    'openapi-fetch',
-    'react',
-    'react-dom',
-    'react-resizable-panels',
-  ],
   'storage-local': [
     '@freezeci/config',
     '@freezeci/contracts',
@@ -67,6 +53,7 @@ function exact(actual: string[], expected: string[]) {
     throw new Error('Unexpected dependency set: ' + actual.join(','));
 }
 export function allowed(owner: string, specifier: string) {
+  if (owner === 'local-ui' || owner === 'ui') return browserAllows(owner, specifier);
   if (specifier === '@freezeci/local/dashboard') return owner === 'local-api' || owner === 'cli';
   if (owner === 'local-api' && specifier === '@freezeci/local') return false;
   if (isBuiltin(specifier))
@@ -79,7 +66,7 @@ export function allowed(owner: string, specifier: string) {
     specifier === '@freezeci/contracts/local-web/v1/protected' ||
     specifier === '@freezeci/contracts/local-web/v1/codec'
   )
-    return ['local-ui', 'local', 'local-api'].includes(owner);
+    return ['local', 'local-api'].includes(owner);
   if (specifier === '@freezeci/contracts/m0') return owner === 'config';
   if (specifier === '@freezeci/contracts/v1')
     return ['storage-local', 'config', 'trust', 'core', 'local', 'runtime', 'cli', 'sdk'].includes(
@@ -89,6 +76,114 @@ export function allowed(owner: string, specifier: string) {
   return (edges[owner] ?? []).includes(specifier);
 }
 const read = (file: string) => readFileSync(file, 'utf8');
+
+// The two contracts packages share a name. Keep their manifests and their
+// resolution roots separate, including declaration-only edges.
+function verifyFrontend() {
+  const workspace = (path: string) =>
+    parse(read(join(path, 'pnpm-workspace.yaml')), { maxAliasCount: 0 });
+  assert.deepEqual(workspace('.').packages, [
+    'apps/*',
+    'packages/*',
+    'examples/*',
+    'tools/schema',
+    '!frontend/**',
+  ]);
+  assert.deepEqual(workspace('frontend').packages, ['apps/*', 'packages/*']);
+  exact(readdirSync('frontend/apps'), ['local-ui']);
+  exact(readdirSync('frontend/packages'), ['contracts', 'ui']);
+  const manifest = (dir: string) => {
+    const path = resolve('frontend', dir, 'package.json');
+    assert.equal(realpathSync(path), path);
+    return JSON.parse(read(path));
+  };
+  const base = { private: true, type: 'module' };
+  const root = JSON.parse(read('package.json'));
+  const tools = [
+    '@playwright/test',
+    'axe-core',
+    'vitest',
+    'vite',
+    'fast-check',
+    '@types/node',
+    'esbuild',
+    '@eslint/js',
+    'eslint',
+    'typescript-eslint',
+    'prettier',
+    'typescript',
+  ];
+  assert.deepEqual(manifest('.'), {
+    ...base,
+    name: '@freezeci/frontend',
+    version: root.version,
+    packageManager: root.packageManager,
+    engines: root.engines,
+    scripts: {
+      typecheck: 'tsc -p packages/ui --noEmit && tsc -p apps/local-ui --noEmit',
+      lint: 'eslint . --max-warnings=0',
+    },
+    devDependencies: Object.fromEntries(tools.map((name) => [name, root.devDependencies[name]])),
+  });
+  assert.deepEqual(manifest('packages/contracts'), {
+    ...base,
+    name: '@freezeci/contracts',
+    version: JSON.parse(read('packages/contracts/package.json')).version,
+    exports: {
+      './descriptor': { types: './dist/descriptor.d.ts', default: './dist/descriptor.js' },
+      './limit': { types: './dist/limit.d.ts', default: './dist/limit.js' },
+      './protocol': { types: './dist/protocol.d.ts' },
+    },
+  });
+  // Installation includes HeroUI's peers, direct source imports do not.
+  const shared = {
+    '@heroui/react': '3.2.9',
+    '@heroui/styles': '3.2.9',
+    '@internationalized/date': '3.12.4',
+    'react-aria': '3.54.0',
+    'react-aria-components': '1.23.0',
+    react: '19.3.1',
+    'react-dom': '19.3.1',
+  };
+  const dev = {
+    tailwindcss: '4.3.5',
+    '@types/react': '19.2.14',
+    '@types/react-dom': '19.2.3',
+  };
+  assert.deepEqual(manifest('packages/ui'), {
+    ...base,
+    name: '@freezeci/ui',
+    version: '0.0.0',
+    exports: { '.': './index.ts' },
+    dependencies: shared,
+    devDependencies: dev,
+  });
+  assert.deepEqual(manifest('apps/local-ui'), {
+    ...base,
+    name: '@freezeci/local-ui',
+    version: '0.1.0-m1.8.1',
+    dependencies: {
+      ...shared,
+      '@freezeci/contracts': 'workspace:*',
+      '@freezeci/ui': 'workspace:*',
+      geist: '1.9.2',
+      next: '16.5.1',
+      'openapi-fetch': '0.17.0',
+      'react-resizable-panels': '4.27.3',
+    },
+    devDependencies: {
+      ...dev,
+      '@tailwindcss/postcss': '4.3.5',
+      '@types/node': '22.20.8',
+      postcss: '8.5.35',
+      typescript: '6.0.3',
+    },
+  });
+  const files = new Map<string, string[]>();
+  inspectShell('frontend/apps/local-ui', files);
+  acyclic(files);
+}
+
 function inspectSource(folder: string, name: string, graph: Map<string, string[]>) {
   const root = resolve(folder, 'src');
   for (const file of readdirSync(root, { recursive: true, encoding: 'utf8' })) {
@@ -188,6 +283,10 @@ export function verifyGraph() {
       .filter((d) => d.isDirectory())
       .map((d) => join(base, d.name)),
   );
+  if (folders.includes(join('apps', 'local-ui')))
+    throw Error(
+      'Retired apps/local-ui directory detected. Use a clean checkout or review its contents before migration.',
+    );
   const config = (file: string) => JSON.parse(read(file)) as { references?: { path: string }[] };
   const references = (file: string) =>
     (config(file).references ?? []).map((r) => resolve(dirname(file), r.path));
@@ -221,19 +320,7 @@ export function verifyGraph() {
       p.optionalDependencies
     )
       throw new Error('Unapproved package ' + name);
-    if (name === 'local-ui') {
-      exact(Object.keys(p.dependencies), [...edges[name]!, ...Object.keys(uiPeers)]);
-      for (const [pkg, pin] of Object.entries({
-        ...uiPeers,
-        'openapi-fetch': '0.17.0',
-        '@heroui/react': '3.2.9',
-        '@heroui/styles': '3.2.9',
-        react: '19.3.1',
-        'react-dom': '19.3.1',
-      })) {
-        if (p.dependencies[pkg] !== pin) throw new Error('Unexpected UI pin for ' + pkg);
-      }
-    } else if (name === 'local-api') {
+    if (name === 'local-api') {
       if (
         p.dependencies !== undefined ||
         p.version !== '0.1.0-m1.8.2' ||
@@ -244,15 +331,6 @@ export function verifyGraph() {
     } else exact(Object.keys(p.dependencies), edges[name]!);
     const dev: Record<string, string[]> = {
       'local-api': [...edges['local-api']!, '@types/express'],
-      'local-ui': [
-        '@tailwindcss/postcss',
-        '@types/node',
-        '@types/react',
-        '@types/react-dom',
-        'postcss',
-        'tailwindcss',
-        'typescript',
-      ],
       engine: ['@types/tar-stream', '@types/yauzl'],
       reservation: ['@types/express', '@types/pg', 'esbuild'],
       checkout: ['@types/express', '@types/pg', 'esbuild'],
@@ -275,11 +353,11 @@ export function verifyGraph() {
       references(join(folder, 'tsconfig.json')),
       children.map((d) => resolve('packages', d.split('/')[1]!)),
     );
-    if (name === 'local-ui') inspectShell(folder, files);
-    else if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
+    if (!['engine', 'checkout'].includes(name)) inspectSource(folder, name, files);
   }
   exact([...packages.keys()], Object.keys(edges));
   packages.get('cli')!.push('local-api');
   acyclic(packages);
   acyclic(files);
+  verifyFrontend();
 }

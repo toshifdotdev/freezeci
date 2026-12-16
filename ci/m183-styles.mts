@@ -41,7 +41,7 @@ process.on('uncaughtException', (error) => {
 });
 const identity = buildFor(env.GITHUB_SHA!);
 const read = (path: string) => readFileSync(path, 'utf8');
-const app = 'apps/local-ui';
+const app = 'frontend/apps/local-ui';
 const fromApp = createRequire(resolve(app, 'package.json'));
 const postcss = fromApp('postcss');
 const hero = realpathSync(join(app, 'node_modules/@heroui/styles'));
@@ -80,9 +80,11 @@ function stage(selective: boolean, gallery: boolean) {
   const dst = join(trial, app);
   mkdirSync(dst, { recursive: true });
   const inputs = ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'tsconfig.base.json'];
-  for (const name of inputs) cpSync(name, join(trial, name));
-  mkdirSync(join(trial, 'packages'));
-  symlinkSync(resolve('packages/contracts'), join(trial, 'packages/contracts'), 'dir');
+  const ui = join(trial, 'frontend');
+  for (const name of inputs) cpSync(join('frontend', name), join(ui, name));
+  mkdirSync(join(ui, 'packages'));
+  for (const name of ['ui', 'contracts'])
+    symlinkSync(resolve('frontend/packages', name), join(ui, 'packages', name), 'dir');
   mkdirSync(join(trial, 'node_modules'));
   symlinkSync(animate, join(trial, 'node_modules/tw-animate-css'), 'dir');
   symlinkSync(resolve(app, 'node_modules'), join(dst, 'node_modules'), 'dir');
@@ -90,15 +92,20 @@ function stage(selective: boolean, gallery: boolean) {
     cpSync(join(app, name), join(dst, name));
   const config = read(join(app, 'next.config.mjs'));
   assert(config.includes("output: 'export',"));
-  const mode = "output: 'export', generateBuildId: async () => 'matched',";
-  writeFileSync(join(dst, 'next.config.mjs'), config.replace("output: 'export',", mode));
+  // The gallery has just one page. Keep the same release ID, module guards and CSS ordering.
+  const routes = "['main-app', 'app/page', 'app/pair/page']";
+  assert(config.includes(routes));
+  writeFileSync(
+    join(dst, 'next.config.mjs'),
+    gallery ? config.replace(routes, "['main-app','app/page']") : config,
+  );
   if (gallery) {
     mkdirSync(join(dst, 'app'));
     cpSync(join(app, 'app/layout.tsx'), join(dst, 'app/layout.tsx'));
     cpSync('ci/m183-gallery.mts', join(dst, 'app/page.tsx'));
     mkdirSync(join(dst, 'src'));
   } else {
-    for (const name of ['app', 'src', 'dist'])
+    for (const name of ['app', 'src'])
       cpSync(join(app, name), join(dst, name), { recursive: true });
   }
   const shell = read(join(app, 'app/shell.css'));
@@ -148,7 +155,7 @@ function pairedAssets() {
     }),
   );
   const assets = { build, files, csp: bundle.manifest.csp };
-  mkdirSync(join(trial, 'apps/local-api'));
+  mkdirSync(join(trial, 'apps/local-api'), { recursive: true });
   writeFileSync(join(trial, 'apps/local-api/assets.json'), JSON.stringify(assets), { flag: 'wx' });
   return { bundle, assets };
 }

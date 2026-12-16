@@ -1,9 +1,9 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { channel, trusted, Refused } from '../../apps/local-ui/src/client.ts';
+import { channel, trusted, Refused } from '../../frontend/apps/local-ui/src/client.ts';
 import { instruction, reasons } from '@freezeci/contracts/local-web/v1/codec';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
-import { descriptor } from '../../apps/local-ui/dist/descriptor.js';
+import { descriptor } from '../../frontend/packages/contracts/dist/descriptor.js';
 import { row, appearance } from './fixture.ts';
 
 // Synthetic fetch peer. Exercise the actual generated client's correlation,

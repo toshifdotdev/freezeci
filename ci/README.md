@@ -1,5 +1,7 @@
 # Verification workflows
 
+Use the [M1.8.3 checks](m183.md) for the current split workspace. The following earlier workflows describe their respective frozen revisions. Do not dispatch them against the new lock pair.
+
 The [M1.8.2 manual gate](../.github/workflows/m1-8-2.yml) requires the owner's current approval for a reviewed public main SHA, workflow SHA-256 and exact dependency digest. Before every dispatch check standard public Ubuntu 24.04 pricing, both zero-paid-usage blocks, included storage, one active job at most, previous cleanup, repository and actor IDs, pinned actions and the exact pnpm distribution. One job, first attempt, 60 minutes including cleanup. Use a reviewed new dispatch for a correction. Reassess stalled progress with independent specialists. No transfers, stored caches, new credentials, releases or hosted evidence provenance.
 
 - `fast` covers frozen acquisition, official bulk advisory lookup using only public registry package names and versions, offline inventory, builds, contracts, the exact schema-compiler-free browser codec closure, static export, pairing-only pack, regression manifest, offline consumers and targeted mutations.

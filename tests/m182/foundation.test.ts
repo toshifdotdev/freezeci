@@ -7,10 +7,10 @@ import {
   connection,
   problem,
   boundary,
-} from '../../apps/local-ui/src/foundation.ts';
-import { Refused, type Client } from '../../apps/local-ui/src/client.ts';
+} from '../../frontend/apps/local-ui/src/foundation.ts';
+import { Refused, type Client } from '../../frontend/apps/local-ui/src/client.ts';
 import { appearance, row } from './fixture.ts';
-import type { Wire } from '../../apps/local-ui/dist/descriptor.js';
+import type { Wire } from '../../frontend/packages/contracts/dist/descriptor.js';
 
 function fixture(saveBarrier?: Promise<void>) {
   const token = 'a'.repeat(64);

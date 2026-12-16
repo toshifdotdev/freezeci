@@ -19,7 +19,7 @@ assert(
 );
 const assets: Assets = JSON.parse(readFileSync('apps/local-api/assets.json', 'utf8'));
 assert.deepEqual(assets.build, build);
-const inventory = snapshot('apps/local-ui/out', build, undefined, true);
+const inventory = snapshot('frontend/apps/local-ui/out', build, undefined, true);
 assert.equal(inventory.manifest.csp, assets.csp);
 assert(assets.csp.includes("connect-src 'self'") && assets.csp.includes("worker-src 'none'"));
 const metrics = (page: Page) =>

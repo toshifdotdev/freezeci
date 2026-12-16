@@ -1,3 +1,5 @@
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import { verifyGraph } from './graph.ts';
 
@@ -62,4 +64,30 @@ const allowed = [
 ];
 if (inputs.length !== allowed.length || inputs.some((v, i) => v !== allowed[i]))
   throw new Error('Unexpected paired codec input');
+
+// Resolve the public entries from the actual nested installation. Even an
+// identically named codec in the producer would violate this boundary.
+const generated = await build({
+  stdin: {
+    contents:
+      "export * from '@freezeci/contracts/descriptor'; export * from '@freezeci/contracts/limit';",
+    resolveDir: resolve('frontend/apps/local-ui'),
+  },
+  bundle: true,
+  write: false,
+  format: 'esm',
+  platform: 'browser',
+  metafile: true,
+});
+assert.deepEqual(Object.keys(generated.metafile.inputs).sort(), [
+  '<stdin>',
+  'frontend/packages/contracts/dist/descriptor.js',
+  'frontend/packages/contracts/dist/limit.js',
+  'frontend/packages/contracts/dist/wire/local-web/v1/codec.js',
+  'frontend/packages/contracts/dist/wire/v1/errors.js',
+  'frontend/packages/contracts/dist/wire/v1/json.js',
+]);
+const output = Object.values(generated.metafile.outputs);
+assert.equal(output.length, 1);
+assert.deepEqual(output[0]!.imports, []);
 console.log('Package references, module graph and browser dependency closure verified');

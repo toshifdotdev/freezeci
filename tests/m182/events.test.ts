@@ -2,7 +2,13 @@ import { expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import type { ServerResponse } from 'node:http';
-import { frames, consume, Gap, jitter, reconnect } from '../../apps/local-ui/src/events.ts';
+import {
+  frames,
+  consume,
+  Gap,
+  jitter,
+  reconnect,
+} from '../../frontend/apps/local-ui/src/events.ts';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { position, replay, handle } from '../../apps/local-api/src/controller.ts';
 import { sessions, token } from '../../apps/local-api/src/sessions.ts';

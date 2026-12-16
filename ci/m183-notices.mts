@@ -1,9 +1,9 @@
-// Offline follow-up for the frozen platform's twelve unrecognized package roots.
+// Offline follow-up for the frozen platform's twelve identities without recognized licenses.
 // Signals are leads only. Never emit paths, strings from the packages or license text.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { qualify } from '../scripts/m18/intake.ts';
 
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -12,25 +12,22 @@ assert.equal(
   process.env.GITHUB_WORKFLOW_REF,
   'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main',
 );
-const expected = 'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4';
+const expected = process.env.FREEZECI_APPROVED_LOCK ?? '';
 const notices = readFileSync('apps/local-api/NOTICES.txt', 'utf8').split('\n');
-const root = resolve('node_modules/.pnpm');
-assert.equal(realpathSync(root), root);
-const folders = readdirSync(root, { withFileTypes: true }).filter((f) => f.isDirectory());
 const signal = /licen[cs]e|copying|copyright|notice|ofl|third[-_]party/i;
 const header = /SPDX-License-Identifier:|@license\b|copyright\b/i;
 assert(signal.test('THIRD-PARTY.txt') && !signal.test('index.js'));
 assert(header.test('/* @license */') && !header.test('export default 1'));
 
-qualify(expected, ({ keys, installed, licenses }) => {
+qualify(expected, ({ keys, installed, licenses, roots }) => {
   const index = createHash('sha256').update(keys.join('\n')).digest('hex');
   assert.equal(index, '179ba18eecc48357c21ed04c32796c656a6afaf7800e0fd06beaca6559ee6a85');
   const gaps = keys.flatMap((key, i) => (installed.has(key) && !licenses.has(key) ? [i] : []));
   assert.deepEqual(gaps, [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368]);
   for (const id of gaps) {
     const key = keys[id]!;
-    const name = key.slice(0, key.lastIndexOf('@'));
-    let roots = 0;
+    const dirs = roots.get(key);
+    assert(dirs && dirs.length > 0 && dirs.length <= 2);
     let scanned = 0;
     let alternate = 0;
     let nested = 0;
@@ -57,19 +54,27 @@ qualify(expected, ({ keys, installed, licenses }) => {
         }
       }
     }
-    for (const folder of folders) {
-      const dir = join(root, folder.name, 'node_modules', name);
-      if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) continue;
+    // Shared keys retain both independently inspected physical roots.
+    for (const dir of dirs) {
+      assert(lstatSync(dir).isDirectory());
       assert.equal(realpathSync(dir), dir);
       const file = join(dir, 'package.json');
       assert(lstatSync(file).isFile());
       const pkg = JSON.parse(readFileSync(file, 'utf8'));
-      if (pkg.name + '@' + pkg.version !== key) continue;
-      roots++;
+      assert.equal(pkg.name + '@' + pkg.version, key);
       inspect(dir, 0);
     }
-    assert(roots > 0);
     const listed = Number(notices.some((line) => line.startsWith(key + ' ')));
-    console.log('M183 license', id, roots, scanned, alternate, nested, headers, binaries, listed);
+    console.log(
+      'M183 license',
+      id,
+      dirs.length,
+      scanned,
+      alternate,
+      nested,
+      headers,
+      binaries,
+      listed,
+    );
   }
 });

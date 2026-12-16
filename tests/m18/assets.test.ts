@@ -97,15 +97,51 @@ it('refuses injection, unsupported files, links and dev-only payloads', () => {
 });
 
 it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () => {
+  const app = 'frontend/apps/local-ui/';
   const path = 'src/compatibility.tsx';
-  const source = readFileSync('apps/local-ui/' + path, 'utf8');
+  const source = readFileSync(app + path, 'utf8');
   expect(inspectModule(path, source)).toContain('./detail');
-  expect(allowed('local-ui', '@freezeci/contracts/local-web/v1')).toBe(true);
-  expect(() =>
-    inspectModule(path, source + "\nimport '@freezeci/contracts/local-web/v1';"),
-  ).toThrow('Unexpected UI dependency');
+  expect(allowed('ui', '@heroui/react/button')).toBe(true);
   for (const name of [
+    '@freezeci/ui',
+    '@freezeci/contracts/descriptor',
+    '@freezeci/contracts/limit',
+    '@freezeci/contracts/protocol',
+  ]) {
+    expect(allowed('local-ui', name)).toBe(true);
+    for (const owner of ['local', 'local-api', 'contracts', 'ui'])
+      expect(allowed(owner, name)).toBe(false);
+  }
+  const entry = 'packages/ui/index.ts';
+  const controls = readFileSync('frontend/' + entry, 'utf8');
+  expect(inspectModule(entry, controls)).toEqual(['@heroui/react/button']);
+  expect(() => inspectModule(entry, controls.replace('Button', 'Button, Link'))).toThrow(
+    'Unexpected control export',
+  );
+  const client = readFileSync(app + 'src/client.ts', 'utf8');
+  expect(inspectModule('src/client.ts', client)).toContain('@freezeci/contracts/protocol');
+  expect(() => inspectModule('src/client.ts', client.replace('import type', 'import'))).toThrow(
+    'Expected type-only browser contract',
+  );
+  expect(() =>
+    inspectModule(
+      'src/client.ts',
+      client.replace('@freezeci/contracts/descriptor', '../dist/descriptor.js'),
+    ),
+  ).toThrow('Unexpected UI dependency');
+  expect(() => inspectModule(path, '/// <reference types="node" />\n' + source)).toThrow(
+    'Unexpected UI directive',
+  );
+  for (const name of [
+    '@freezeci/contracts',
+    '@freezeci/contracts/local-web/v1',
+    '@freezeci/contracts/local-web/v1/protected',
+    '@freezeci/contracts/local-web/v1/codec',
     '@freezeci/contracts/v1',
+    '@freezeci/contracts/dist/descriptor.js',
+    '@freezeci/ui/index.ts',
+    '@heroui/react',
+    '@heroui/react/button',
     'node:fs',
     '@freezeci/private',
     '@freezeci/sdk',
@@ -120,6 +156,9 @@ it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () 
     '../app/page',
   ]) {
     expect(allowed('local-ui', name)).toBe(false);
+    expect(() => inspectModule(path, source + "\nimport '" + name + "';")).toThrow(
+      'Unexpected UI dependency',
+    );
     expect(() => inspectModule(path, source + "\nimport type { X } from '" + name + "';")).toThrow(
       'Unexpected UI dependency',
     );
@@ -129,7 +168,7 @@ it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () 
   expect(() => inspectModule(path, source + '\nnew WebSocket(location.href);')).toThrow(
     'Unexpected browser capability',
   );
-  const css = readFileSync('apps/local-ui/app/shell.css', 'utf8');
+  const css = readFileSync(app + 'app/shell.css', 'utf8');
   checkCss(css);
   expect(() => checkCss(css + 'div{background:url(x)}')).toThrow('Unexpected stylesheet');
 });

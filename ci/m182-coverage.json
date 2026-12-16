@@ -9,10 +9,10 @@
     "apps/local-api/src/host.ts",
     "apps/local-api/src/routes.ts",
     "apps/local-api/src/sessions.ts",
-    "apps/local-ui/src/client.ts",
-    "apps/local-ui/src/events.ts",
-    "apps/local-ui/src/foundation.ts",
-    "apps/local-ui/src/session.ts",
+    "frontend/apps/local-ui/src/client.ts",
+    "frontend/apps/local-ui/src/events.ts",
+    "frontend/apps/local-ui/src/foundation.ts",
+    "frontend/apps/local-ui/src/session.ts",
     "packages/contracts/src/local-web/v1/codec.ts",
     "packages/contracts/src/local-web/v1/index.ts",
     "packages/contracts/src/local-web/v1/protected.ts",
@@ -101,12 +101,16 @@
     "packages/storage-local/src/restore/types.ts",
     "packages/storage-local/src/retention.ts"
   ],
-  "hooks": ["apps/local-ui/src/compatibility.tsx", "apps/local-ui/src/paired.tsx"],
+  "hooks": [
+    "frontend/apps/local-ui/src/compatibility.tsx",
+    "frontend/apps/local-ui/src/paired.tsx"
+  ],
   "ui": [
-    "apps/local-ui/app/layout.tsx",
-    "apps/local-ui/app/page.tsx",
-    "apps/local-ui/app/pair/page.tsx",
-    "apps/local-ui/src/detail.tsx"
+    "frontend/packages/ui/index.ts",
+    "frontend/apps/local-ui/app/layout.tsx",
+    "frontend/apps/local-ui/app/page.tsx",
+    "frontend/apps/local-ui/app/pair/page.tsx",
+    "frontend/apps/local-ui/src/detail.tsx"
   ],
   "other": [
     "apps/cli/src/commands.ts",

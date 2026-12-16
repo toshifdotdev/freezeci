@@ -1,4 +1,4 @@
-import type { Wire } from '../dist/descriptor.js';
+import type { Wire } from '@freezeci/contracts/descriptor';
 import { workspace, commands } from './foundation.ts';
 import { channel, Refused } from './client.ts';
 import { consume, Gap, jitter, reconnect } from './events.ts';

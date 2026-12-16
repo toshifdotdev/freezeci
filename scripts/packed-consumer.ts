@@ -266,6 +266,8 @@ try {
     assert.equal(web.negotiate({...build,contract:'4'.repeat(64)},payload),null);
     assert.throws(()=>import.meta.resolve('@freezeci/contracts/dist/local-web/v1/index.js'));
     assert.throws(()=>import.meta.resolve('@freezeci/local-ui'));
+    for(const name of ['@freezeci/ui','@freezeci/contracts/descriptor','@freezeci/contracts/limit','@freezeci/contracts/protocol'])
+      assert.throws(()=>import.meta.resolve(name));
     assert.throws(()=>import.meta.resolve('next'));
     assert.throws(()=>import.meta.resolve('@freezeci/local-api'));
     assert.throws(()=>import.meta.resolve('@freezeci/local/dist/dashboard.js'));`,

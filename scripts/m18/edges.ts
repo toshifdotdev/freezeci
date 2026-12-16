@@ -1,34 +1,52 @@
 import assert from 'node:assert/strict';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
 import ts from 'typescript';
+
+const descriptor = '@freezeci/contracts/descriptor';
+const protocol = '@freezeci/contracts/protocol';
+const limit = '@freezeci/contracts/limit';
+const controls = '@freezeci/ui';
+const button = '@heroui/react/button';
 
 // The probe and the paired route have separate static hosts. New routes, lazy modules or integration
 // points require an explicit inventory change and an impact review.
 const edges = new Map<string, string[]>([
   ['app/layout.tsx', ['react', 'geist/font/sans', 'geist/font/mono', './shell.css']],
-  ['app/page.tsx', ['../src/compatibility', '../dist/limit.js']],
+  ['app/page.tsx', ['../src/compatibility', limit]],
   ['src/assets.d.ts', []],
   ['app/pair/page.tsx', ['../../src/paired']],
-  [
-    'src/paired.tsx',
-    ['react', '@heroui/react/button', '../dist/descriptor.js', './client', './session'],
-  ],
-  ['src/session.ts', ['../dist/descriptor.js', './client.ts', './events.ts', './foundation.ts']],
-  ['src/foundation.ts', ['../dist/descriptor.js', './client.ts']],
-  ['src/events.ts', ['../dist/descriptor.js']],
-  ['src/client.ts', ['openapi-fetch', '../dist/protocol.js', '../dist/descriptor.js']],
-  [
-    'src/compatibility.tsx',
-    ['react', '@heroui/react/button', 'react-resizable-panels', './detail'],
-  ],
+  ['src/paired.tsx', ['react', controls, descriptor, './client', './session']],
+  ['src/session.ts', [descriptor, './client.ts', './events.ts', './foundation.ts']],
+  ['src/foundation.ts', [descriptor, './client.ts']],
+  ['src/events.ts', [descriptor]],
+  ['src/client.ts', ['openapi-fetch', protocol, descriptor]],
+  ['src/compatibility.tsx', ['react', controls, 'react-resizable-panels', './detail']],
   ['src/detail.tsx', ['react']],
 ]);
 
+export function browserAllows(owner: 'local-ui' | 'ui', specifier: string) {
+  if (owner === 'ui') return specifier === button;
+  return !specifier.startsWith('.') && [...edges.values()].some((list) => list.includes(specifier));
+}
+
 export function inspectModule(file: string, source: string) {
+  if (file === 'packages/ui/index.ts') {
+    if (source.trim() !== "export { Button } from '" + button + "';")
+      throw new Error('Unexpected control export');
+    return [button];
+  }
   const permitted = edges.get(file);
   if (!permitted) throw new Error('Unreviewed browser module');
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  if (
+    ast.referencedFiles.length ||
+    ast.typeReferenceDirectives.length ||
+    ast.libReferenceDirectives.length ||
+    /@jsxImportSource\b/.test(source)
+  )
+    throw new Error('Unexpected UI directive');
   const used = new Set<string>();
   let lazy = false;
   function check(value: ts.Node) {
@@ -40,12 +58,17 @@ export function inspectModule(file: string, source: string) {
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
       if (node.moduleSpecifier) {
         check(node.moduleSpecifier);
-        if (
-          ts.isStringLiteral(node.moduleSpecifier) &&
-          node.moduleSpecifier.text === './detail' &&
-          (!ts.isImportDeclaration(node) || !node.importClause?.isTypeOnly)
-        )
-          throw new Error('Eager detail module');
+        if (ts.isStringLiteral(node.moduleSpecifier)) {
+          const spec = node.moduleSpecifier.text;
+          const typeOnly = ts.isImportDeclaration(node) && node.importClause?.isTypeOnly;
+          if (spec === './detail' && !typeOnly) throw new Error('Eager detail module');
+          if (
+            (spec === protocol ||
+              (spec === descriptor && ['src/paired.tsx', 'src/session.ts'].includes(file))) &&
+            !typeOnly
+          )
+            throw new Error('Expected type-only browser contract');
+        }
       }
     } else if (ts.isImportTypeNode(node)) {
       if (!ts.isLiteralTypeNode(node.argument)) throw new Error('Dynamic type');
@@ -91,7 +114,54 @@ export function checkCss(source: string) {
     throw new Error('Unexpected stylesheet input');
 }
 
+function project(folder: string) {
+  const config = JSON.parse(readFileSync(join(folder, 'tsconfig.json'), 'utf8'));
+  assert.equal(config.extends, '../../tsconfig.base.json');
+  const project = ts.parseJsonConfigFileContent(config, ts.sys, resolve(folder));
+  const { options } = project;
+  assert.equal(project.errors.length, 0);
+  assert.equal(project.projectReferences, undefined);
+  assert.equal(options.moduleResolution, ts.ModuleResolutionKind.Bundler);
+  assert(options.noEmit && !options.paths && !options.baseUrl && !options.rootDirs);
+  return project;
+}
+
 export function inspectShell(folder: string, graph: Map<string, string[]>) {
+  const workspace = resolve(folder, '../..');
+  const ui = join(workspace, 'packages/ui');
+  const entry = join(ui, 'index.ts');
+  const generated = join(workspace, 'packages/contracts/dist');
+  const app = project(folder);
+  assert.equal(app.options.rootDir, workspace);
+  assert(app.fileNames.includes(entry));
+  assert.deepEqual(project(ui).fileNames, [entry]);
+  const knownUi = [
+    'index.ts',
+    'package.json',
+    'tsconfig.json',
+    'tsconfig.tsbuildinfo',
+    'node_modules',
+  ];
+  assert(readdirSync(ui).every((file) => knownUi.includes(file)));
+  assert.equal(realpathSync(entry), entry);
+  inspectModule('packages/ui/index.ts', readFileSync(entry, 'utf8'));
+  graph.set(entry, []);
+
+  // Check both resolvers at the consuming app. A root or stale local copy
+  // must not satisfy the generated declarations or runtime imports.
+  const fromApp = createRequire(resolve(folder, 'package.json'));
+  assert.equal(fromApp.resolve(controls), entry);
+  for (const name of ['descriptor', 'limit'])
+    assert.equal(fromApp.resolve('@freezeci/contracts/' + name), join(generated, name + '.js'));
+  for (const name of [protocol, '@freezeci/contracts', '@freezeci/contracts/local-web/v1'])
+    assert.throws(() => fromApp.resolve(name), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+  const targets = new Map([
+    [controls, entry],
+    [protocol, join(generated, 'protocol.d.ts')],
+    [descriptor, join(generated, 'descriptor.d.ts')],
+    [limit, join(generated, 'limit.d.ts')],
+  ]);
+  const localFiles = new Set([...edges.keys()].map((file) => resolve(folder, file)));
   for (const sub of ['app', 'src']) {
     const root = join(folder, sub);
     assert(lstatSync(root).isDirectory());
@@ -109,23 +179,18 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
         continue;
       }
       const specs = inspectModule(file, source);
-      const local = specs.filter((s) => s.startsWith('.') && !s.endsWith('.css'));
-      graph.set(
-        path,
-        local.map((s) =>
-          resolve(
-            dirname(path),
-            s.endsWith('.ts')
-              ? s
-              : s.replace(/\.js$/, '') +
-                  (s.startsWith('../dist/')
-                    ? '.d.ts'
-                    : ['./events', './client', './session'].includes(s)
-                      ? '.ts'
-                      : '.tsx'),
-          ),
-        ),
-      );
+      const imports: string[] = [];
+      for (const spec of specs) {
+        const target = targets.get(spec);
+        if (!target && (!spec.startsWith('.') || spec.endsWith('.css'))) continue;
+        const result = ts.resolveModuleName(spec, path, app.options, ts.sys).resolvedModule;
+        assert(result);
+        const physical = realpathSync(result.resolvedFileName);
+        if (target) assert.equal(physical, target);
+        else assert(localFiles.has(physical));
+        imports.push(physical);
+      }
+      graph.set(path, imports);
     }
   }
   for (const file of edges.keys()) assert(graph.has(resolve(folder, file)));
@@ -139,7 +204,6 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
     'postcss.config.mjs',
     'tsconfig.json',
     'next-env.d.ts',
-    'dist',
     'out',
     '.next',
     'node_modules',

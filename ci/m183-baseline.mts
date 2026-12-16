@@ -1,4 +1,4 @@
-// Prove the original inventory before considering any disposable alternatives.
+// Verify the paired workflow, the frozen registry union and per-lock capacity.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -31,31 +31,33 @@ assert(
 );
 assert(job.if.includes('github.actor_id == github.repository_owner_id'));
 assert(job.if.includes("github.ref == 'refs/heads/main'"));
-assert(job.if.includes("inputs.tier == 'locks' && !inputs.live"));
-assert(job.if.includes("inputs.tier == 'project' && !inputs.live"));
-const compare = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m183-locks.sh');
-assert(job.if.includes("inputs.tier == 'split' && inputs.live"));
-assert.equal(compare.length, 2);
-const splitOnly = "${{ inputs.tier == 'split' && inputs.live }}";
-assert.equal(compare[1].if, splitOnly);
-assert.equal(compare[1].env.FREEZECI_M182_TIER, 'split');
-assert.equal(job.env.FREEZECI_M183_SPLIT, "${{ inputs.tier == 'split' }}");
-assert.equal(job.env.FREEZECI_M182_TIER, "${{ inputs.tier == 'split' && 'live' || inputs.tier }}");
-for (const stage of ['split', 'rollback']) {
-  const steps = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m182-run.sh ' + stage);
-  assert.equal(steps.length, 1);
-  assert.equal(steps[0].if, splitOnly);
-}
 assert.equal(
-  compare[0].if,
-  "${{ (inputs.tier == 'locks' || inputs.tier == 'project' || inputs.tier == 'cohort') && !inputs.live }}",
+  job.if.trim().replace(/\s+/g, ' '),
+  [
+    "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
+    "((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live))",
+    "github.ref == 'refs/heads/main'",
+    "github.repository == 'toshifdotdev/freezeci'",
+    "github.repository_id == '1494777878'",
+    "github.repository_owner_id == '222249489'",
+    'github.event.repository.private == false',
+    'github.actor_id == github.repository_owner_id',
+    "github.actor == 'toshifdotdev' && github.triggering_actor == github.actor",
+  ].join(' && '),
+);
+assert.equal(workflow.on.workflow_dispatch.inputs.ui_lock.required, true);
+assert.equal(job.env.FREEZECI_UI_LOCK, '${{ inputs.ui_lock }}');
+assert.equal(
+  job.steps.filter(
+    (s: { run?: string }) =>
+      s.run === 'bash ci/m182-run.sh nested' &&
+      (s as { if?: string }).if === "${{ inputs.live || inputs.tier == 'verify' }}",
+  ).length,
+  1,
 );
 for (const step of job.steps) {
   if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))
-    assert.equal(
-      step.if,
-      "${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}",
-    );
+    assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");
 }
 assert.equal(workflow.on.workflow_dispatch.inputs.approve.default, false);
 assert.equal(workflow.on.workflow_dispatch.inputs.live.default, false);
@@ -72,7 +74,20 @@ assert(job.steps.slice(-3).every((step: { if: string }) => step.if.includes('alw
 assert.doesNotMatch(source, /upload-artifact|download-artifact|actions\/cache|secrets\.|id-token/);
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');
-const lock = 'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4';
+for (const [side, path] of [
+  ['core', 'pnpm-lock.yaml'],
+  ['ui', 'frontend/pnpm-lock.yaml'],
+] as const) {
+  const bytes = readFileSync(path).length;
+  const level = [135000, 142500, 147000].filter((at) => bytes >= at).length;
+  console.log('M183 capacity', side, bytes, 150000 - bytes, level);
+  assert(bytes > 0 && bytes <= 150000);
+}
+const lock = '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5';
+assert.equal(
+  env.FREEZECI_UI_LOCK,
+  'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+);
 const intake = qualify(lock, ({ keys, installed, licenses, notices }) => {
   const index = hash(keys.join('\n'));
   assert.equal(keys.length, 458);

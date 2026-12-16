@@ -1,15 +1,7 @@
-// Build the disposable client from its own installation and the sealed browser files.
+// Inspect actual installed and bundled modules, including lazy App Router chunks.
 import assert from 'node:assert/strict';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
@@ -19,55 +11,6 @@ const contract = 'packages/contracts/dist';
 const read = (file: string) => readFileSync(file, 'utf8');
 const create = (file: string, body: string) =>
   writeFileSync(file, body, { flag: 'wx', mode: 0o600 });
-
-function copyOnly(file: string, change: (original: string) => string) {
-  const stat = lstatSync(file);
-  assert(stat.isFile() && stat.nlink === 1 && realpathSync(file) === file);
-  const source = read(file);
-  const changed = change(source);
-  assert.notEqual(changed, source);
-  writeFileSync(file, changed);
-}
-
-function once(source: string, before: string, after: string) {
-  assert.equal(source.split(before).length, 2);
-  return source.replace(before, () => after);
-}
-
-// Retain the ordinary client exclusions. Capture physical resources before module
-// concatenation and distinguish App Router entries from Next's internal error pages.
-const observer = `
-      config.plugins.push({
-        apply(compiler) {
-          compiler.hooks.thisCompilation.tap('ClientInventory', (compilation) => {
-            compilation.hooks.afterOptimizeChunks.tap('ClientInventory', () => {
-              const initial = new Set();
-              const groups = new Set();
-              const reachable = new Set();
-              for (const name of ['main-app','app/page','app/pair/page']) {
-                const entry = compilation.entrypoints.get(name);
-                if (!entry) throw new Error('Missing application entry');
-                groups.add(entry);
-                for (const chunk of entry.chunks)
-                  for (const module of compilation.chunkGraph.getChunkModulesIterable(chunk))
-                    initial.add(module);
-              }
-              for (const group of groups) {
-                for (const child of group.getChildren()) groups.add(child);
-                for (const chunk of group.chunks)
-                  for (const module of compilation.chunkGraph.getChunkModulesIterable(chunk))
-                    reachable.add(module);
-              }
-              const files = [];
-              for (const module of compilation.modules) {
-                const path = module.resource?.split(/[?#]/, 1)[0];
-                if (path?.startsWith('/')) files.push([path, initial.has(module), reachable.has(module)]);
-              }
-              writeFileSync('.next/client.json', JSON.stringify(files), { flag: 'wx' });
-            });
-          });
-        },
-      });`;
 
 const consumer = `import type { paths } from '@freezeci/contracts/protocol';
 import { versionLimit } from '@freezeci/contracts/limit';
@@ -97,91 +40,6 @@ if (
 )
   throw new Error('Generated browser contract mismatch');
 `;
-
-export function prepareClient(ui: string, revision: string) {
-  assert.match(revision, /^[0-9a-f]{40}$/);
-  assert.match(ui, /^\/tmp\/freezeci-182-\d+\//);
-  assert.equal(realpathSync(ui), ui);
-  const cwd = join(ui, app);
-  assert(!existsSync(join(cwd, 'dist')) && !existsSync(join(ui, 'node_modules')));
-  const rewrites: Record<string, string[]> = {
-    'app/page.tsx': ['limit'],
-    'src/session.ts': ['descriptor'],
-    'src/client.ts': ['protocol', 'descriptor'],
-    'src/events.ts': ['descriptor'],
-    'src/foundation.ts': ['descriptor'],
-    'src/paired.tsx': ['descriptor', 'button'],
-    'src/compatibility.tsx': ['button'],
-  };
-  for (const [file, names] of Object.entries(rewrites)) {
-    copyOnly(join(cwd, file), (source) => {
-      for (const name of names)
-        source =
-          name === 'button'
-            ? once(source, "from '@heroui/react/button';", "from '@freezeci/ui';")
-            : once(
-                source,
-                "from '../dist/" + name + ".js';",
-                "from '@freezeci/contracts/" + name + "';",
-              );
-      return source;
-    });
-  }
-  copyOnly(join(cwd, 'tsconfig.json'), (body) => {
-    const config = JSON.parse(body);
-    assert.deepEqual(config.references, [{ path: '../../packages/contracts' }]);
-    delete config.references;
-    const index = config.include.indexOf('dist/*.d.ts');
-    assert(index >= 0);
-    config.include[index] = '../../packages/ui/index.ts';
-    config.compilerOptions.rootDir = '../..';
-    return JSON.stringify(config);
-  });
-  copyOnly(join(cwd, 'next.config.mjs'), (body) => {
-    const anchor = 'config.devtool = false;';
-    assert(body.includes("compilation.hooks.finishModules.tap('FreezeCIClosure'"));
-    return (
-      "import { writeFileSync } from 'node:fs';\n" +
-      once(body, anchor, anchor + observer) +
-      "\nconfig.transpilePackages = ['@freezeci/ui', '@freezeci/contracts'];\n" +
-      'config.generateBuildId = async () => ' +
-      JSON.stringify(revision) +
-      ';\n'
-    );
-  });
-  create(join(ui, controls, 'index.ts'), "export { Button } from '@heroui/react/button';\n");
-  create(
-    join(ui, controls, 'tsconfig.json'),
-    JSON.stringify({
-      extends: '../../tsconfig.base.json',
-      compilerOptions: {
-        lib: ['esnext', 'dom', 'dom.iterable'],
-        types: ['react', 'react-dom'],
-        module: 'esnext',
-        moduleResolution: 'bundler',
-        noEmit: true,
-      },
-      files: ['index.ts'],
-    }),
-  );
-  const check = join(cwd, 'check');
-  mkdirSync(check);
-  create(join(check, 'verify.ts'), consumer);
-  create(
-    join(check, 'tsconfig.json'),
-    JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        skipLibCheck: false,
-        types: [],
-        target: 'ES2023',
-        module: 'NodeNext',
-        noEmitOnError: true,
-      },
-      files: ['verify.ts'],
-    }),
-  );
-}
 
 function installation(ui: string) {
   const cwd = join(ui, app);
@@ -220,7 +78,8 @@ function installation(ui: string) {
   };
 }
 
-function inventory(ui: string) {
+export function inventory(ui: string) {
+  installation(ui);
   const receipt = join(ui, app, '.next/client.json');
   const stat = lstatSync(receipt);
   assert(stat.isFile() && stat.size < 8 * 1024 * 1024 && realpathSync(receipt) === receipt);
@@ -261,45 +120,34 @@ function inventory(ui: string) {
     );
     assert.equal(roots.size, 1);
   }
-  console.log('M183 split client', all.size, initial.size, reachable.size);
+  console.log('M183 nested client', all.size, initial.size, reachable.size);
 }
 
-export function buildClient(
-  ui: string,
-  run: (cwd: string, cmd: string, args: string[], env?: NodeJS.ProcessEnv) => void,
-): void {
-  const cwd = join(ui, app);
-  const { tool, next } = installation(ui);
-  const sources = [app + '/app', app + '/src', controls + '/index.ts'];
-  // Imports have changed length in these disposable copies only.
-  run(ui, process.execPath, [tool('prettier/bin/prettier.cjs'), '--write', ...sources]);
-  run(ui, process.execPath, [tool('prettier/bin/prettier.cjs'), '--check', ...sources]);
-  run(ui, process.execPath, [tool('eslint/bin/eslint.js'), '--max-warnings=0', ...sources]);
-  const tsc = tool('typescript/bin/tsc');
-  run(ui, process.execPath, [tsc, '-p', app + '/check']);
-  run(cwd, process.execPath, ['check/verify.js']);
-  assert(!existsSync(join(cwd, '.next')) && !existsSync(join(cwd, 'out')));
-  for (const project of [controls, app])
-    run(ui, process.execPath, [tsc, '-p', project, '--noEmit']);
-  const config = join(cwd, 'tsconfig.json');
-  const original = read(config);
-  const home = mkdtempSync(join(ui, '.next-home-'));
+export function probe(ui: string) {
+  const { tool } = installation(ui);
+  const cwd = join(ui, app, 'check');
+  mkdirSync(cwd, { mode: 0o700 });
   try {
-    run(cwd, process.execPath, [next, 'build', '--webpack'], {
-      PATH: '/usr/bin:/bin',
-      LANG: 'C.UTF-8',
-      HOME: home,
-      TMPDIR: home,
-      XDG_CACHE_HOME: join(home, 'cache'),
-      CI: 'true',
-      NEXT_TELEMETRY_DISABLED: '1',
-      NEXT_PUBLIC_UNUSED_CANARY: 'FREEZECI_PRIVATE_CANARY',
-    });
+    create(join(cwd, 'verify.ts'), consumer);
+    create(
+      join(cwd, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          strict: true,
+          skipLibCheck: false,
+          types: [],
+          target: 'ES2023',
+          module: 'NodeNext',
+          noEmitOnError: true,
+        },
+        files: ['verify.ts'],
+      }),
+    );
+    const options = { cwd, timeout: 30000, stdio: 'inherit' as const };
+    execFileSync(process.execPath, [tool('typescript/bin/tsc'), '-p', '.'], options);
+    execFileSync(process.execPath, ['verify.js'], options);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    assert.equal(realpathSync(cwd), cwd);
+    rmSync(cwd, { recursive: true });
   }
-  assert.equal(read(config), original);
-  for (const file of ['index.html', 'pair/index.html'])
-    assert(lstatSync(join(cwd, 'out', file)).isFile());
-  inventory(ui);
 }

@@ -1,8 +1,8 @@
 import { it, expect, vi, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
-import { session, type View } from '../../apps/local-ui/src/session.ts';
-import * as wire from '../../apps/local-ui/src/client.ts';
+import { session, type View } from '../../frontend/apps/local-ui/src/session.ts';
+import * as wire from '../../frontend/apps/local-ui/src/client.ts';
 import { row } from './fixture.ts';
 
 // Virtual time checks the complete retry schedule without asking the host to

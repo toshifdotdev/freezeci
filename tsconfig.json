@@ -38,9 +38,6 @@
       "path": "examples/reservation"
     },
     {
-      "path": "apps/local-ui"
-    },
-    {
       "path": "apps/local-api"
     }
   ]

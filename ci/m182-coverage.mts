@@ -28,18 +28,28 @@ assert(
     process.env.GITHUB_SHA === process.env.FREEZECI_APPROVED_SHA,
 );
 const input = JSON.parse(readFileSync('ci/m182-coverage.json', 'utf8')) as Record<string, string[]>;
-const packageIds = ['cli', 'local-api', 'local-ui', 'contracts', 'local', 'storage-local'];
+const packageIds = [
+  'cli',
+  'local-api',
+  'local-ui',
+  'controls',
+  'contracts',
+  'local',
+  'storage-local',
+];
 const files = Object.values(input).flat().sort();
 const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
   .split('\n')
   .filter(
     (path) =>
-      /^(?:apps\/(?:local-api|local-ui|cli)|packages\/(?:contracts|local|storage-local))\/(?:src|app)\/.*\.tsx?$/.test(
-        path,
-      ) && !path.endsWith('.d.ts'),
+      (path === 'frontend/packages/ui/index.ts' ||
+        /^(?:apps\/(?:local-api|cli)|frontend\/apps\/local-ui|packages\/(?:contracts|local|storage-local))\/(?:src|app)\/.*\.tsx?$/.test(
+          path,
+        )) &&
+      !path.endsWith('.d.ts'),
   );
 assert.deepEqual(files, tracked.sort());
-// Keep the SDK as a separate ledger. It may never change the 112-file gates.
+// Keep the SDK as a separate ledger. It may never change the 113-file gates.
 const sdk = 'packages/sdk/src/index.ts';
 assert.deepEqual(
   execFileSync('git', ['ls-files', 'packages/sdk/src'], { encoding: 'utf8' })
@@ -328,9 +338,9 @@ try {
     const file = join(dir, nodes.size + '.mjs');
     write(file, inserted);
     nodes.set(resolve(name), file);
-    if (name.startsWith('apps/local-ui/') || name.startsWith('packages/contracts/'))
+    if (name.startsWith('frontend/') || name.startsWith('packages/contracts/'))
       browser.set(resolve(name), code);
-    if (name.startsWith('apps/local-ui/')) continue;
+    if (name.startsWith('frontend/')) continue;
     const dist = resolve(name.replace('/src/', '/dist/').replace(/\.ts$/, '.js'));
     assert(!original.has(dist));
     if (!existsSync(dist)) continue; // Still in the denominator.
@@ -340,7 +350,7 @@ try {
     writeFileSync(dist, inserted);
     assert.equal(readFileSync(dist, 'utf8'), inserted);
   }
-  assert.equal(nodes.size, 112);
+  assert.equal(nodes.size, 113);
   assert.equal(original.size, 102);
   if (!native) {
     // Independent attribution witness for the existing non-TTY consumer case.
@@ -416,7 +426,7 @@ async function exerciseOffline() {
         ...['local-web/v1/codec', 'v1/json', 'v1/errors'].map((name) => {
           const instrumented = nodes.get(resolve('packages/contracts/src/' + name + '.ts'));
           assert(instrumented);
-          return [resolve('apps/local-ui/dist/wire/' + name + '.js'), instrumented];
+          return [resolve('frontend/packages/contracts/dist/wire/' + name + '.js'), instrumented];
         }),
       ]) +
       ');\n' +
@@ -570,7 +580,14 @@ function aggregate() {
   for (const id of packageIds)
     measure(
       id,
-      files.filter((v) => v.split('/')[1] === id),
+      files.filter(
+        (v) =>
+          (v === 'frontend/packages/ui/index.ts'
+            ? 'controls'
+            : v.startsWith('frontend/apps/')
+              ? v.split('/')[2]
+              : v.split('/')[1]) === id,
+      ),
     );
   for (const [tag, min] of Object.entries(totals))
     measure(tag, tag === 'all' ? files : input[tag]!, min);
@@ -587,8 +604,8 @@ function aggregate() {
   console.log('M182 coverage components', ...tally(files, browserHits));
   if (shortfalls) {
     // Return only bounded counts grouped by one-based ordinal in the approved inventory.
-    // Four files per row keeps all 112 entries within the existing reporter budget.
-    assert.equal(files.length, 112);
+    // Four files per row keeps all 113 entries within the existing reporter budget.
+    assert.equal(files.length, 113);
     // One-based file ordinal. Each code is the original line times ten plus
     // 0 for a clause, 1 for false/nullish or 2 for true/present.
     for (const [i, file] of files.entries()) {

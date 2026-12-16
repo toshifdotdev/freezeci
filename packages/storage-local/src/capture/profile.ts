@@ -6,6 +6,7 @@ import { resolve } from 'node:path';
 import { z } from 'zod';
 import { parseConfig, resolvePolicy } from '@freezeci/config';
 import { Id, fingerprint, type Attempt } from '@freezeci/contracts/v1';
+import { eligibleProfile } from '../restore/profiles.js';
 import { sha } from '../keys.js';
 import { reject, requireCheck, run } from './process.js';
 
@@ -212,6 +213,11 @@ export async function reviewTarget(target: Target) {
     integration,
     revision: target.revision,
   });
+  requireCheck(
+    (target.project === 'checkout' || target.project === 'reservation') &&
+      (await eligibleProfile(target.project, o, profileDigest)),
+    'profile',
+  );
   const policyDigest = await fingerprint({ policy, profileDigest });
   return {
     target,

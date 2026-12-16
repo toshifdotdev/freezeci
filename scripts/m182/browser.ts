@@ -21,7 +21,7 @@ import { versionLimit } from '@freezeci/contracts/local-web/v1';
 import { operations, protocol, type hostDescriptor } from './spec.ts';
 
 type Identity = ReturnType<typeof hostDescriptor>;
-const out = resolve('apps/local-ui/dist');
+const out = resolve('frontend/packages/contracts/dist');
 const modules = ['local-web/v1/codec', 'v1/json', 'v1/errors'];
 const expected = [
   'openapi.json',
@@ -188,6 +188,7 @@ negotiate(new TextEncoder().encode('{"challenge":"'+version.challenge+'",'+JSON.
 
 // Stage completely before switching. Never remove unknown files or linked output.
 function publishFiles(source: string, seal: string) {
+  assert.equal(realpathSync(dirname(out)), dirname(out));
   const stage = mkdtempSync(join(dirname(out), '.wire-'));
   const next = join(stage, 'next'),
     old = join(stage, 'old');
@@ -197,22 +198,7 @@ function publishFiles(source: string, seal: string) {
     if (lstatSync(out, { throwIfNoEntry: false })) {
       assert(lstatSync(out).isDirectory() && realpathSync(out) === out);
       const entries = readdirSync(out).sort();
-      if (entries.includes('repeat.d.ts')) {
-        assert.deepEqual(entries, [
-          'descriptor.d.ts',
-          'descriptor.js',
-          'openapi.json',
-          'protocol.d.ts',
-          'repeat.d.ts',
-        ]);
-        for (const entry of entries) {
-          const st = lstatSync(join(out, entry));
-          assert(st.isFile() && st.nlink === 1);
-        }
-        assert(
-          readFileSync(join(out, 'repeat.d.ts')).equals(readFileSync(join(out, 'protocol.d.ts'))),
-        );
-      } else if (entries.length) inventory(out);
+      if (entries.length) inventory(out);
       renameSync(out, old);
     }
     try {

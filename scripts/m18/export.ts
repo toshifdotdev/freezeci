@@ -17,8 +17,9 @@ import { snapshot } from './assets.ts';
 if (process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.platform !== 'linux')
   throw new Error('Use the hosted qualification job');
 const build = buildFor(process.env.GITHUB_SHA ?? '');
-if (existsSync('apps/local-ui/out') || existsSync('.m18')) throw new Error('Fresh export required');
-const cwd = resolve('apps/local-ui');
+if (existsSync('frontend/apps/local-ui/out') || existsSync('.m18'))
+  throw new Error('Fresh export required');
+const cwd = resolve('frontend/apps/local-ui');
 const tsconfig = join(cwd, 'tsconfig.json');
 const original = readFileSync(tsconfig);
 const cache = join(cwd, '.next');
@@ -37,6 +38,7 @@ try {
       TMPDIR: home,
       XDG_CACHE_HOME: join(home, 'cache'),
       CI: 'true',
+      GITHUB_SHA: process.env.GITHUB_SHA,
       NEXT_TELEMETRY_DISABLED: '1',
       NEXT_PUBLIC_UNUSED_CANARY: 'FREEZECI_PRIVATE_CANARY',
     },
@@ -45,7 +47,7 @@ try {
   rmSync(home, { recursive: true, force: true });
 }
 if (!original.equals(readFileSync(tsconfig))) throw new Error('Next changed project settings');
-const result = snapshot('apps/local-ui/out', build);
+const result = snapshot('frontend/apps/local-ui/out', build);
 mkdirSync('.m18', { mode: 0o700 });
 writeFileSync('.m18/manifest.json', JSON.stringify(result.manifest), { flag: 'wx', mode: 0o600 });
 writeFileSync('.m18/digest', result.digest, { flag: 'wx', mode: 0o600 });

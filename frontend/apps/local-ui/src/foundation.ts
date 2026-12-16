@@ -1,5 +1,5 @@
 import { Refused, type Client } from './client.ts';
-import { accepts, descriptor, type Wire } from '../dist/descriptor.js';
+import { accepts, descriptor, type Wire } from '@freezeci/contracts/descriptor';
 
 // These addresses are reserved. Only the verified root is served. Navigation
 // inside a paired tab uses private in-memory selections, never URL state.

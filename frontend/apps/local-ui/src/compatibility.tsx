@@ -2,7 +2,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Detail as DetailComponent } from './detail';
-import { Button } from '@heroui/react/button';
+import { Button } from '@freezeci/ui';
 import { Group, Panel, Separator } from 'react-resizable-panels';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;

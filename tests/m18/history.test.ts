@@ -5,7 +5,11 @@ import { Manifest, fingerprint, matchesPolicy } from '@freezeci/contracts/v1';
 import { parseConfig, resolvePolicy } from '../../packages/config/dist/index.js';
 import { pair, authenticated, signature, sha } from '../../packages/storage-local/dist/keys.js';
 import { signed } from '../../packages/storage-local/dist/evidence.js';
-import { profile, projects } from '../../packages/storage-local/dist/restore/profiles.js';
+import {
+  profile,
+  projects,
+  eligibleProfile,
+} from '../../packages/storage-local/dist/restore/profiles.js';
 import { code } from '../../packages/storage-local/dist/restore/types.js';
 
 const locks = [
@@ -72,7 +76,9 @@ async function vector(
   lock: string,
   integration: string[],
   initialFailures: number,
+  revisionOverride: string | null = revision,
 ) {
+  const revision = revisionOverride;
   const source = Manifest.parse(JSON.parse(readFileSync('docs/examples/capture.json', 'utf8')));
   const config = parseConfig(readFileSync('examples/' + name + '/freezeci.yaml', 'utf8'));
   if (
@@ -145,14 +151,22 @@ for (const name of ['checkout', 'reservation'] as const) {
             expect(await profile(doc)).toBe(projects[name]);
             expect(Buffer.from(JSON.stringify(doc)).equals(bytes)).toBe(true);
           }
-      // The measured split is a delivery trial only, across both projects and driver sets.
+      // Neither UI locks nor the new producer with the old driver may authorize capture.
       for (const candidate of [
         '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5',
         'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
       ])
         for (const integration of variants)
           for (const count of [0, 1, 2]) {
+            if (
+              candidate === '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5' &&
+              integration === variants[1]
+            )
+              continue;
             const unapproved = await vector(name, candidate, integration, count);
+            expect(
+              await eligibleProfile(name, unapproved.attempt.origin, unapproved.profileDigest),
+            ).toBe(false);
             expect(await matchesPolicy(unapproved)).toBe(true);
             expect(await profile(unapproved).then(() => 'accepted', code)).toBe('profile');
           }
@@ -174,10 +188,14 @@ for (const name of ['checkout', 'reservation'] as const) {
         sha(readFileSync('playwright/live/' + file + '.ts')),
       );
       const measured = sha(lock);
-      expect(lock.length).toBe(147679);
-      expect(measured).toBe('c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4');
+      expect(lock.length).toBe(107574);
+      expect(sha(readFileSync('frontend/pnpm-lock.yaml'))).toBe(
+        'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+      );
+      expect(measured).toBe('6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
       for (const digest of [
         '6fb37c83f7dfd08b01d005a3554f5d79b6af663729341cb0dff67aa57b95b072',
+        'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4',
         measured,
       ]) {
         expect(integration).toEqual(variants[1]);
@@ -185,7 +203,42 @@ for (const name of ['checkout', 'reservation'] as const) {
           const doc = await vector(name, digest, integration, count);
           expect(await matchesPolicy(doc)).toBe(true);
           expect(await profile(doc)).toBe(projects[name]);
-          if (digest === measured)
+          if (digest === measured) {
+            expect(await eligibleProfile(name, doc.attempt.origin, doc.profileDigest)).toBe(true);
+            const next = await vector(name, digest, integration, count, 'b'.repeat(40));
+            expect(next.profileDigest).not.toBe(doc.profileDigest);
+            expect(next.policyDigest).not.toBe(doc.policyDigest);
+            expect(await profile(next)).toBe(projects[name]);
+            const invalidCount = await vector(name, digest, integration, 3);
+            expect(
+              await eligibleProfile(name, invalidCount.attempt.origin, invalidCount.profileDigest),
+            ).toBe(false);
+            const absent = await vector(name, digest, integration, count, null);
+            for (const rejected of [
+              absent,
+              invalidCount,
+              ...(await Promise.all(
+                [3, 4].map((i) =>
+                  vector(
+                    name,
+                    digest,
+                    integration.map((pin, j) => (i === j ? variants[0]![i]! : pin)),
+                    count,
+                  ),
+                ),
+              )),
+            ]) {
+              expect(await matchesPolicy(rejected)).toBe(true);
+              expect(
+                await eligibleProfile(name, rejected.attempt.origin, rejected.profileDigest),
+              ).toBe(false);
+              expect(await profile(rejected).then(() => 'accepted', code)).toBe('profile');
+            }
+          }
+          if (
+            digest === measured ||
+            digest === 'c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4'
+          )
             for (const patch of [
               { kind: 'manual' },
               { dirty: null },

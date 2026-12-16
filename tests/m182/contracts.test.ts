@@ -9,9 +9,9 @@ import {
   reasons,
   transcript,
 } from '@freezeci/contracts/local-web/v1/codec';
-import * as browser from '../../apps/local-ui/dist/descriptor.js';
+import * as browser from '../../frontend/packages/contracts/dist/descriptor.js';
 import { protocol, hostDescriptor, operations } from '../../scripts/m182/spec.ts';
-import type { paths, components } from '../../apps/local-ui/dist/protocol.js';
+import type { paths, components } from '../../frontend/packages/contracts/dist/protocol.js';
 import { appearance } from './fixture.ts';
 import { randomUUID } from 'node:crypto';
 

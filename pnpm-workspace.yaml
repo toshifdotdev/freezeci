@@ -3,6 +3,7 @@ packages:
   - packages/*
   - examples/*
   - tools/schema
+  - '!frontend/**'
 onlyBuiltDependencies:
   - esbuild
 strictPeerDependencies: true

@@ -37,7 +37,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
               : "import {Compatibility as Page} from './src/compatibility';") +
             "createRoot(document.getElementById('mount')).render(<Page versionLimit={1024}/>);",
           loader: 'tsx',
-          resolveDir: resolve('apps/local-ui'),
+          resolveDir: resolve('frontend/apps/local-ui'),
         },
         define: { 'process.env.NODE_ENV': '"production"' },
         platform: 'browser',
@@ -56,17 +56,24 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             name: 'measured-browser',
             setup(build) {
               build.onLoad({ filter: /\.[tj]sx?$/ }, ({ path }) => {
-                const name = path
-                  .replace('/apps/local-ui/dist/wire/', '/packages/contracts/src/')
-                  .replace('/packages/contracts/dist/', '/packages/contracts/src/')
-                  .replace(/\.js$/, '.ts');
-                const contents = sources.get(name);
+                const generated = resolve('frontend/packages/contracts/dist') + '/';
+                if (path.startsWith(generated)) {
+                  const leaf = path.slice(generated.length);
+                  if (leaf === 'descriptor.js' || leaf === 'limit.js') return;
+                  assert(
+                    ['wire/local-web/v1/codec.js', 'wire/v1/json.js', 'wire/v1/errors.js'].includes(
+                      leaf,
+                    ),
+                  );
+                  const contents = sources.get(
+                    resolve('packages/contracts/src', leaf.slice(5, -3) + '.ts'),
+                  );
+                  assert(contents);
+                  return { contents, loader: 'js' };
+                }
+                if (path.includes('/packages/contracts/dist/')) throw Error('unmapped dependency');
+                const contents = sources.get(path);
                 if (contents) return { contents, loader: 'js' };
-                if (
-                  path.includes('/packages/contracts/dist/') ||
-                  path.includes('/apps/local-ui/dist/wire/')
-                )
-                  throw Error('unmapped dependency');
               });
             },
           },
