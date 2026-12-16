@@ -155,7 +155,7 @@ function verifyFrontend() {
     name: '@freezeci/ui',
     version: '0.0.0',
     exports: { '.': './index.ts' },
-    dependencies: shared,
+    dependencies: { ...shared, 'lucide-react': '1.92.0', motion: '15.0.3' },
     devDependencies: dev,
   });
   assert.deepEqual(manifest('apps/local-ui'), {
@@ -166,6 +166,9 @@ function verifyFrontend() {
       ...shared,
       '@freezeci/contracts': 'workspace:*',
       '@freezeci/ui': 'workspace:*',
+      '@tanstack/react-query': '5.108.7',
+      'react-hook-form': '7.93.0',
+      zustand: '5.1.0',
       geist: '1.9.2',
       next: '16.5.1',
       'openapi-fetch': '0.17.0',
@@ -173,6 +176,9 @@ function verifyFrontend() {
     },
     devDependencies: {
       ...dev,
+      '@testing-library/dom': '10.4.2',
+      '@testing-library/react': '16.3.3',
+      '@testing-library/user-event': '14.6.15',
       '@tailwindcss/postcss': '4.3.5',
       '@types/node': '22.20.8',
       postcss: '8.5.35',

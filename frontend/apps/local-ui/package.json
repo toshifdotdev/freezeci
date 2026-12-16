@@ -9,6 +9,7 @@
     "@heroui/react": "3.2.9",
     "@heroui/styles": "3.2.9",
     "@internationalized/date": "3.12.4",
+    "@tanstack/react-query": "5.108.7",
     "geist": "1.9.2",
     "next": "16.5.1",
     "openapi-fetch": "0.17.0",
@@ -16,10 +17,15 @@
     "react-aria": "3.54.0",
     "react-aria-components": "1.23.0",
     "react-dom": "19.3.1",
-    "react-resizable-panels": "4.27.3"
+    "react-hook-form": "7.93.0",
+    "react-resizable-panels": "4.27.3",
+    "zustand": "5.1.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
+    "@testing-library/dom": "10.4.2",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.15",
     "@types/node": "22.20.8",
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",

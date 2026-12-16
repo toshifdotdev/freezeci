@@ -21,9 +21,9 @@ assert(header.test('/* @license */') && !header.test('export default 1'));
 
 qualify(expected, ({ keys, installed, licenses, roots }) => {
   const index = createHash('sha256').update(keys.join('\n')).digest('hex');
-  assert.equal(index, '179ba18eecc48357c21ed04c32796c656a6afaf7800e0fd06beaca6559ee6a85');
+  assert.equal(index, '1d8c98d27d4ec430fe78d127b740be47f119288b12af980f007eb00f864f26c3');
   const gaps = keys.flatMap((key, i) => (installed.has(key) && !licenses.has(key) ? [i] : []));
-  assert.deepEqual(gaps, [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368]);
+  assert.deepEqual(gaps, [25, 47, 61, 116, 127, 145, 225, 226, 310, 361, 386, 388]);
   for (const id of gaps) {
     const key = keys[id]!;
     const dirs = roots.get(key);

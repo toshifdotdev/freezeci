@@ -117,7 +117,20 @@ it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () 
   expect(inspectModule(entry, controls)).toEqual(['@heroui/react/button', './src/primitives']);
   const shared = 'packages/ui/src/primitives.tsx';
   const primitives = readFileSync('frontend/' + shared, 'utf8');
-  expect(inspectModule(shared, primitives)).toEqual(['react']);
+  expect(inspectModule(shared, primitives)).toEqual(['react', 'lucide-react', 'motion']);
+  for (const name of [
+    '@testing-library/dom',
+    '@testing-library/react',
+    '@testing-library/user-event',
+    'msw',
+  ]) {
+    for (const owner of ['local-ui', 'ui']) expect(allowed(owner, name)).toBe(false);
+  }
+  for (const name of ['zustand', '@tanstack/react-query', 'react-hook-form']) {
+    expect(allowed('local-ui', name)).toBe(true);
+    expect(allowed('ui', name)).toBe(false);
+    expect(() => inspectModule(shared, primitives + "\nimport '" + name + "';")).toThrow();
+  }
   for (const extra of [
     "import '@freezeci/contracts/descriptor';",
     "import '../../apps/local-ui/src/dashboard';",

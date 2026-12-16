@@ -818,6 +818,10 @@
   color: var(--text);
   box-shadow: inset 3px 0 var(--action);
 }
+.workspace .rail nav button svg {
+  transform-box: fill-box;
+  transform-origin: center;
+}
 .workspace .rail nav button[aria-current] svg {
   color: var(--accent);
 }
@@ -1584,6 +1588,17 @@
   font-weight: 600;
   font-size: 1.1em;
   border-radius: 6px;
+}
+.paired .fc-step:has(.step-feedback) {
+  flex-wrap: wrap;
+  border-color: var(--error);
+  justify-content: center;
+}
+.paired .step-feedback {
+  flex-basis: 100%;
+  text-align: center;
+  padding: 0.375rem 0.5rem;
+  color: var(--error);
 }
 .paired .fc-step input {
   font-family: var(--font-geist-mono), monospace;

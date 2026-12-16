@@ -1,5 +1,5 @@
 name: M1.8.3 design system
-run-name: M1.8.3 UI lock at ${{ github.sha }}
+run-name: M1.8.3 ${{ inputs.tier }} at ${{ github.sha }}
 on:
   workflow_dispatch:
     inputs:
@@ -24,10 +24,43 @@ on:
         type: boolean
         required: true
         default: false
-      public_return:
-        description: Single approved frontend lock transfer
-        type: string
+      tier:
+        description: Explicit qualification scope
+        type: choice
+        options: [live, styles, verify, build, screen, rehearse]
         required: true
+      live:
+        description: Authorize synthetic Docker and real PTY journeys on both profiles
+        required: true
+        type: boolean
+        default: false
+      delivery:
+        description: Public delivery of the synthetic rehearsal frame
+        required: true
+        type: choice
+        default: 'off'
+        options: ['off', PUBLIC-SHAPES-640x360]
+      scene:
+        description: Bounded rehearsal state
+        required: true
+        type: choice
+        default: start
+        options:
+          - start
+          - start.click-square
+          - start.click-circle
+          - start.tab
+          - start.click-square.click-circle
+          - start.click-square.click-square
+          - start.click-square.enter
+          - start.click-circle.click-circle
+          - start.click-circle.click-square
+          - start.click-circle.tab
+          - start.click-circle.enter
+          - start.tab.click-circle
+          - start.tab.click-square
+          - start.tab.tab
+          - start.tab.enter
 permissions:
   contents: read
 concurrency:
@@ -37,7 +70,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      github.run_number == '40' && inputs.public_return == 'PUBLIC-UI-111308' &&
+      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -51,8 +84,8 @@ jobs:
       FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
       FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
       REVIEW_DIGEST: ${{ inputs.workflow_digest }}
+      FREEZECI_M182_TIER: ${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}
       FREEZECI_UI_LOCK: ${{ inputs.ui_lock }}
-      FREEZECI_M182_TIER: intake
       NEXT_TELEMETRY_DISABLED: '1'
     defaults:
       run:
@@ -65,8 +98,23 @@ jobs:
           persist-credentials: false
       - name: Verify immutable inputs
         timeout-minutes: 1
+        env:
+          TIER: ${{ inputs.tier }}
+          DELIVERY: ${{ inputs.delivery }}
+          SCENE: ${{ inputs.scene }}
         run: |
           set -euo pipefail
+          case "$TIER" in
+            rehearse)
+              [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SHAPES-640x360 ]]
+              [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
+              ;;
+            build|screen|verify|styles|live)
+              test "$DELIVERY" = off
+              test "$SCENE" = start
+              ;;
+            *) exit 1 ;;
+          esac
           test "$RUNNER_ENVIRONMENT" = github-hosted
           test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -76,24 +124,11 @@ jobs:
           test "$FREEZECI_APPROVED_LOCK" = 6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5
           test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
           test "$(stat -c %s pnpm-lock.yaml)" = 107574
-          test "$FREEZECI_UI_LOCK" = a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a
+          test "$FREEZECI_UI_LOCK" = a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d
           test "$(sha256sum frontend/pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_UI_LOCK"
-          test "$(stat -c %s frontend/pnpm-lock.yaml)" = 101554
+          test "$(stat -c %s frontend/pnpm-lock.yaml)" = 111308
           status=$(git status --porcelain=v1 --ignored)
           test -z "$status"
-      - name: Verify the single return revision
-        timeout-minutes: 1
-        run: |
-          set -euo pipefail
-          parent=$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')
-          test "$parent" = 6444a4343ac1513c476de9325cbbdbba23022e25
-          test "$RUNNER_TEMP" = /home/runner/work/_temp
-          test "$(realpath -e "$RUNNER_TEMP")" = "$RUNNER_TEMP"
-          test "$GITHUB_RUN_ATTEMPT" = 1
-          test "$GITHUB_RUN_NUMBER" = 40
-          [[ "$GITHUB_RUN_ID" =~ ^[1-9][0-9]+$ ]]
-          test ! -e "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          test ! -L "$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         timeout-minutes: 2
         with:
@@ -119,27 +154,39 @@ jobs:
           tar --no-same-owner --no-same-permissions -xzf "$tools/pnpm.tgz" -C "$tools"
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
-      - name: Repeat the approved frozen intake
-        timeout-minutes: 8
+      - name: Acquire frozen dependencies and check the public inventory
+        timeout-minutes: 5
+        run: bash ci/m182-run.sh acquire
+      - name: Prepare disposable test services
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           umask 077
           work="/tmp/freezeci-182-$GITHUB_RUN_ID"
-          bash ci/m183-intake.sh > "$work/observed" 2>&1
-          cat > "$work/approved" <<'END'
-          M183 locks candidate 111308 a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d
-          M183 locks candidate 111308 a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d
-          M183 locks frozen 216 24 0 0 a6677f5493ab17d775c6d0db2cb307da06e5f19430a182c1c6812c2ba3ff09c4
-          M183 locks relay stopped
-          M183 locks intake 320 24 15 0 0 0 0 139ba56f173e7602352d54bee0c1b44f06c95949912d6885141b4ff42d3814d4
-          M183 locks licenses 22 1 1 0 0 0 0 0 0 0 0 0
-          M183 locks history 15 9 0 11 11 11
-          M183 locks signers 7
-          END
-          cmp -s "$work/observed" "$work/approved"
-          echo 'M183 locks intake matched'
-      - name: Reserve the exclusive return directory
+          test "$(cat "$work/.owned")" = "$GITHUB_SHA"
+          config=$(sudo -n mktemp /etc/apt/apt.conf.d/99freezeciXXXXXX)
+          trap 'sudo -n unlink "$config"' EXIT
+          printf '%s\n' 'Dir::Etc::sourcelist "/etc/apt/sources.list.d/ubuntu.sources";' 'Dir::Etc::sourceparts "-";' 'Acquire::Retries "3";' | sudo -n tee "$config" >/dev/null
+          sudo -n apt-get -qq update >"$work/apt" 2>&1
+          sudo -n apt-get install -y --no-install-recommends age libsecret-tools gnome-keyring dbus-x11 >>"$work/apt" 2>&1
+          if [[ "$FREEZECI_M182_TIER" != fast ]]; then
+            browser=(/usr/bin/env -i PATH="$work/tools:$(dirname "$(command -v node)"):/usr/bin:/bin" HOME="$work/home" TMPDIR="$work/tmp" CI=true PLAYWRIGHT_BROWSERS_PATH="$work/browsers" "$work/tools/pnpm" exec playwright)
+            "${browser[@]}" install-deps chromium >>"$work/apt" 2>&1
+            "${browser[@]}" install chromium --only-shell >>"$work/apt" 2>&1
+          fi
+          if [[ "$FREEZECI_M182_TIER" = live ]]; then
+            sudo -n apt-get install -y --no-install-recommends linux-tools-generic >>"$work/apt" 2>&1
+          fi
+          sudo -n unlink "$config"
+          trap - EXIT
+          test ! -e "$config"
+      - name: Verify the offline inventory and rehearsal policy
+        if: ${{ inputs.tier == 'rehearse' }}
+        timeout-minutes: 2
+        run: bash ci/m182-run.sh fast
+      - name: Reserve a private synthetic output directory
         id: reserve
+        if: ${{ inputs.tier == 'rehearse' }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -148,25 +195,95 @@ jobs:
           identity=$(stat -c '%d:%i' "$stage")
           [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]]
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
-      - name: Seal only the approved frontend lock offline
+      - name: Render the bounded synthetic rehearsal offline
         id: seal
+        if: ${{ inputs.tier == 'rehearse' }}
+        timeout-minutes: 3
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
+          SCENE: ${{ inputs.scene }}
+          TIER: ${{ inputs.tier }}
+          DELIVERY: ${{ inputs.delivery }}
+        run: |
+          set -euo pipefail
+          exec 2>/dev/null
+          test "$TIER" = rehearse
+          case "$DELIVERY" in
+            off) CHECK=all ;;
+            PUBLIC-SHAPES-640x360) CHECK=chosen ;;
+            *) exit 1 ;;
+          esac
+          work="/tmp/freezeci-182-$GITHUB_RUN_ID"
+          test "$(cat "$work/.owned")" = "$GITHUB_SHA"
+          test "$RUNNER_TEMP" = /home/runner/work/_temp
+          [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
+          unit="freezeci-m182-$GITHUB_RUN_ID-rehearse.service"
+          if ! result=$(sudo -n systemd-run --expand-environment=no --quiet --pipe --wait --collect --unit="$unit" \
+            --working-directory="$work" -p PrivateNetwork=yes -p KillMode=control-group -p TimeoutStopSec=10s \
+            -p RuntimeMaxSec=120s -p UMask=0077 \
+            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
+            /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work/home" TMPDIR="$work/tmp" \
+            PLAYWRIGHT_BROWSERS_PATH="$work/browsers" \
+            "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-rehearse.mts" \
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK"); then
+            if [[ "$result" =~ ^reject\ (identity|reservation|actions|plan|launch|context|document|page|markup|focus|viewport|scroll|animation|cascade|size|horizontal|vertical|hit|outline|events|input|snapshot|close|boundary|png|packet|negatives|partial|complete)$ ]]; then
+              echo "M183 frames rejected ${BASH_REMATCH[1]}"
+            else
+              echo 'M183 frames rejected launcher'
+            fi
+            exit 1
+          fi
+          [[ "$result" =~ ^([a-f0-9]{64})\ ([1-9][0-9]{1,4})\ ([a-f0-9]{64})$ ]]
+          echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+          echo "M183 frames screened $result"
+      - name: Offline build, contracts, graph, export and verified package
+        if: ${{ inputs.tier != 'rehearse' }}
+        id: fast
+        timeout-minutes: 6
+        run: bash ci/m182-run.sh fast
+      - name: Verify independent installs and release pairing in both orders
+        if: ${{ inputs.live || inputs.tier == 'verify' }}
+        timeout-minutes: 12
+        run: bash ci/m182-run.sh nested
+      - name: Compare full and selective styles offline
+        if: ${{ inputs.tier == 'styles' && !inputs.live }}
+        timeout-minutes: 26
+        run: bash ci/m182-run.sh styles
+      - name: Serial regression, installed consumers and mutation
+        if: ${{ inputs.live || inputs.tier == 'verify' }}
+        id: suite
+        timeout-minutes: 7
+        run: bash ci/m182-run.sh suite
+      - name: Clean Chromium, accessibility and network faults
+        id: browser
+        if: ${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}
+        timeout-minutes: 5
+        run: bash ci/m182-run.sh browser
+      - name: Reserve time for live verification and cleanup
+        if: ${{ inputs.live }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
-          work="/tmp/freezeci-182-$GITHUB_RUN_ID"
-          test "$(cat "$work/.owned")" = "$GITHUB_SHA"
-          stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
-          test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
-          cd "$work"
-          digest=$(sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- \
-            /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
-            /usr/bin/env -i PATH=/usr/bin:/bin HOME="$work/home" TMPDIR="$work/tmp" \
-            "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-return.mts" "$stage")
-          [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
-          echo "M183 locks sealed 1 negatives 13 bytes 111420 sha256 $digest"
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          marker="/tmp/freezeci-182-$GITHUB_RUN_ID/.owned"
+          test "$(cat "$marker")" = "$GITHUB_SHA"
+          age=$(( $(date +%s) - $(stat -c %Y "$marker") ))
+          (( age >= 0 && age <= 1320 ))
+      - name: Prepare pinned synthetic services
+        id: docker
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 4
+        run: bash ci/m182-docker.sh prepare
+      - name: Verify both installed live journeys
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 12
+        env:
+          FREEZECI_M182_LIVE: 'true'
+        run: bash ci/m182-run.sh live
+      - name: Measure all affected source coverage without network access
+        if: ${{ success() && steps.suite.outcome == 'success' }}
+        timeout-minutes: 4
+        run: bash ci/m182-run.sh coverage
       - name: Stop owned process groups
         if: always()
         timeout-minutes: 2
@@ -183,43 +300,36 @@ jobs:
             test -z "$state"
           done
           echo 'M182 process groups absent'
+      - name: Verify exact Docker inventory
+        if: ${{ always() && inputs.live && steps.docker.outcome != 'skipped' }}
+        timeout-minutes: 2
+        run: bash ci/m182-docker.sh verify
       - name: Check owned files and repository
         if: always()
         timeout-minutes: 1
         run: bash ci/m182-clean.sh
-      - name: Verify current public main and the exact return inventory
+      - name: Verify public main and single-frame inventory
         id: gate
-        if: ${{ success() && steps.seal.outcome == 'success' }}
+        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.seal.outcome == 'success' }}
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
           ARCHIVE_DIGEST: ${{ steps.seal.outputs.digest }}
+          TIER: ${{ inputs.tier }}
+          DELIVERY: ${{ inputs.delivery }}
         timeout-minutes: 2
         run: |
           set -euo pipefail
           exec 2>/dev/null
+          test "$TIER" = rehearse
+          test "$DELIVERY" = PUBLIC-SHAPES-640x360
           api=https://api.github.com/repos/toshifdotdev/freezeci
           metadata() {
-            local result status
-            result=$(/usr/bin/curl -q --silent --proto '=https' --max-time 18 \
-              --max-filesize 1048576 -H 'Cache-Control: no-cache' -H 'Accept: application/vnd.github+json' \
-              --user-agent 'FreezeCI-public-inventory' --write-out '%{http_code}' "$api$2") || {
-              echo "M183 locks $1 unavailable"
-              exit 1
-            }
-            status=${result: -3}
-            if [[ "$status" != 200 ]]; then
-              [[ "$status" =~ ^[0-9]{3}$ ]] && echo "M183 locks $1 http $status"
-              exit 1
-            fi
-            jq -se --arg rev "$GITHUB_SHA" "length==1 and (.[0] | ($3))" \
-              <<< "${result%???}" >/dev/null || {
-              echo "M183 locks $1 rejected"
-              exit 1
-            }
+            /usr/bin/curl -q --silent --fail --proto '=https' --max-time 18 \
+              --max-filesize 1048576 -H 'Cache-Control: no-cache' "$api$1"
           }
-          metadata repository '' '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"'
-          metadata revision '/git/ref/heads/main' '.object.sha==$rev'
-          metadata inventory '/actions/artifacts?per_page=1' '.total_count==0 and .artifacts==[]'
+          metadata '' | jq -e '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"' >/dev/null
+          metadata '/git/ref/heads/main' | jq -e --arg rev "$GITHUB_SHA" '.object.sha==$rev' >/dev/null
+          metadata '/actions/artifacts?per_page=1' | jq -e '.total_count==0 and .artifacts==[]' >/dev/null
           stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
           test "$(realpath -e "$stage")" = "$stage"
           test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
@@ -227,28 +337,30 @@ jobs:
           shopt -s nullglob dotglob
           files=("$stage"/*)
           test "${#files[@]}" = 1
-          file="$stage/frontend-lock.zip"
+          file="$stage/synthetic-frame.zip"
           test "${files[0]}" = "$file"
           test -f "$file" && test ! -L "$file" || exit 1
-          test "$(stat -c '%u:%a:%h:%s' "$file")" = "$(id -u):400:1:111420"
+          test "$(stat -c '%u:%a:%h' "$file")" = "$(id -u):400:1"
+          size=$(stat -c %s "$file")
+          (( size > 0 && size <= 67584 ))
           [[ "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$(sha256sum "$file" | cut -d' ' -f1)" = "$ARCHIVE_DIGEST"
           chmod 500 "$stage"
-          echo 'M183 locks outbound files 1 entries 1'
-      - name: Return the single verified public frontend lock
-        if: ${{ success() && steps.gate.outcome == 'success' }}
+          echo 'M183 frames outbound files 1 entries 2'
+      - name: Send the verified public synthetic crop
+        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}
         id: send
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: ${{ runner.temp }}/m183-${{ github.run_id }}-1/frontend-lock.zip
+          path: ${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip
           archive: false
           if-no-files-found: error
           include-hidden-files: false
           retention-days: 1
           overwrite: false
-      - name: Bind the return receipt
-        if: ${{ success() && steps.send.outcome == 'success' }}
+      - name: Bind the synthetic delivery receipt
+        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.send.outcome == 'success' }}
         timeout-minutes: 1
         env:
           ARTIFACT_ID: ${{ steps.send.outputs.artifact-id }}
@@ -258,11 +370,11 @@ jobs:
           set -euo pipefail
           [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]{0,15}$ ]]
           test "${DIGEST#sha256:}" = "$ARCHIVE_DIGEST"
-          echo "M183 locks artifact $ARTIFACT_ID sha256 $ARCHIVE_DIGEST deletion pending"
-      - name: Verify return stage removal
+          echo "M183 frames artifact $ARTIFACT_ID sha256 $ARCHIVE_DIGEST deletion pending"
+      - name: Verify synthetic stage removal
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
-        if: ${{ always() }}
+        if: ${{ always() && inputs.tier == 'rehearse' }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -275,7 +387,7 @@ jobs:
             test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
             test "$(stat -c %u "$stage")" = "$(id -u)"
             chmod 700 "$stage"
-            file="$stage/frontend-lock.zip"
+            file="$stage/synthetic-frame.zip"
             if [[ -f "$file" && ! -L "$file" ]]; then
               test "$(stat -c '%u:%h' "$file")" = "$(id -u):1"
               unlink "$file"
@@ -286,4 +398,4 @@ jobs:
           test ! -L "$stage"
           status=$(git status --porcelain=v1 --ignored)
           test -z "$status"
-          echo 'M183 locks return stage absent'
+          echo 'M183 frames stage absent'

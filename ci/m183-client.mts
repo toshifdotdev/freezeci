@@ -105,6 +105,7 @@ export function inventory(ui: string) {
         path === join(ui, controls, 'src/primitives.tsx') ||
         generated.includes(path),
     );
+    assert(!/\/(?:@testing-library|msw|is-node-process)\//.test(path));
     all.add(path);
     if (included) initial.add(path);
     if (used) reachable.add(path);

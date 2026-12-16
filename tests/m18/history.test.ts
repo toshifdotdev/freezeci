@@ -155,6 +155,7 @@ for (const name of ['checkout', 'reservation'] as const) {
       for (const candidate of [
         '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5',
         'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+        'a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d',
       ])
         for (const integration of variants)
           for (const count of [0, 1, 2]) {
@@ -190,7 +191,7 @@ for (const name of ['checkout', 'reservation'] as const) {
       const measured = sha(lock);
       expect(lock.length).toBe(107574);
       expect(sha(readFileSync('frontend/pnpm-lock.yaml'))).toBe(
-        'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+        'a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d',
       );
       expect(measured).toBe('6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
       for (const digest of [

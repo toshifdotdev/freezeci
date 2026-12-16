@@ -11,7 +11,7 @@ assert(
 // transmit a manifest, lockfile, project, registry config or private scope.
 // Query both exact frozen graphs together, once per name and version.
 const { keys: inventory } = approvedInventory(process.env.FREEZECI_APPROVED_LOCK ?? '');
-assert.equal(inventory.length, 458);
+assert.equal(inventory.length, 482);
 const body: Record<string, string[]> = Object.create(null);
 for (const id of inventory) {
   const match =

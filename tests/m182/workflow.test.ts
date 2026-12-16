@@ -158,18 +158,18 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   expect(lock.length).toBe(107574);
   expect(file).toContain('c00e0a1b70053ad67c3ae7c925c7bbd12ff41caf1514b40ccc5085ff567d27b4');
   const ui = readFileSync('frontend/pnpm-lock.yaml');
-  expect(ui.length).toBe(101554);
+  expect(ui.length).toBe(111308);
   const uiHash = createHash('sha256').update(ui).digest('hex');
-  expect(uiHash).toBe('a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a');
+  expect(uiHash).toBe('a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d');
   expect(active).toContain(uiHash);
   expect(jobs).toContain(uiHash);
   const digest = createHash('sha256').update(lock).digest('hex');
   expect(digest).toBe('6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
   for (const source of [active, jobs]) expect(source).toContain(digest);
   const inventory = approvedInventory(digest);
-  expect(inventory.keys).toHaveLength(458);
+  expect(inventory.keys).toHaveLength(482);
   expect(inventory.fingerprint).toBe(
-    '14bff8469736cb33d3ad6dd85060c963dc86954515464d6ae26d65faa2ca5671',
+    'c563cf9daf051a858bbfd2858a9b2a17860eaec7c145e3753a46b2c4c204977f',
   );
   expect(() => approvedInventory(uiHash)).toThrow(/Unapproved lock/);
   for (const path of ['capture/profile', 'restore/profiles'])

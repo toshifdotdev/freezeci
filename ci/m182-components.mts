@@ -27,6 +27,58 @@ export async function exercise(sources: Map<string, string>, counter: string) {
   const browser = await chromium.launch({ headless: true });
   const observed = new Set<number>();
   try {
+    // React's act is development-only. Exercise real controls on a separate
+    // offline page so test adapters never enter production or coverage bundles.
+    const lab = await bundle({
+      stdin: {
+        contents: `
+          import {useState} from 'react';
+          import {within} from '@testing-library/dom';
+          import {render, cleanup} from '@testing-library/react/pure';
+          import userEvent from '@testing-library/user-event';
+          import {Stepper} from '@freezeci/ui';
+          function Example() {
+            const [value, update] = useState(25);
+            return <Stepper label="Pane" min={25} max={75} step={1} value={value} onChange={update}/>;
+          }
+          globalThis.checkControl = async () => {
+            const user = userEvent.setup();
+            const {container} = render(<Example/>);
+            try {
+              const controls = within(container);
+              const field = controls.getByRole('spinbutton', {name:'Pane'});
+              if (!controls.getByRole('button', {name:'Decrease Pane'}).disabled) return false;
+              await user.click(controls.getByRole('button', {name:'Increase Pane'}));
+              if (field.value !== '26') return false;
+              await user.clear(field);
+              await user.type(field, '99');
+              if (field.getAttribute('aria-describedby') !== controls.getByRole('status').id) return false;
+              await user.keyboard('{Escape}');
+              return field.value === '26' && !controls.queryByRole('status');
+            } finally {cleanup();}
+          };
+        `,
+        loader: 'tsx',
+        resolveDir: resolve('frontend/apps/local-ui'),
+      },
+      define: { 'process.env.NODE_ENV': '"development"' },
+      platform: 'browser',
+      jsx: 'automatic',
+      bundle: true,
+      write: false,
+    });
+    const isolated = await browser.newContext({ offline: true, serviceWorkers: 'block' });
+    try {
+      const samplePage = await isolated.newPage();
+      await samplePage.addScriptTag({ content: lab.outputFiles[0]!.text });
+      assert.equal(
+        await samplePage.evaluate(() => Reflect.get(globalThis, 'checkControl')()),
+        true,
+      );
+      assert.equal(await samplePage.locator('body > div').count(), 0);
+    } finally {
+      await isolated.close();
+    }
     for (const paired of [true, false]) {
       const code = await bundle({
         stdin: {
@@ -241,9 +293,32 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Expand navigation').click();
           await button('Minimize motion').click();
           await expect(page.locator('.workspace')).toHaveAttribute('data-motion', 'Reduced');
+          const effects = await page.evaluateHandle(() => {
+            const original = Element.prototype.animate;
+            const targets: Element[] = [];
+            Element.prototype.animate = function (...args) {
+              if (this.matches('.view, nav [aria-current="page"] svg')) targets.push(this);
+              return original.apply(this, args);
+            };
+            return { targets, original };
+          });
           await button('Overview').click();
+          await expect(page.locator('.workspace .view')).toBeFocused();
+          assert.equal(await effects.evaluate(({ targets }) => targets.length), 0);
           await expect(page.getByLabel('Project status')).toContainText('not inspected');
+          await button('Minimize motion').click();
+          await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none' });
           await button('View operations').click();
+          await expect(button('Operations')).toHaveAttribute('aria-current', 'page');
+          assert.equal(
+            await effects.evaluate(({ targets, original }) => {
+              Element.prototype.animate = original;
+              return new Set(targets).size;
+            }),
+            2,
+          );
+          await effects.dispose();
+          await button('Minimize motion').click();
           await page.keyboard.press('Control+k');
           const search = page.getByRole('combobox', { name: 'Search commands' });
           await search.fill('missing');

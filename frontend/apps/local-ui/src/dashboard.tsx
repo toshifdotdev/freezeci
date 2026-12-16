@@ -7,7 +7,10 @@ import {
   type ReactNode,
 } from 'react';
 import type { Wire } from '@freezeci/contracts/descriptor';
-import { Button, Glyph } from '@freezeci/ui';
+import { QueryClient } from '@tanstack/react-query';
+import { useForm, useWatch } from 'react-hook-form';
+import { createStore, useStore } from 'zustand';
+import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
 import { connection, problem } from './foundation';
@@ -118,15 +121,35 @@ export function Dashboard({
   const [pane, show] = useState<Section>('activity');
   const [host, report] = useState<Summary>();
   const [saved, baseline] = useState<Display>();
-  const [values, preview] = useState<Display>();
+  const { control, reset, setValue } = useForm<{ draft: Display }>();
+  const values = useWatch({ control, name: 'draft' });
   const [source, origin] = useState<'defaults' | 'saved'>();
   const [validated, validate] = useState(false);
   const [stale, conflict] = useState(false);
   const [message, tell] = useState('');
   const [busy, wait] = useState(true);
-  const [saver, saveResources] = useState(false);
-  const [collapsed, collapse] = useState(false);
+  const [display] = useState(() => createStore(() => ({ saver: false, collapsed: false })));
+  const { saver, collapsed } = useStore(display);
+  const collapse = (next: boolean) => display.setState({ collapsed: next });
+  // Explicit reads only. Localhost remains available even with no Internet.
+  const [queries] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: {
+            retry: false,
+            networkMode: 'always',
+            staleTime: 0,
+            gcTime: 0,
+            refetchOnWindowFocus: false,
+            refetchOnReconnect: false,
+            refetchOnMount: false,
+          },
+        },
+      }),
+  );
   const content = useRef<HTMLDivElement>(null);
+  usePaneMotion(content, pane, saver || values?.motion === 'Reduced');
   const initial = useRef(true);
   const mounted = useRef(false);
   const active = useRef(false);
@@ -155,7 +178,7 @@ export function Dashboard({
   }
   function apply(record: Wire['Preferences']) {
     baseline(record.values);
-    preview(record.values);
+    reset({ draft: record.values });
     origin(record.source);
     validate(false);
     conflict(false);
@@ -179,8 +202,9 @@ export function Dashboard({
     return () => {
       cancelled = true;
       mounted.current = false;
+      queries.clear();
     };
-  }, [api, view.epoch]);
+  }, [api, view.epoch, queries]);
   useLayoutEffect(() => {
     if (initial.current) {
       initial.current = false;
@@ -196,8 +220,14 @@ export function Dashboard({
     try {
       const scope = api.access();
       if (task === 'overview') {
-        const { health, reason, activity, checkedAt } = await scope.overview();
-        if (current() && reason === view.reason) report({ health, reason, activity, checkedAt });
+        const summary = await queries.fetchQuery({
+          queryKey: ['overview'],
+          queryFn: async (): Promise<Summary> => {
+            const { health, reason, activity, checkedAt } = await scope.overview();
+            return { health, reason, activity, checkedAt };
+          },
+        });
+        if (current() && summary.reason === view.reason) report(summary);
         else if (current()) tell('The capture changed. Check the project again.');
       } else if (task === 'validate') {
         await scope.validate();
@@ -255,7 +285,7 @@ export function Dashboard({
     if (!current() || busy || stale) return;
     try {
       const draft = api.access().preview(next);
-      preview(draft);
+      setValue('draft', draft, { shouldDirty: true });
       collapse(!draft.rail);
       validate(false);
       tell('');
@@ -355,7 +385,7 @@ export function Dashboard({
               type="button"
               aria-pressed={saver}
               title="Reduce decorative motion in this tab"
-              onClick={() => saveResources(!saver)}
+              onClick={() => display.setState({ saver: !saver })}
             >
               Minimize motion
             </button>

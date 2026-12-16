@@ -12,6 +12,8 @@
     "@heroui/react": "3.2.9",
     "@heroui/styles": "3.2.9",
     "@internationalized/date": "3.12.4",
+    "lucide-react": "1.92.0",
+    "motion": "15.0.3",
     "react-aria": "3.54.0",
     "react-aria-components": "1.23.0"
   },

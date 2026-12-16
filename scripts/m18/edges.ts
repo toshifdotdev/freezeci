@@ -20,7 +20,18 @@ const edges = new Map<string, string[]>([
   ['src/paired.tsx', ['react', controls, descriptor, './client', './session', './dashboard']],
   [
     'src/dashboard.tsx',
-    ['react', descriptor, controls, './appearance', './controls', './foundation', './session'],
+    [
+      'react',
+      descriptor,
+      controls,
+      '@tanstack/react-query',
+      'react-hook-form',
+      'zustand',
+      './appearance',
+      './controls',
+      './foundation',
+      './session',
+    ],
   ],
   ['src/appearance.tsx', ['react', controls, descriptor]],
   ['src/controls.tsx', ['react', controls, './foundation']],
@@ -33,7 +44,7 @@ const edges = new Map<string, string[]>([
 ]);
 
 export function browserAllows(owner: 'local-ui' | 'ui', specifier: string) {
-  if (owner === 'ui') return specifier === button || specifier === 'react';
+  if (owner === 'ui') return [button, 'react', 'lucide-react', 'motion'].includes(specifier);
   return !specifier.startsWith('.') && [...edges.values()].some((list) => list.includes(specifier));
 }
 
@@ -43,14 +54,14 @@ export function inspectModule(file: string, source: string) {
       source.trim() !==
       "export { Button } from '" +
         button +
-        "';\nexport { FilterBar, Glyph, Hierarchy, Stepper } from './src/primitives';"
+        "';\nexport { FilterBar, Glyph, Hierarchy, Stepper, usePaneMotion } from './src/primitives';"
     )
       throw new Error('Unexpected control export');
     return [button, './src/primitives'];
   }
   const permitted =
     file === 'packages/ui/src/primitives.tsx'
-      ? ['react']
+      ? ['react', 'lucide-react', 'motion']
       : file === 'dev/gallery/page.tsx'
         ? ['react', controls]
         : edges.get(file);

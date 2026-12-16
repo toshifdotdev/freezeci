@@ -179,7 +179,7 @@ async function order(n: 1 | 2) {
       assert(file(path).equals(file(join(core, path))));
     console.log('M183 nested stage', n, 5);
     const pair = await bindPair(core);
-    console.log('M183 nested order', n, 12, 354);
+    console.log('M183 nested order', n, 12, 378);
     return pair;
   } finally {
     const after = lstatSync(trial);

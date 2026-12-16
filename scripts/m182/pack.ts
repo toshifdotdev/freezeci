@@ -79,15 +79,21 @@ const uiBytes = readFileSync('frontend/pnpm-lock.yaml');
 const frontend = parse(uiBytes.toString(), { maxAliasCount: 0 });
 const assets = snapshot('frontend/apps/local-ui/out', identity, undefined, true);
 const clientPackage = JSON.parse(readFileSync(join(client, 'package.json'), 'utf8'));
-for (const [name, version] of Object.entries(clientPackage.dependencies)) {
-  if (name.startsWith('@freezeci/') || name === 'react-resizable-panels') continue;
-  const at = realpathSync(join(client, 'node_modules', name));
-  const p = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
-  assert.equal(p.name, name);
-  assert.equal(p.version, version);
-  assert(at.startsWith(resolve('frontend/node_modules/.pnpm') + '/'));
-  assert(frontend.packages[name + '@' + version]?.resolution.integrity);
-  sources.add(at);
+for (const rootDir of [client, resolve('frontend/packages/ui')]) {
+  const pkg =
+    rootDir === client
+      ? clientPackage
+      : JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
+  for (const [name, version] of Object.entries(pkg.dependencies)) {
+    if (name.startsWith('@freezeci/') || name === 'react-resizable-panels') continue;
+    const at = realpathSync(join(rootDir, 'node_modules', name));
+    const p = JSON.parse(readFileSync(join(at, 'package.json'), 'utf8'));
+    assert.equal(p.name, name);
+    assert.equal(p.version, version);
+    assert(at.startsWith(resolve('frontend/node_modules/.pnpm') + '/'));
+    assert(frontend.packages[name + '@' + version]?.resolution.integrity);
+    sources.add(at);
+  }
 }
 const notices: string[] = [
   JSON.stringify({

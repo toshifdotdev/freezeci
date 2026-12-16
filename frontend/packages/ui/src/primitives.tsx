@@ -1,35 +1,78 @@
-import { useId, useRef, useState } from 'react';
-const paths = {
-  overview: 'M3 10 12 3l9 7v10H15v-6H9v6H3Z',
-  activity: 'M3 6l1 1 2-3M3 13l1 1 2-3M3 20l1 1 2-3M10 6h11M10 13h11M10 20h11',
-  preferences:
-    'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2M17 12a5 5 0 1 0-10 0 5 5 0 1 0 10 0',
-  pin: 'm4 15 5-5-1-4 2-2 10 10-2 2-4-1-5 5Zm3 2-5 5',
-  cancel: 'm6 6 12 12M18 6 6 18',
-  reconcile: 'M4 5v6h6M4 11a8 8 0 1 1 2 7',
-  search: 'M17 10a7 7 0 1 0-14 0 7 7 0 1 0 14 0m-2 5 6 6',
-  check: 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M7 12l3 3 7-7',
-  clock: 'M22 12a10 10 0 1 0-20 0 10 10 0 1 0 20 0M12 6v6l4 2',
-  rail: 'M3 4h18v16H3ZM10 4v16',
-  exit: 'M11 4H4v16h7m-1-8h11m-5-5 5 5-5 5',
-  receipt: 'M5 3h14v18l-4-2-3 2-3-2-4 2ZM9 8h6m-6 4h4',
+import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {
+  CircleCheck,
+  Clock,
+  House,
+  ListChecks,
+  LogOut,
+  PanelLeft,
+  Pin,
+  ReceiptText,
+  RotateCcw,
+  Search,
+  Sun,
+  X,
+} from 'lucide-react';
+import { spring } from 'motion';
+
+const icons = {
+  overview: House,
+  activity: ListChecks,
+  preferences: Sun,
+  pin: Pin,
+  cancel: X,
+  reconcile: RotateCcw,
+  search: Search,
+  check: CircleCheck,
+  clock: Clock,
+  rail: PanelLeft,
+  exit: LogOut,
+  receipt: ReceiptText,
 };
-export function Glyph({ name }: { name: keyof typeof paths }) {
-  return (
-    <svg
-      aria-hidden="true"
-      width="17"
-      height="17"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.75"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={paths[name]} />
-    </svg>
-  );
+export function Glyph({ name }: { name: keyof typeof icons }) {
+  const Icon = icons[name];
+  return <Icon aria-hidden="true" focusable="false" size={17} strokeWidth={1.75} />;
+}
+
+// Sample one short curve for the selected rail glyph and the incoming pane.
+// Native effects leave no inline styles or timers on completion or interruption.
+export function usePaneMotion(
+  ref: RefObject<HTMLElement | null>,
+  section: string,
+  reduced: boolean,
+) {
+  const previous = useRef(section);
+  useLayoutEffect(() => {
+    const changed = previous.current !== section;
+    previous.current = section;
+    const pane = ref.current;
+    if (!changed || !pane || reduced || document.hidden) return;
+    const quiet = matchMedia('(prefers-reduced-motion: reduce), (forced-colors: active)');
+    if (quiet.matches || !pane.animate) return;
+    const curve = spring({ keyframes: [0, 1], duration: 180, bounce: 0 });
+    const frames = Array.from({ length: 13 }, (_, i) => 1 - curve.next(i * 15).value);
+    const surface = pane.animate(
+      frames.map((v) => ({ transform: 'translateY(' + v * 3 + 'px)' })),
+      180,
+    );
+    const symbol = pane
+      .closest('.workspace')
+      ?.querySelector('nav [aria-current="page"] svg')
+      ?.animate(
+        frames.map((v) => ({ transform: 'scale(' + (1 - v * 0.14) + ')' })),
+        180,
+      );
+    function stop() {
+      surface.cancel();
+      symbol?.cancel();
+      quiet.removeEventListener('change', stop);
+      document.removeEventListener('visibilitychange', stop);
+    }
+    quiet.addEventListener('change', stop);
+    document.addEventListener('visibilitychange', stop);
+    surface.onfinish = stop;
+    return stop;
+  }, [ref, section, reduced]);
 }
 
 type StepProps = {
@@ -42,6 +85,7 @@ type StepProps = {
   disabled?: boolean;
 };
 export function Stepper({ label, value, min, max, step, onChange, disabled }: StepProps) {
+  const error = useId();
   const [partial, edit] = useState<string | null>(null);
   const commit = (v: number, text: string | null = null) => {
     if (disabled) return;
@@ -71,6 +115,7 @@ export function Stepper({ label, value, min, max, step, onChange, disabled }: St
         step={step}
         value={partial ?? value}
         aria-invalid={partial !== null}
+        aria-describedby={partial !== null ? error : undefined}
         onChange={(event) => commit(event.currentTarget.valueAsNumber, event.currentTarget.value)}
         onBlur={() => edit(null)}
         onKeyDown={(event) => {
@@ -85,6 +130,11 @@ export function Stepper({ label, value, min, max, step, onChange, disabled }: St
       >
         +
       </button>
+      {partial !== null && (
+        <span id={error} role="status" className="step-feedback">
+          Use {min}–{max} in steps of {step}.
+        </span>
+      )}
     </div>
   );
 }

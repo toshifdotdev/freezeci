@@ -20,9 +20,9 @@ test "$(sha256sum "$workflow" | cut -d' ' -f1)" = "$REVIEW_DIGEST"
 test "$(sha256sum pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_APPROVED_LOCK"
 test "$FREEZECI_APPROVED_LOCK" = 6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5
 test "$(stat -c %s pnpm-lock.yaml)" = 107574
-test "$FREEZECI_UI_LOCK" = a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a
+test "$FREEZECI_UI_LOCK" = a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d
 test "$(sha256sum frontend/pnpm-lock.yaml | cut -d' ' -f1)" = "$FREEZECI_UI_LOCK"
-test "$(stat -c %s frontend/pnpm-lock.yaml)" = 101554
+test "$(stat -c %s frontend/pnpm-lock.yaml)" = 111308
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 work="/tmp/freezeci-182-$GITHUB_RUN_ID"
 test -d "$work" && test ! -L "$work"

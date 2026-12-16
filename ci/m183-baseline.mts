@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles' || inputs.tier == 'intake') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -52,21 +52,10 @@ assert.equal(
   job.env.FREEZECI_M182_TIER,
   "${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}",
 );
-assert.deepEqual(
-  job.steps.flatMap((s: { run?: string; if?: string }) =>
-    s.run === 'bash ci/m183-intake.sh' ? [s.if] : [],
-  ),
-  ["${{ inputs.tier == 'intake' && !inputs.live && inputs.delivery == 'off' }}"],
-);
 const gates = (stage: string) =>
   job.steps.flatMap((s: { run?: string; if?: string }) =>
     s.run === 'bash ci/m182-run.sh ' + stage ? [s.if] : [],
   );
-assert.deepEqual(gates('acquire'), ["${{ inputs.tier != 'intake' }}"]);
-assert.deepEqual(gates('fast'), [
-  "${{ inputs.tier == 'rehearse' }}",
-  "${{ inputs.tier != 'rehearse' && inputs.tier != 'intake' }}",
-]);
 for (const stage of ['nested', 'suite'])
   assert.deepEqual(gates(stage), ["${{ inputs.live || inputs.tier == 'verify' }}"]);
 assert.deepEqual(gates('browser'), [
@@ -127,12 +116,12 @@ for (const [side, path] of [
 const lock = '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5';
 assert.equal(
   env.FREEZECI_UI_LOCK,
-  'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+  'a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d',
 );
 const intake = qualify(lock, ({ keys, installed, licenses, notices }) => {
   const index = hash(keys.join('\n'));
-  assert.equal(keys.length, 458);
-  assert.equal(index, '179ba18eecc48357c21ed04c32796c656a6afaf7800e0fd06beaca6559ee6a85');
+  assert.equal(keys.length, 482);
+  assert.equal(index, '1d8c98d27d4ec430fe78d127b740be47f119288b12af980f007eb00f864f26c3');
   const gaps = keys.flatMap((key, i) => (installed.has(key) && !licenses.has(key) ? [i] : []));
   assert.equal(gaps.length, installed.size - licenses.size);
   assert(gaps.length <= 24);
@@ -141,6 +130,6 @@ const intake = qualify(lock, ({ keys, installed, licenses, notices }) => {
   console.log('M183 index', index);
   console.log('M183 gaps', ...gaps);
   console.log('M183 observation', hash(observation));
-  assert.deepEqual(counts, [354, 342, 4]);
+  assert.deepEqual(counts, [378, 366, 4]);
 });
-assert.equal(intake, '14bff8469736cb33d3ad6dd85060c963dc86954515464d6ae26d65faa2ca5671');
+assert.equal(intake, 'c563cf9daf051a858bbfd2858a9b2a17860eaec7c145e3753a46b2c4c204977f');

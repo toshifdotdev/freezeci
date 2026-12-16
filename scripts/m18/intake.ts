@@ -66,10 +66,10 @@ const plans = {
   },
   ui: {
     root: 'frontend',
-    size: 101554,
-    digest: 'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+    size: 111308,
+    digest: 'a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d',
     patterns: ['apps/*', 'packages/*'],
-    counts: [295, 191, 183, 3],
+    counts: [320, 216, 208, 3],
   },
 } as const;
 type References = Record<string, { specifier: string; version: string }>;
@@ -124,10 +124,10 @@ export function approvedInventory(expected: string) {
     }
   }
   const keys = [...records.keys()].sort();
-  assert.equal(keys.length, 458);
+  assert.equal(keys.length, 482);
   assert.equal(
     digest(Buffer.from(keys.join('\n'))),
-    '179ba18eecc48357c21ed04c32796c656a6afaf7800e0fd06beaca6559ee6a85',
+    '1d8c98d27d4ec430fe78d127b740be47f119288b12af980f007eb00f864f26c3',
   );
   const fingerprint = digest(
     Buffer.from(
@@ -137,7 +137,7 @@ export function approvedInventory(expected: string) {
         .join('\n'),
     ),
   );
-  assert.equal(fingerprint, '14bff8469736cb33d3ad6dd85060c963dc86954515464d6ae26d65faa2ca5671');
+  assert.equal(fingerprint, 'c563cf9daf051a858bbfd2858a9b2a17860eaec7c145e3753a46b2c4c204977f');
   return { graphs, keys, fingerprint };
 }
 
@@ -264,6 +264,16 @@ function checkRuntimes() {
     assert.equal(peer(ui + owner, 'react'), react);
     assert.equal(peer(ui + owner, 'react-dom'), dom);
   }
+  for (const name of [
+    '@tanstack/react-query',
+    'zustand',
+    'react-hook-form',
+    '@testing-library/react',
+  ])
+    assert.equal(peer(ui + name, 'react'), react);
+  assert.equal(peer(ui + '@testing-library/react', 'react-dom'), dom);
+  for (const name of ['lucide-react', 'motion'])
+    assert.equal(peer('frontend/packages/ui/node_modules/' + name, 'react'), react);
   // Resolve public entries, since some peers hide their package.json export.
   const app = createRequire(resolve('frontend/apps/local-ui/package.json'));
   const controls = createRequire(resolve('frontend/packages/ui/package.json'));
@@ -387,11 +397,11 @@ export function qualify(expected: string, observe?: (inventory: Inventory) => vo
     'M18 installed ' + installed.size + ' licensed ' + licenses.size + ' notices ' + notices.size,
   );
   if (process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
-    assert.deepEqual([installed.size, licenses.size, notices.size], [354, 342, 4]);
+    assert.deepEqual([installed.size, licenses.size, notices.size], [378, 366, 4]);
     const gaps = keys.flatMap((key, index) =>
       installed.has(key) && !licenses.has(key) ? [index] : [],
     );
-    assert.deepEqual(gaps, [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368]);
+    assert.deepEqual(gaps, [25, 47, 61, 116, 127, 145, 225, 226, 310, 361, 386, 388]);
   }
   observe?.(union);
   return fingerprint;

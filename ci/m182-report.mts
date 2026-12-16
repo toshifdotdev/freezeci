@@ -50,7 +50,7 @@ const allowed = [
   /^M182 native verified 2 3 [1-9]\d{0,5}$/,
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
-  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 458 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
+  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 482 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
@@ -58,7 +58,7 @@ const allowed = [
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
   /^M182 coverage rows 117(?: \d{1,6}){4}$/,
   /^M182 coverage rows 113(?: \d{1,6}){16}$/,
-  /^M183 inventory (?:core 354 302 293 4|ui 295 191 183 3)$/,
+  /^M183 inventory (?:core 354 302 293 4|ui 320 216 208 3)$/,
   /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
   /^M182 coverage rows 109(?: \d{1,6}){16}$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
@@ -203,7 +203,7 @@ try {
     assert(counters.length < 66);
     if (label === 'notices') {
       once(/^M183 license /, 12);
-      for (const id of [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368])
+      for (const id of [25, 47, 61, 116, 127, 145, 225, 226, 310, 361, 386, 388])
         once(new RegExp('^M183 license ' + id + ' '));
     }
     if (label === 'nested') {
@@ -211,9 +211,9 @@ try {
       once(/^M183 nested client /, 3);
       once(/^M183 nested pair 1 5$/, 3);
       once(/^M183 inventory core 354 302 293 4$/, 2);
-      once(/^M183 inventory ui 295 191 183 3$/, 2);
-      once(/^M183 nested order 1 12 354$/);
-      once(/^M183 nested order 2 12 354$/);
+      once(/^M183 inventory ui 320 216 208 3$/, 2);
+      once(/^M183 nested order 1 12 378$/);
+      once(/^M183 nested order 2 12 378$/);
     }
     if (label === 'controls') {
       once(/^M183 controls hooks /);
@@ -255,19 +255,19 @@ try {
     }
     if (label === 'baseline') {
       once(/^M183 capacity core 107574 42426 0$/);
-      once(/^M183 capacity ui 101554 48446 0$/);
+      once(/^M183 capacity ui 111308 38692 0$/);
       once(/^M183 index /);
       once(/^M183 gaps /);
       once(/^M183 observation /);
-      once(/^M18 installed 354 licensed 342 notices 4$/);
+      once(/^M18 installed 378 licensed 366 notices 4$/);
     }
     if (label === 'inventory') {
       once(/^M18 dependency inventory /);
       once(/^M183 inventory core 354 302 293 4$/);
-      once(/^M183 inventory ui 295 191 183 3$/);
+      once(/^M183 inventory ui 320 216 208 3$/);
       once(/^M18 installed /);
     }
-    if (label === 'advisory') once(/^M182 advisory packages 458 hits 0$/);
+    if (label === 'advisory') once(/^M182 advisory packages 482 hits 0$/);
     if (label === 'pack') once(/^M182 pack packages /);
     if (label === 'consumer' || label === 'live') {
       once(/^M182 consumer bare verified$/);
