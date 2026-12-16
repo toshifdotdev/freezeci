@@ -5,6 +5,8 @@ import { chromium, type Page } from '@playwright/test';
 
 type Shape = 'circle' | 'square';
 type Step = { action: 'click-circle' | 'click-square' | 'tab' | 'enter'; target: Shape };
+// Only fixed stage names may reach the caller. Never surface page data or exceptions.
+export let renderStage = 'plan';
 const viewport = { width: 640, height: 360 };
 
 function check(ok: unknown): asserts ok {
@@ -72,6 +74,7 @@ function fixture(circle: number, square: number) {
 }
 
 async function capture(page: Page, steps: Step[]) {
+  renderStage = 'document';
   await page.setContent('<!doctype html>' + fixture(0, 0));
   const journal = await page.evaluateHandle(() => {
     const events: string[] = [];
@@ -109,6 +112,7 @@ async function capture(page: Page, steps: Step[]) {
   const counts = { circle: 0, square: 0 };
   let focus = '';
   async function verify() {
+    renderStage = 'page';
     check(page.url() === 'about:blank' && page.frames().length === 1);
     check(page.context().pages().length === 1 && page.context().pages()[0] === page);
     const valid = await page.evaluate(
@@ -125,26 +129,34 @@ async function capture(page: Page, steps: Step[]) {
             getComputedStyle(button).outlineWidth === (id === active ? '4px' : '0px')
           );
         };
-        return (
-          document.documentElement.outerHTML === html &&
-          document.hasFocus() &&
-          document.activeElement === (active ? document.getElementById(active) : document.body) &&
-          innerWidth === 640 &&
-          innerHeight === 360 &&
-          devicePixelRatio === 1 &&
-          !scrollX &&
-          !scrollY &&
-          !document.getAnimations().length &&
-          placed('circle', 72) &&
-          placed('square', 344)
-        );
+        return document.documentElement.outerHTML !== html
+          ? 'markup'
+          : !document.hasFocus() ||
+              document.activeElement !== (active ? document.getElementById(active) : document.body)
+            ? 'focus'
+            : innerWidth === 640 &&
+                innerHeight === 360 &&
+                devicePixelRatio === 1 &&
+                !scrollX &&
+                !scrollY &&
+                !document.getAnimations().length &&
+                placed('circle', 72) &&
+                placed('square', 344)
+              ? 'valid'
+              : 'geometry';
       },
       { html: fixture(counts.circle, counts.square), active: focus },
     );
-    check(valid && JSON.stringify(await journal.jsonValue()) === JSON.stringify(expected));
+    if (valid !== 'valid') {
+      renderStage = valid;
+      check(false);
+    }
+    renderStage = 'events';
+    check(JSON.stringify(await journal.jsonValue()) === JSON.stringify(expected));
   }
   await verify();
   for (const { action, target } of steps) {
+    renderStage = 'input';
     if (action === 'tab') {
       expected.push('keydown:' + focus + ':Tab', 'focusin:' + target, 'keyup:' + target + ':Tab');
       await page.keyboard.press('Tab');
@@ -165,6 +177,7 @@ async function capture(page: Page, steps: Step[]) {
     focus = target;
     await verify();
   }
+  renderStage = 'snapshot';
   const frame = await page.screenshot({
     type: 'png',
     clip: { x: 0, y: 0, ...viewport },
@@ -173,6 +186,7 @@ async function capture(page: Page, steps: Step[]) {
   });
   await verify();
   await journal.dispose();
+  renderStage = 'snapshot';
   check(frame.length >= 1024 && frame.length <= 65536);
   return frame;
 }
@@ -185,12 +199,14 @@ async function isolated(steps: Step[]) {
     rejected = true;
   };
   let frame: Buffer;
+  renderStage = 'launch';
   const browser = await chromium.launch({
     headless: true,
     timeout: 15000,
     env: { HOME, TMPDIR, LANG: 'C.UTF-8', PATH: '/usr/bin:/bin' },
   });
   try {
+    renderStage = 'context';
     const context = await browser.newContext({
       viewport,
       screen: viewport,
@@ -229,6 +245,7 @@ async function isolated(steps: Step[]) {
         void dialog.dismiss().catch(deny);
       });
       frame = await capture(page, steps);
+      renderStage = 'close';
     } finally {
       await context.close();
     }
@@ -236,10 +253,12 @@ async function isolated(steps: Step[]) {
   } finally {
     await browser.close();
   }
+  renderStage = 'boundary';
   check(!browser.isConnected() && !rejected);
   return frame;
 }
 
 export async function render(actions: readonly string[]): Promise<Buffer> {
+  renderStage = 'plan';
   return isolated(plan(actions));
 }

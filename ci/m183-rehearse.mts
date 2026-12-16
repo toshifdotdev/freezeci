@@ -9,9 +9,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { render, validateActions } from './m183-shapes.mts';
+import { render, renderStage, validateActions } from './m183-shapes.mts';
 import { scenes, packet, stripped, verifyPacket } from './m183-frame.mts';
 import { sha } from './review18/packet.mts';
+
+let phase = 'identity';
+async function renderFrame(actions: string[]) {
+  phase = 'render';
+  const png = await render(actions);
+  phase = 'png';
+  return stripped(png);
+}
 
 async function rehearse() {
   const [revision, run, path, identity, mode] = process.argv.slice(2);
@@ -24,13 +32,19 @@ async function rehearse() {
   assert.equal(readFileSync('.owned', 'utf8'), revision);
   const stage = '/home/runner/work/_temp/m183-' + run + '-1';
   function reserved() {
-    const meta = lstatSync(stage);
+    const meta = lstatSync(stage, { bigint: true });
     assert.equal(realpathSync(stage), stage);
     assert.equal(meta.dev + ':' + meta.ino, identity);
-    assert(meta.isDirectory() && meta.uid === process.getuid!() && (meta.mode & 0o777) === 0o700);
+    assert(
+      meta.isDirectory() &&
+        meta.uid === BigInt(process.getuid!()) &&
+        (meta.mode & 0o777n) === 0o700n,
+    );
     assert.deepEqual(readdirSync(stage), []);
   }
+  phase = 'reservation';
   reserved();
+  phase = 'actions';
   const request = { revision, run, path };
   const [start, ...actions] = path.split('.');
   assert.equal(start, 'start');
@@ -45,18 +59,20 @@ async function rehearse() {
     ['../'],
   ])
     assert.throws(() => validateActions(bad));
-  const frame = stripped(await render(actions));
+  const frame = await renderFrame(actions);
   if (mode === 'all') {
     // Exercise every permitted prefix without delivery. All frames except
     // the selected one stay in memory, including the identical second render.
     for (const scene of scenes) {
-      const sample = stripped(await render(scene.split('.').slice(1)));
+      const sample = await renderFrame(scene.split('.').slice(1));
+      phase = 'packet';
       const request = { revision, run, path: scene };
       const bytes = packet(request, sample);
       assert(verifyPacket(request, bytes, sha(bytes)).equals(sample));
       if (scene === path) assert(sample.equals(frame));
     }
   }
+  phase = 'negatives';
   const archive = packet(request, frame);
   const digest = sha(archive);
   for (const invalid of ['start.enter', 'start.click-square.tab', 'start.tab.enter.tab']) {
@@ -90,10 +106,12 @@ async function rehearse() {
     assert.deepEqual(readdirSync(stage), ['synthetic-frame.zip']);
     assert(readFileSync(out).equals(body));
   };
+  phase = 'partial';
   place(archive.subarray(0, 64));
   assert.throws(() => verifyPacket(request, readFileSync(out), digest));
   unlinkSync(out);
   reserved();
+  phase = 'complete';
   place(archive);
   assert(verifyPacket(request, readFileSync(out), digest).equals(frame));
   console.log(digest, archive.length, sha(frame));
@@ -101,6 +119,6 @@ async function rehearse() {
 try {
   await rehearse();
 } catch {
-  console.error('M183 rehearsal failed');
+  console.log('reject', phase === 'render' ? renderStage : phase);
   process.exitCode = 1;
 }

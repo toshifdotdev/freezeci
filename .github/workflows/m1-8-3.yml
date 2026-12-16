@@ -218,14 +218,21 @@ jobs:
           test "$RUNNER_TEMP" = /home/runner/work/_temp
           [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
           unit="freezeci-m182-$GITHUB_RUN_ID-rehearse.service"
-          result=$(sudo -n systemd-run --expand-environment=no --quiet --pipe --wait --collect --unit="$unit" \
+          if ! result=$(sudo -n systemd-run --expand-environment=no --quiet --pipe --wait --collect --unit="$unit" \
             --working-directory="$work" -p PrivateNetwork=yes -p KillMode=control-group -p TimeoutStopSec=10s \
             -p RuntimeMaxSec=120s -p UMask=0077 \
             /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work/home" TMPDIR="$work/tmp" \
             PLAYWRIGHT_BROWSERS_PATH="$work/browsers" \
             "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-rehearse.mts" \
-            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK")
+            "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK"); then
+            if [[ "$result" =~ ^reject\ (identity|reservation|actions|plan|launch|context|document|page|markup|focus|geometry|events|input|snapshot|close|boundary|png|packet|negatives|partial|complete)$ ]]; then
+              echo "M183 frames rejected ${BASH_REMATCH[1]}"
+            else
+              echo 'M183 frames rejected launcher'
+            fi
+            exit 1
+          fi
           [[ "$result" =~ ^([a-f0-9]{64})\ ([1-9][0-9]{1,4})\ ([a-f0-9]{64})$ ]]
           echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "M183 frames screened $result"
