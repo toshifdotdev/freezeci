@@ -347,6 +347,44 @@ function report(tag: string, current: Facts, base: Facts) {
   console.log('M183 locks members', tag, hash(ids.join('\n')), hash(platform.join('\n')));
 }
 
+// Reconstruct the exact retained snapshots. A provider supplied only by the
+// other workspace disappears from peer suffixes and its optional edges.
+function projectedSnapshots(ids: string[], layout: Layout) {
+  const absent = (
+    layout === 'core'
+      ? ['jiti@2.7.0']
+      : layout === 'ui'
+        ? ['yaml@2.9.1', 'supports-color@10.2.2']
+        : []
+  ).filter((key) => !ids.includes(key));
+  const prune = (key: string) => absent.reduce((s, id) => s.replaceAll('(' + id + ')', ''), key);
+  const expected = new Map<string, unknown>();
+  let adjusted = 0;
+  for (const key of Object.keys(lock.snapshots)) {
+    const id = key.split('(')[0]!;
+    if (!ids.includes(id)) continue;
+    const record = structuredClone(lock.snapshots[key]);
+    for (const group of ['dependencies', 'optionalDependencies']) {
+      const edges = record[group];
+      if (!edges) continue;
+      for (const name of Object.keys(edges)) {
+        if (absent.includes(name + '@' + edges[name])) {
+          assert.equal(group, 'optionalDependencies');
+          assert.equal(lock.packages[id].peerDependenciesMeta[name].optional, true);
+          delete edges[name];
+        } else edges[name] = prune(edges[name]);
+      }
+      if (!Object.keys(edges).length) delete record[group];
+    }
+    const target = prune(key);
+    if (target !== key) adjusted++;
+    assert(!expected.has(target));
+    expected.set(target, record);
+  }
+  assert.equal(expected.size, ids.length);
+  return { expected, adjusted };
+}
+
 let failed = 0;
 let overLimit = 0;
 let rejected = 0;
@@ -379,11 +417,14 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
       assert(current.bytes <= 150000);
       const doc = yaml(raw);
       for (const key of current.ids) assert.deepEqual(doc.packages[key], lock.packages[key]);
+      const { expected, adjusted } = projectedSnapshots(current.ids, layout);
+      console.log('M183 locks optional', tag, adjusted);
+      assert.equal(Object.keys(doc.snapshots).length, expected.size);
       let missing = 0,
         changed = 0;
       for (const [key, value] of Object.entries(doc.snapshots)) {
-        if (!Object.hasOwn(lock.snapshots, key)) missing++;
-        else if (!isDeepStrictEqual(value, lock.snapshots[key])) changed++;
+        if (!expected.has(key)) missing++;
+        else if (!isDeepStrictEqual(value, expected.get(key))) changed++;
       }
       console.log('M183 locks contexts', tag, missing, changed, current.digest);
       assert.equal(missing + changed, 0);
