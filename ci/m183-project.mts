@@ -43,12 +43,7 @@ const targets = new Map([
   ['packages/ui', ['lucide-react', 'motion']],
   ['apps/local-ui', ['@tanstack/react-query', 'zustand', 'react-hook-form']],
 ]);
-const tests = [
-  '@testing-library/dom',
-  '@testing-library/react',
-  '@testing-library/user-event',
-  'msw',
-];
+const tests = ['@testing-library/dom', '@testing-library/react', '@testing-library/user-event'];
 const direct = [...targets.values(), tests].flat();
 const cwd = mkdtempSync(resolve('candidate-'));
 const files = new Map<string, Buffer>();
@@ -238,8 +233,8 @@ function verified() {
   assert(st.isFile() && st.nlink === 1 && st.size <= 150000);
   const raw = readFileSync(path);
   console.log('M183 locks candidate', raw.length, hash(raw));
-  assert.equal(st.size, 123765);
-  assert.equal(hash(raw), 'a48d13c3d624b21575a1d5980d0d21298dcae5f7df9ef9a93daa95e4167e1760');
+  assert.equal(st.size, 111308);
+  assert.equal(hash(raw), 'a21dffb173dc0cc62b050198a3d13650f0b762a24dbf867b798938baca3ee14d');
   for (const [file, expected] of files) assert(readFileSync(join(cwd, file)).equals(expected));
   return raw;
 }
@@ -247,8 +242,8 @@ try {
   assert(await install(false));
   const current = facts(verified());
   const prior = facts(original);
-  assert.equal(current.ids.length, 364);
-  assert.deepEqual(current.duplicates, [7, 0, 1, 1]);
+  assert.equal(current.ids.length, 320);
+  assert.deepEqual(current.duplicates, [4, 0, 1, 1]);
   assert.equal(prior.platform.length, 110);
   assert.deepEqual(current.platform, prior.platform);
   for (const id of prior.ids) assert(current.ids.includes(id));
@@ -268,10 +263,19 @@ try {
     };
   });
   const frontend = current.ids.filter((id) => !prior.ids.includes(id));
-  assert.equal(frontend.length, 69);
+  assert.equal(frontend.length, 25);
   const additions = inventory.filter((item) => item.added);
-  assert.equal(additions.length, 68);
+  assert.equal(additions.length, 24);
   assert.equal(current.ids.filter((id) => Object.hasOwn(core.packages, id)).length, 192);
+  assert.equal(
+    hash(additions.map(({ id }) => id).join('\n')),
+    '12c001f4b35d19097de31dca16f69048e64ca8c1f67139f1f11e6541cda0297b',
+  );
+  assert.equal(
+    hash(current.ids.join('\n')),
+    'ccadaab4eeb27ef7166915e578289d9dd54e79ecbf75871ecf89425405f5b51c',
+  );
+  assert(!current.ids.some((name) => /^(msw|is-node-process)@/.test(name)));
   assert(await install(true));
   verified();
   assert(!denied && connections > 0);

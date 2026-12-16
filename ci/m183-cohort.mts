@@ -1,7 +1,7 @@
 // Only hashed, registry-derived identities from the disposable UI projection.
 // No package code, credentials or checkout inputs reach the registry.
 import assert from 'node:assert/strict';
-import { createHash, createPublicKey, verify } from 'node:crypto';
+import { createHash, createPublicKey, verify, X509Certificate } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
@@ -18,7 +18,7 @@ type Item = { id: string; integrity: string; direct: boolean; added: boolean };
 const inventory: Item[] = JSON.parse(readFileSync('cohort.json', 'utf8'));
 assert(Array.isArray(inventory) && inventory.length < 650);
 const direct = inventory.filter((item) => item.direct);
-assert.equal(direct.length, 9);
+assert.equal(direct.length, 8);
 const additions = inventory.filter((item) => item.added || item.direct);
 assert(additions.length <= 160);
 const digest = (raw: Buffer | string) => createHash('sha256').update(raw).digest('hex');
@@ -108,6 +108,48 @@ const sigstore = bundled('sigstore');
 const declarations = JSON.parse(readFileSync('declarations.json', 'utf8'));
 const currentKey = 'SHA256:DhQ8wR5APBvFHLF/+Tc+AYvPOdTpcIDqOhxsBHRwC7U';
 const oldKey = 'SHA256:jl3bwswu80PjjokCgh0o2w5c2U4LhQAE57gj9cz1kzA';
+const origins = new Map([
+  ['lucide-react', 'lucide-icons/lucide'],
+  ['@tanstack/react-query', 'tanstack/query'],
+  ['zustand', 'pmndrs/zustand'],
+  ['react-hook-form', 'react-hook-form/react-hook-form'],
+  ['motion', 'motiondivision/motion'],
+  ['@testing-library/dom', 'testing-library/dom-testing-library'],
+  ['@testing-library/react', 'testing-library/react-testing-library'],
+  ['@testing-library/user-event', 'testing-library/user-event'],
+]);
+const signers = new Map([
+  [
+    'lucide-react',
+    'URI:https://github.com/lucide-icons/lucide/.github/workflows/release.yml@refs/heads/main',
+  ],
+  [
+    '@tanstack/react-query',
+    'URI:https://github.com/TanStack/query/.github/workflows/release.yml@refs/heads/main',
+  ],
+  [
+    'zustand',
+    'URI:https://github.com/pmndrs/zustand/.github/workflows/publish.yml@refs/tags/v5.1.0',
+  ],
+  [
+    'react-hook-form',
+    'URI:https://github.com/react-hook-form/react-hook-form/.github/workflows/publish.yml@refs/tags/v7.93.0',
+  ],
+  [
+    '@testing-library/dom',
+    'URI:https://github.com/testing-library/dom-testing-library/.github/workflows/validate.yml@refs/heads/main',
+  ],
+  [
+    '@testing-library/react',
+    'URI:https://github.com/testing-library/react-testing-library/.github/workflows/release.yml@refs/heads/main',
+  ],
+  [
+    '@testing-library/user-event',
+    'URI:https://github.com/testing-library/user-event/.github/workflows/ci.yml@refs/heads/main',
+  ],
+]);
+const confirmed = new Set<string>();
+const allowedBuilds = ['https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2'];
 let publishing = 0,
   builds = 0;
 async function verifyBundles(item: Item, url: string, expected?: string) {
@@ -154,12 +196,18 @@ async function verifyBundles(item: Item, url: string, expected?: string) {
       publishing++;
     } else {
       assert.equal(predicateType, expected);
-      assert(
-        ['https://slsa.dev/provenance/v1', 'https://slsa.dev/provenance/v0.2'].includes(
-          predicateType,
-        ),
-      );
+      assert(allowedBuilds.includes(predicateType));
       await sigstore.verify(bundle, { tufForceCache: publishing + builds > 0 });
+      if (item.direct) {
+        const material = bundle.verificationMaterial;
+        const raw =
+          material.certificate?.rawBytes ?? material.x509CertificateChain.certificates[0].rawBytes;
+        const certificate = new X509Certificate(Buffer.from(raw, 'base64'));
+        const signer = signers.get(identity(item.id)[0]);
+        assert(signer);
+        assert.equal(certificate.subjectAltName, signer);
+        confirmed.add(identity(item.id)[0]);
+      }
       builds++;
     }
   }
@@ -179,6 +227,18 @@ for (const item of additions) {
   assert.equal(doc.name, name);
   assert.equal(doc.version, version);
   assert.equal(doc.dist.integrity, item.integrity);
+  if (item.direct) {
+    const repo = String(doc.repository.url)
+      .toLowerCase()
+      .replace(/^git\+/, '')
+      .replace(/\.git$/, '');
+    assert.equal(repo, 'https://github.com/' + origins.get(name));
+    if (name === 'motion') {
+      // Registry provenance only. No independently verified build statement.
+      assert.equal(doc.gitHead, '2df564e1bd1aac656efb06e2b31a56a8a4957f3d');
+      assert(!doc.dist.attestations);
+    } else assert(allowedBuilds.includes(doc.dist.attestations?.provenance?.predicateType));
+  }
   if (doc.dist.attestations) {
     await verifyBundles(
       item,
@@ -264,7 +324,10 @@ console.log(
 );
 console.log('M183 locks licenses', ...distribution);
 console.log('M183 locks history', current, historical, missing, attestations, publishing, builds);
+assert.equal(confirmed.size, 7);
+assert.deepEqual(confirmed, new Set(signers.keys()));
+console.log('M183 locks signers', confirmed.size);
 assert.equal(readFileSync('rights-count', 'utf8'), '0');
 assert.equal(hits + unknown + missing + deprecated, 0);
-assert.equal(current + historical, 68);
-assert.deepEqual(distribution, [57, 8, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1]);
+assert.equal(current + historical, 24);
+assert.equal(distribution[0]! + distribution[1]! + distribution[2]! + distribution[4]!, 24);
