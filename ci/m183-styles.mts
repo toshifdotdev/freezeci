@@ -184,7 +184,32 @@ function rules(css: string[]) {
   return [total, total - exact.size, layers.size, overrides];
 }
 
-type Point = { pixels: string; style: string; geometry: string; focus: string };
+type Point = {
+  pixels: string;
+  settled: string;
+  repeated: string;
+  style: string;
+  geometry: string;
+  focus: string;
+};
+function assertNoCode(page: Page) {
+  return page.evaluate(() => {
+    const fields = document.querySelectorAll<HTMLInputElement>('input:not([type=radio])');
+    return Array.from(fields).every((field) => field.id === 'pair-code' && !field.value);
+  });
+}
+
+async function frame(page: Page) {
+  assert(await assertNoCode(page));
+  return sha(await page.screenshot({ animations: 'disabled', caret: 'hide' }));
+}
+
+async function painted(page: Page) {
+  await page.evaluate(
+    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
+  );
+}
+
 async function capture(page: Page) {
   await page.evaluate(async () => {
     await document.fonts.ready;
@@ -194,7 +219,8 @@ async function capture(page: Page) {
   assert((await page.locator('input:not([type=radio])').count()) <= 1);
   if (await page.getByLabel('Pairing code', { exact: true }).count())
     assert.equal(await page.getByLabel('Pairing code', { exact: true }).inputValue(), '');
-  const pixels = sha(await page.screenshot({ animations: 'disabled', caret: 'hide' }));
+  // Keep the original comparison. Never select a matching frame or retry a mismatch.
+  const pixels = await frame(page);
   const marks = await page.evaluate(() => {
     const elements = Array.from(document.querySelectorAll('main,button,label,input,dialog,h1,h2'));
     const style = elements.map((el) => {
@@ -220,8 +246,16 @@ async function capture(page: Page) {
     const focus = [elements.indexOf(document.activeElement!), document.activeElement?.tagName];
     return { style, geometry, focus };
   });
+  // Fixed observation window, longer than the paired 120 ms transitions.
+  await page.waitForTimeout(250);
+  await painted(page);
+  const settled = await frame(page);
+  await painted(page);
+  const repeated = await frame(page);
   return {
     pixels,
+    settled,
+    repeated,
     style: sha(JSON.stringify(marks.style)),
     geometry: sha(JSON.stringify(marks.geometry)),
     focus: sha(JSON.stringify(marks.focus)),
@@ -486,11 +520,32 @@ type Outcome = Awaited<ReturnType<typeof exercise>>;
 const results = new Map<string, Outcome>();
 function compare(kind: Kind, index: number, base: Outcome, test: Outcome) {
   assert.equal(test.points.length, base.points.length);
+  const stride = kind === 'gallery' ? 8 : 9;
+  assert.equal(base.points.length, stride * 4);
   const changes = (['pixels', 'geometry', 'style', 'focus'] as const).map(
     (key) => base.points.filter((p, i) => p[key] !== test.points[i]![key]).length,
   );
   const delta = [1, 2, 3].map((i) => test.worst[i]! - base.worst[i]!);
   console.log('M183 styles compare', index, kind, base.points.length, ...changes, ...delta);
+  // Two 18-bit masks per observation, viewport first then state. No image digests in logs.
+  const mask = (diff: (a: Point, b: Point) => boolean) => {
+    const bits = [0, 0];
+    base.points.forEach((point, i) => {
+      if (diff(point, test.points[i]!)) bits[Math.floor(i / 18)]! |= 1 << (i % 18);
+    });
+    return bits;
+  };
+  console.log(
+    'M183 styles frames',
+    index,
+    kind,
+    ...mask((a, b) => a.pixels !== b.pixels),
+    ...mask((a, b) => a.settled !== b.settled),
+    ...mask((a, b) => a.repeated !== b.repeated),
+    ...mask((a) => a.pixels !== a.settled),
+    ...mask((_, b) => b.pixels !== b.settled),
+    ...mask((a, b) => a.settled !== a.repeated || b.settled !== b.repeated),
+  );
 }
 
 async function measure(index: number, selective: boolean, gallery: boolean) {
@@ -561,6 +616,7 @@ try {
     compare(kind, 1, results.get(kind + 0)!, results.get(kind + 1)!);
     compare(kind, 2, results.get(kind + 3)!, results.get(kind + 2)!);
     compare(kind, 3, results.get(kind + 0)!, results.get(kind + 3)!);
+    compare(kind, 4, results.get(kind + 1)!, results.get(kind + 2)!);
   }
   compare('gallery', 5, results.get('gallery4')!, results.get('gallery5')!);
 } finally {

@@ -87,6 +87,7 @@ case "$1" in
     test "$FREEZECI_M182_TIER" = styles
     routes=$(/usr/sbin/ip route show default)
     test -z "$routes"
+    check notices node ci/m183-notices.mts
     check styles node ci/m183-styles.mts
     ;;
   suite)

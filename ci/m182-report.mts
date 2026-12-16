@@ -64,6 +64,7 @@ const allowed = [
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
+  if (label === 'notices' && /^M183 license(?: \d{1,5}){8}$/.test(line)) counters.push(line);
   if (
     label === 'baseline' &&
     /^M183 (?:index [a-f0-9]{64}|gaps(?: \d{1,3}){1,24}|observation [a-f0-9]{64})$/.test(line)
@@ -71,7 +72,7 @@ for (const source of lines) {
     counters.push(line);
   if (
     label === 'styles' &&
-    /^M183 styles (?:stage|summary|regression|bytes|usage|compare|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
+    /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
       line,
     )
   )
@@ -183,12 +184,25 @@ try {
   for (const value of counters.slice(0, 65)) console.log(value);
   if (rc === '0') {
     assert(counters.length < 66);
+    if (label === 'notices') {
+      once(/^M183 license /, 12);
+      for (const id of [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368])
+        once(new RegExp('^M183 license ' + id + ' '));
+    }
     if (label === 'styles') {
       once(/^M183 styles summary 10 0$/);
       once(/^M183 styles regression [01] 1$/, 2);
       once(/^M183 styles bytes /, 10);
       once(/^M183 styles usage /, 10);
-      once(/^M183 styles compare /, 7);
+      once(/^M183 styles compare /, 9);
+      once(/^M183 styles frames /, 9);
+      for (const kind of ['compat', 'paired', 'gallery']) {
+        for (const index of kind === 'gallery' ? [5] : [1, 2, 3, 4]) {
+          const scope = index + ' ' + kind + ' ';
+          once(new RegExp('^M183 styles compare ' + scope));
+          once(new RegExp('^M183 styles frames ' + scope + '(?:\\d{1,6} ){11}\\d{1,6}$'));
+        }
+      }
     }
     if (label === 'baseline') {
       once(/^M183 index /);
