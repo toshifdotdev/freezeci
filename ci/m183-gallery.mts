@@ -37,6 +37,7 @@ export async function inspectGallery(page: Page) {
   await expect(explorer).toContainText('fresh read');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('button', { name: 'Replay entrance' })).toBeDisabled();
   await page.getByRole('button', { name: 'Preview options' }).click();
   await page.getByRole('spinbutton').fill('480');
   await expect(page.locator('.g-previews')).toHaveAttribute('data-width', '480');

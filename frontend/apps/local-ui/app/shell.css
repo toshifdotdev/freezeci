@@ -1525,6 +1525,9 @@
   .workspace:not([data-motion='Reduced']) :is(.focus-record, .decision, .command-drawer[open]) {
     animation: reveal-edge 160ms cubic-bezier(0.2, 0, 0, 1);
   }
+  .reading-comparison[data-playing='true'] .reading-sample:last-child {
+    animation: reveal-edge 280ms cubic-bezier(0.2, 0, 0, 1);
+  }
   @keyframes reveal-edge {
     from {
       outline: 1px solid var(--ice);
@@ -1641,15 +1644,39 @@
 .reading-sample small {
   color: var(--quiet);
 }
-.reading-sample > div {
+.reading-sample ol {
+  height: 16.5rem;
+  overflow: auto;
+  margin-block: 0.75em;
+  scrollbar-gutter: stable;
+}
+.reading-sample ol:focus-visible {
+  outline: 3px solid var(--key-focus);
+  outline-offset: 2px;
+}
+.reading-sample li {
   display: flex;
   align-items: center;
+  min-height: 2.75rem;
+  padding: calc(var(--row) * 0.7) 0.625em;
   gap: 0.5em;
+  border-bottom: 1px solid var(--edge);
+  font-size: 0.875em;
+}
+.reading-sample[data-density='Compact'] li {
+  min-height: 2.25rem;
+}
+.reading-sample[data-density='Spacious'] li {
+  min-height: 3.25rem;
+}
+.reading-sample .sample-summary {
+  display: block;
+  margin-bottom: 0.75em;
+}
+.reading-sample li:first-child {
   background: var(--tint);
   color: var(--text);
   box-shadow: inset 3px 0 var(--action);
-  padding: var(--row) 0.75em;
-  margin-block: 0.75em;
 }
 .paired .reading-sample :is(code, samp) {
   display: block;

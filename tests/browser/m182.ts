@@ -495,13 +495,44 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       const original = comparison.getByLabel('Before editing', { exact: true });
       const proposed = comparison.getByLabel('Preview', { exact: true });
       await expect(proposed).toHaveCSS('color-scheme', 'light');
+      await expect(proposed.locator('.sample-summary')).toHaveText(/^[1-8] of 8 rows fit/);
+      if (width === 1440) {
+        await expect(original.locator('.sample-summary')).toContainText('6 of 8 rows fit');
+        await expect(proposed.locator('.sample-summary')).toContainText('7 of 8 rows fit');
+      }
+      await expect(action('Replay motion')).toHaveAttribute('aria-disabled', 'true');
+      await expect(editor).toContainText('Your device requests reduced motion.');
+      await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'active' });
+      await expect(editor).toContainText('Forced colors are active.');
+      await expect(action('Replay motion')).toHaveAttribute('aria-disabled', 'true');
+      await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none' });
+      await expect(action('Replay motion')).toHaveAttribute('aria-disabled', 'false');
+      const replay = await proposed.evaluateHandle((el) => {
+        const events: string[] = [];
+        el.addEventListener('animationstart', (event) => {
+          if (event instanceof AnimationEvent) events.push(event.animationName);
+        });
+        return events;
+      });
+      await action('Replay motion').click();
+      await expect.poll(() => replay.evaluate((events) => events.length)).toBe(1);
+      await expect(comparison).toHaveAttribute('data-playing', 'false');
+      assert.deepEqual(await replay.evaluate((events) => events), ['reveal-edge']);
+      await replay.dispose();
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await expect(action('Replay motion')).toHaveAttribute('aria-disabled', 'true');
       const background = await original.evaluate((el) => getComputedStyle(el).backgroundColor);
       await expect(proposed).not.toHaveCSS('background-color', background);
-      const inset = await original.locator('div').evaluate((el) => getComputedStyle(el).paddingTop);
-      await expect(proposed.locator('div')).not.toHaveCSS('padding-top', inset);
+      const inset = await original
+        .locator('li')
+        .first()
+        .evaluate((el) => getComputedStyle(el).paddingTop);
+      await expect(proposed.locator('li').first()).not.toHaveCSS('padding-top', inset);
       assert(!(await metrics(page)).overflow);
       await action('Undo Density').click();
-      await expect(proposed.locator('div')).toHaveCSS('padding-top', inset);
+      await expect(proposed.locator('li').first()).toHaveCSS('padding-top', inset);
+      if (width === 1440)
+        await expect(proposed.locator('.sample-summary')).toContainText('6 of 8 rows fit');
       await action('Undo Theme').click();
       await expect(proposed).toHaveCSS('background-color', background);
       await expect(

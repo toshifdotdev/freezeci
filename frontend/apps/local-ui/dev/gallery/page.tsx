@@ -2,7 +2,16 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Button, FilterBar, Glyph, Hierarchy, Notice, ProductMark, Stepper } from '@freezeci/ui';
+import {
+  Button,
+  FilterBar,
+  Glyph,
+  Hierarchy,
+  Notice,
+  ProductMark,
+  Stepper,
+  useDeviceMotionLimit,
+} from '@freezeci/ui';
 
 const stories = [
   ['Pin request', 'Denied', 'The reviewer declined the pin.', 'Retention stayed unchanged.'],
@@ -472,16 +481,8 @@ export default function Gallery() {
   const dialog = useRef<HTMLDialogElement>(null);
   const canvases = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState<ReturnType<typeof measure>>([]);
-  useEffect(() => {
-    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
-    const stop = () => replay(0);
-    document.addEventListener('visibilitychange', stop);
-    reduced.addEventListener('change', stop);
-    return () => {
-      document.removeEventListener('visibilitychange', stop);
-      reduced.removeEventListener('change', stop);
-    };
-  }, []);
+  const deviceLimit = useDeviceMotionLimit();
+  const paused = settings.reduced || deviceLimit !== 'none';
   const matches = stories.filter(
     (story) =>
       (filter === 'All states' || filter === story[1]) &&
@@ -490,7 +491,7 @@ export default function Gallery() {
   const story = matches.includes(selection) ? selection : matches[0];
   useEffect(() => {
     replay(0);
-  }, [story]);
+  }, [story, paused]);
   const selected = tree
     .flatMap((item) => [item, ...(item.children ?? [])])
     .find((item) => item.id === node);
@@ -673,7 +674,7 @@ export default function Gallery() {
           </Button>
           <Button
             className="quiet-action"
-            isDisabled={!story || settings.reduced}
+            isDisabled={!story || paused}
             onPress={() => {
               if (
                 !frame &&
@@ -688,13 +689,13 @@ export default function Gallery() {
           <Button className="quiet-action" onPress={() => replay(0)}>
             Final frame
           </Button>
-          {settings.reduced && <p>Reduced motion keeps the final frame visible.</p>}
+          {paused && <p>Motion is paused by the device or preview settings.</p>}
         </div>
         <div ref={canvases} className="g-previews" data-width={width} data-compare={!!reference}>
           {reference && <Preview sample={reference} pinned />}
           <div
             className="g-live"
-            data-replay={!!frame && !settings.reduced}
+            data-replay={!!frame && !paused}
             onAnimationEnd={(event) => {
               if (
                 event.animationName === 'checkpoint' ||

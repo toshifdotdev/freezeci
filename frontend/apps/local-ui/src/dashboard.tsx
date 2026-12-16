@@ -476,6 +476,7 @@ export function Dashboard({
                   </p>
                   <Appearance
                     saved={saved}
+                    saver={saver}
                     values={values}
                     onChange={change}
                     onValidate={() => {

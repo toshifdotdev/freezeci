@@ -1,4 +1,11 @@
-import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type RefObject,
+} from 'react';
 import {
   CircleCheck,
   Info,
@@ -102,6 +109,30 @@ function IndexArt({ kind }: { kind: 'empty' | 'filtered' | 'disconnected' }) {
       )}
     </svg>
   );
+}
+
+const motionQuery = '(prefers-reduced-motion: reduce)';
+const colorQuery = '(forced-colors: active)';
+
+function motionLimit() {
+  if (document.hidden) return 'hidden';
+  if (matchMedia(colorQuery).matches) return 'forced';
+  if (matchMedia(motionQuery).matches) return 'device';
+  return 'none';
+}
+
+function listenMotion(update: () => void) {
+  const queries = [matchMedia(motionQuery), matchMedia(colorQuery)];
+  queries.forEach((query) => query.addEventListener('change', update));
+  document.addEventListener('visibilitychange', update);
+  return () => {
+    queries.forEach((query) => query.removeEventListener('change', update));
+    document.removeEventListener('visibilitychange', update);
+  };
+}
+
+export function useDeviceMotionLimit() {
+  return useSyncExternalStore(listenMotion, motionLimit, () => 'hidden' as const);
 }
 
 // Sample one short curve for the selected rail glyph and the incoming pane.

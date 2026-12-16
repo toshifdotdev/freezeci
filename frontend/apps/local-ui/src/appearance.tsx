@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { Button, Glyph, Stepper } from '@freezeci/ui';
+import { Button, Glyph, Stepper, useDeviceMotionLimit } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 
 type Display = Wire['Presentation'];
@@ -63,7 +63,35 @@ function ThemeSample({ theme }: { theme: string }) {
   );
 }
 
+const sampleRows = [
+  'Order confirmation',
+  'Guest checkout',
+  'Payment method',
+  'Apply discount',
+  'Update address',
+  'Shipping details',
+  'Reserve stock',
+  'Collect order',
+];
+
 function ReadingSample({ title, display }: { title: string; display: Display }) {
+  const rows = useRef<HTMLOListElement>(null);
+  const [fit, count] = useState<number>();
+  useLayoutEffect(() => {
+    const list = rows.current;
+    if (!list || !window.ResizeObserver) return;
+    const children = Array.from(list.children);
+    const update = () => {
+      const top = children[0]!.getBoundingClientRect().top;
+      const limit = top + list.clientHeight + 0.5;
+      count(children.filter((child) => child.getBoundingClientRect().bottom <= limit).length);
+    };
+    const observer = new ResizeObserver(update);
+    observer.observe(list);
+    children.forEach((child) => observer.observe(child));
+    update();
+    return () => observer.disconnect();
+  }, []);
   return (
     <section
       className="reading-sample"
@@ -78,17 +106,89 @@ function ReadingSample({ title, display }: { title: string; display: Display }) 
       <small>
         {display.theme} · {display.density} · {display.text}%
       </small>
-      <div>
-        <Glyph name="receipt" /> Operation receipt
-      </div>
+      <ol ref={rows} tabIndex={0} aria-label={title + ' sample rows'}>
+        {sampleRows.map((label) => (
+          <li key={label}>
+            <Glyph name="receipt" />
+            {label}
+          </li>
+        ))}
+      </ol>
+      <small className="sample-summary">
+        {fit === undefined ? 'Sample rows' : fit + ' of ' + sampleRows.length + ' rows fit'} ·{' '}
+        {display.motion} motion
+      </small>
       <code>reference · 0123456789</code>
       <samp>10:42:09 UTC · Sample log</samp>
     </section>
   );
 }
 
+function Comparison({
+  saved,
+  values,
+  stale,
+  saver,
+}: {
+  saved: Display;
+  values: Display;
+  stale: boolean;
+  saver: boolean;
+}) {
+  const limit = useDeviceMotionLimit();
+  const quiet =
+    limit === 'device'
+      ? 'Your device requests reduced motion.'
+      : limit === 'forced'
+        ? 'Forced colors are active.'
+        : limit === 'hidden'
+          ? 'The preview is paused.'
+          : saver
+            ? 'Motion is minimized in this tab.'
+            : values.motion === 'Reduced'
+              ? 'Reduced motion is selected.'
+              : '';
+  const [playing, play] = useState(false);
+  useLayoutEffect(() => {
+    play(false);
+  }, [limit, saver, values.motion, values.theme]);
+  return (
+    <>
+      <div
+        className="reading-comparison"
+        data-playing={playing && !quiet}
+        onAnimationEnd={(event) => {
+          if (event.animationName === 'reveal-edge') play(false);
+        }}
+      >
+        <ReadingSample title={stale ? 'Last loaded' : 'Before editing'} display={saved} />
+        <ReadingSample title="Preview" display={values} />
+      </div>
+      <div className="display-tools">
+        <button
+          className="jump"
+          type="button"
+          aria-describedby="motion-guide"
+          aria-disabled={!!quiet}
+          onClick={() => {
+            if (!quiet && !document.hidden) play(!playing);
+          }}
+        >
+          {playing && !quiet ? 'Stop preview' : 'Replay motion'}
+        </button>
+        <p id="motion-guide">
+          {quiet
+            ? quiet + ' The preview stays still.'
+            : 'A short outline highlights the preview once.'}
+        </p>
+      </div>
+    </>
+  );
+}
+
 export function Appearance({
   saved,
+  saver,
   values,
   onChange,
   onValidate,
@@ -100,6 +200,7 @@ export function Appearance({
   message,
 }: {
   saved: Display;
+  saver: boolean;
   values: Display;
   onChange: (next: Display) => void;
   onValidate: () => void;
@@ -156,12 +257,7 @@ export function Appearance({
           Compare appearance
         </button>
       </div>
-      {compare && (
-        <div className="reading-comparison">
-          <ReadingSample title={stale ? 'Last loaded' : 'Before editing'} display={saved} />
-          <ReadingSample title="Preview" display={values} />
-        </div>
-      )}
+      {compare && <Comparison saved={saved} values={values} stale={stale} saver={saver} />}
       {settings.map((key) => (
         <div className="display-row" data-setting={key} key={key}>
           <div>

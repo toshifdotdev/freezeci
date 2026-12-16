@@ -351,7 +351,7 @@
   margin-block: 1em;
   accent-color: var(--ice);
 }
-@media (prefers-reduced-motion: reduce) {
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
   .g-sample progress:indeterminate {
     visibility: hidden;
   }
