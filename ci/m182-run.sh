@@ -20,7 +20,7 @@ done
 drop=(/usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --no-new-privs)
 case "$stage" in
   acquire) exec /usr/bin/env -i "${vars[@]}" /bin/bash ci/m182.sh acquire ;;
-  fast|browser|suite|coverage)
+  fast|browser|suite|coverage|styles)
     net=(-p PrivateNetwork=yes)
     drop+=(--clear-groups)
     ;;
@@ -40,6 +40,7 @@ case "$stage" in
   browser) limit=260 ;;
   live) limit=680 ;;
   coverage) limit=200 ;;
+  styles) limit=1500 ;;
 esac
 unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
 guard=()

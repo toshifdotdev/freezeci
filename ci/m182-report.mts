@@ -69,6 +69,13 @@ for (const source of lines) {
     /^M183 (?:index [a-f0-9]{64}|gaps(?: \d{1,3}){1,24}|observation [a-f0-9]{64})$/.test(line)
   )
     counters.push(line);
+  if (
+    label === 'styles' &&
+    /^M183 styles (?:stage|summary|regression|bytes|usage|compare|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
+      line,
+    )
+  )
+    counters.push(line);
   if (label === 'export') {
     if (line.includes('Unexpected client payload')) notes.add('export client-closure');
     if (line.includes('Module not found')) notes.add('export module');
@@ -176,6 +183,13 @@ try {
   for (const value of counters.slice(0, 65)) console.log(value);
   if (rc === '0') {
     assert(counters.length < 66);
+    if (label === 'styles') {
+      once(/^M183 styles summary 10 0$/);
+      once(/^M183 styles regression [01] 1$/, 2);
+      once(/^M183 styles bytes /, 10);
+      once(/^M183 styles usage /, 10);
+      once(/^M183 styles compare /, 7);
+    }
     if (label === 'baseline') {
       once(/^M183 index /);
       once(/^M183 gaps /);

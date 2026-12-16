@@ -82,6 +82,13 @@ case "$1" in
     check export pnpm m18:export
     check pack pnpm m182:pack
     ;;
+  styles)
+    test "$workflow" = .github/workflows/m1-8-3.yml
+    test "$FREEZECI_M182_TIER" = styles
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    check styles node ci/m183-styles.mts
+    ;;
   suite)
     routes=$(/usr/sbin/ip route show default)
     test -z "$routes"

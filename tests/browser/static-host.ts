@@ -5,7 +5,7 @@ import { Version } from '@freezeci/contracts/local-web/v1';
 import type { snapshot } from '../../scripts/m18/assets.ts';
 
 // Test fixture only. No host adapter, project handles, cookies or pairing.
-export async function serve(assets: ReturnType<typeof snapshot>) {
+export async function serve(assets: ReturnType<typeof snapshot>, version = true) {
   let host = '';
   const server = createServer({ maxHeaderSize: 8192 }, (req, res) => {
     const headers = {
@@ -50,7 +50,7 @@ export async function serve(assets: ReturnType<typeof snapshot>) {
       req.headers['content-length'] !== undefined
     )
       return refuse(403);
-    if (req.url === '/local/v1/version') {
+    if (version && req.url === '/local/v1/version') {
       const body = Version.parse({
         schema: 'freezeci.local-web.version/1',
         build: assets.manifest.build,

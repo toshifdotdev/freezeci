@@ -23,7 +23,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, locks]
+        options: [live, locks, styles]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -39,7 +39,8 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      ((inputs.tier == 'live' && inputs.live) || (inputs.tier == 'locks' && !inputs.live)) &&
+      ((inputs.tier == 'live' && inputs.live) ||
+       (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -109,11 +110,11 @@ jobs:
         timeout-minutes: 20
         run: bash ci/m183-locks.sh
       - name: Acquire frozen dependencies and check the public inventory
-        if: ${{ inputs.live }}
+        if: ${{ inputs.live || inputs.tier == 'styles' }}
         timeout-minutes: 4
         run: bash ci/m182-run.sh acquire
       - name: Prepare disposable test services
-        if: ${{ inputs.live }}
+        if: ${{ inputs.live || inputs.tier == 'styles' }}
         timeout-minutes: 5
         run: |
           set -euo pipefail
@@ -137,10 +138,14 @@ jobs:
           trap - EXIT
           test ! -e "$config"
       - name: Offline build, contracts, graph, export and verified package
-        if: ${{ inputs.live }}
+        if: ${{ inputs.live || inputs.tier == 'styles' }}
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
+      - name: Compare full and selective styles offline
+        if: ${{ inputs.tier == 'styles' && !inputs.live }}
+        timeout-minutes: 26
+        run: bash ci/m182-run.sh styles
       - name: Serial regression, installed consumers and mutation
         if: ${{ inputs.live }}
         id: suite
@@ -172,7 +177,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
-          for stage in fast suite browser live coverage; do
+          for stage in fast suite browser live coverage styles; do
             unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
             state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
             if [[ -n "$state" ]]; then

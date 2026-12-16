@@ -1,0 +1,570 @@
+// Offline comparison only. No canonical asset, package or visual reference is replaced.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { chromium, expect, type Browser, type Page } from '@playwright/test';
+import { gzipSync } from 'node:zlib';
+import { serve } from '../tests/browser/static-host.ts';
+import { build, sample, row } from '../tests/m182/fixture.ts';
+import { snapshot, sha } from '../scripts/m18/assets.ts';
+import { buildFor } from '../scripts/m18/spec.ts';
+import { start } from '../apps/local-api/dist/host.js';
+
+const env = process.env;
+assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
+assert.equal(env.FREEZECI_M182_TIER, 'styles');
+assert.equal(env.GITHUB_SHA, env.FREEZECI_APPROVED_SHA);
+assert.equal(env.GITHUB_RUN_ATTEMPT, '1');
+assert.equal(
+  env.GITHUB_WORKFLOW_REF,
+  'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main',
+);
+process.on('uncaughtException', (error) => {
+  const location = /m183-styles\.mts:(\d{1,4}):\d+/.exec(error.stack ?? '');
+  const code = ['TimeoutError', 'AssertionError', 'TypeError', 'Error'].indexOf(error.name);
+  console.log('M183 styles failure', Number(location?.[1] ?? 0), code);
+  process.exit(1);
+});
+const identity = buildFor(env.GITHUB_SHA!);
+const read = (path: string) => readFileSync(path, 'utf8');
+const app = 'apps/local-ui';
+const fromApp = createRequire(resolve(app, 'package.json'));
+const postcss = fromApp('postcss');
+const hero = realpathSync(join(app, 'node_modules/@heroui/styles'));
+const metadata = JSON.parse(read(join(hero, 'package.json')));
+assert.equal(metadata.version, '3.2.9');
+assert.equal(metadata.exports['./css'].style, './dist/index.css');
+assert.equal(metadata.exports['./components/*.css'], './dist/components/*.css');
+const animate = realpathSync(join(hero, '../../tw-animate-css'));
+assert.equal(JSON.parse(read(join(animate, 'package.json'))).version, '1.4.0');
+const imports = read(join(hero, 'dist/index.css'));
+const parts = read(join(hero, 'dist/components/index.css'));
+assert(imports.includes('./components/index.css'));
+assert(parts.includes('./button.css'));
+const active = parts.replace(/\/\*[\s\S]*?\*\//g, '');
+const controls = (active.match(/@import /g) ?? []).length;
+assert(controls > 1);
+console.log('M183 styles imports', controls, 1);
+const marker = 'm183-synthetic-only';
+const root = mkdtempSync(join(tmpdir(), 'm183-styles-'));
+const trial = join(root, 'trial');
+const out = join(trial, app, 'out');
+const gzip = (body: Buffer) => gzipSync(body, { level: 9 }).length;
+const candidates = [
+  '@layer theme, base, components, utilities;',
+  '@import "tailwindcss" source(none);',
+  '@import "tw-animate-css";',
+  '@import "@heroui/styles/base" layer(base);',
+  '@import "@heroui/styles/base/scrollbar.css" layer(base);',
+  '@import "@heroui/styles/components/button.css" layer(components);',
+  '@import "@heroui/styles/themes/default" layer(theme);',
+  '@import "@heroui/styles/utilities";',
+  '@import "@heroui/styles/variants";',
+].join('\n');
+
+function stage(selective: boolean, gallery: boolean) {
+  const dst = join(trial, app);
+  mkdirSync(dst, { recursive: true });
+  const inputs = ['pnpm-lock.yaml', 'pnpm-workspace.yaml', 'package.json', 'tsconfig.base.json'];
+  for (const name of inputs) cpSync(name, join(trial, name));
+  mkdirSync(join(trial, 'packages'));
+  symlinkSync(resolve('packages/contracts'), join(trial, 'packages/contracts'), 'dir');
+  mkdirSync(join(trial, 'node_modules'));
+  symlinkSync(animate, join(trial, 'node_modules/tw-animate-css'), 'dir');
+  symlinkSync(resolve(app, 'node_modules'), join(dst, 'node_modules'), 'dir');
+  for (const name of ['tsconfig.json', 'postcss.config.mjs', 'package.json'])
+    cpSync(join(app, name), join(dst, name));
+  const config = read(join(app, 'next.config.mjs'));
+  assert(config.includes("output: 'export',"));
+  const mode = "output: 'export', generateBuildId: async () => 'matched',";
+  writeFileSync(join(dst, 'next.config.mjs'), config.replace("output: 'export',", mode));
+  if (gallery) {
+    mkdirSync(join(dst, 'app'));
+    cpSync(join(app, 'app/layout.tsx'), join(dst, 'app/layout.tsx'));
+    cpSync('ci/m183-gallery.mts', join(dst, 'app/page.tsx'));
+    mkdirSync(join(dst, 'src'));
+  } else {
+    for (const name of ['app', 'src', 'dist'])
+      cpSync(join(app, name), join(dst, name), { recursive: true });
+  }
+  const shell = read(join(app, 'app/shell.css'));
+  const full = "@import 'tailwindcss' source(none);\n@import '@heroui/styles';";
+  assert(shell.startsWith(full + "\n@source '../src';"));
+  writeFileSync(join(dst, 'app/shell.css'), selective ? shell.replace(full, candidates) : shell);
+}
+
+function command(path: string, receipt?: RegExp, count = 0) {
+  try {
+    const result = execFileSync(process.execPath, [resolve(path)], {
+      cwd: trial,
+      timeout: 180000,
+      stdio: 'pipe',
+      encoding: 'utf8',
+      maxBuffer: 4096000,
+    });
+    if (receipt) assert.equal(result.split('\n').filter((s) => receipt.test(s)).length, count);
+  } catch (error) {
+    const child = error as { stdout?: string; stderr?: string; code?: string };
+    const reason = [
+      'ETIMEDOUT',
+      'Type error:',
+      'Module not found',
+      'Unexpected client payload',
+      'Unsafe static export',
+      'M18 policy',
+      'TimeoutError',
+      'AssertionError',
+      'CssSyntaxError',
+    ].findIndex((s) => [child.stdout, child.stderr, child.code].some((v) => v?.includes(s)));
+    const stage = path.includes('export') ? 1 : path.includes('182') ? 3 : 2;
+    console.log('M183 styles failure', stage, reason);
+    throw error;
+  }
+}
+
+type Assets = ReturnType<typeof snapshot>;
+function pairedAssets() {
+  const bundle = snapshot(out, build, undefined, true);
+  const files = Object.fromEntries(
+    Object.keys(bundle.manifest.entries).map((path) => {
+      const { body, type } = bundle.read(path)!;
+      return [path, { sha: sha(body), type, data: body.toString('base64') }];
+    }),
+  );
+  const assets = { build, files, csp: bundle.manifest.csp };
+  mkdirSync(join(trial, 'apps/local-api'));
+  writeFileSync(join(trial, 'apps/local-api/assets.json'), JSON.stringify(assets), { flag: 'wx' });
+  return { bundle, assets };
+}
+
+function leaks(bundle: Assets, gallery: boolean) {
+  let present = false;
+  for (const path of Object.keys(bundle.manifest.entries)) {
+    assert(!/gallery|fixture/i.test(path));
+    if (bundle.read(path)!.body.includes(marker)) present = true;
+  }
+  assert.equal(present, gallery);
+}
+
+type Rule = {
+  selector: string;
+  parent?: { name?: string; params?: string; parent?: Rule['parent'] };
+  toString(): string;
+};
+function rules(css: string[]) {
+  const exact = new Set<string>();
+  const layers = new Set<string>();
+  let total = 0;
+  let overrides = 0;
+  for (const source of css) {
+    postcss.parse(source).walkRules((rule: Rule) => {
+      const ancestors = [];
+      for (let parent = rule.parent; parent; parent = parent.parent) {
+        if (parent.name === 'layer') layers.add(parent.params!);
+        if (parent.name) ancestors.unshift([parent.name, parent.params]);
+      }
+      exact.add(JSON.stringify([ancestors, rule.selector, rule.toString()]));
+      if (rule.selector.includes('.compat')) overrides += Buffer.byteLength(rule.toString());
+      total++;
+    });
+  }
+  return [total, total - exact.size, layers.size, overrides];
+}
+
+type Point = { pixels: string; style: string; geometry: string; focus: string };
+async function capture(page: Page) {
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  });
+  // No pairing code, journal, response or browser capture leaves the process.
+  assert((await page.locator('input:not([type=radio])').count()) <= 1);
+  if (await page.getByLabel('Pairing code', { exact: true }).count())
+    assert.equal(await page.getByLabel('Pairing code', { exact: true }).inputValue(), '');
+  const pixels = sha(await page.screenshot({ animations: 'disabled', caret: 'hide' }));
+  const marks = await page.evaluate(() => {
+    const elements = Array.from(document.querySelectorAll('main,button,label,input,dialog,h1,h2'));
+    const style = elements.map((el) => {
+      const s = getComputedStyle(el);
+      return [
+        s.display,
+        s.color,
+        s.backgroundColor,
+        s.font,
+        s.lineHeight,
+        s.padding,
+        s.border,
+        s.outline,
+        s.boxShadow,
+        s.transition,
+      ];
+    });
+    const geometry = elements.map((el) => {
+      const { x, y, width, height } = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      return [x, y, width, height, hit && el.contains(hit)];
+    });
+    const focus = [elements.indexOf(document.activeElement!), document.activeElement?.tagName];
+    return { style, geometry, focus };
+  });
+  return {
+    pixels,
+    style: sha(JSON.stringify(marks.style)),
+    geometry: sha(JSON.stringify(marks.geometry)),
+    focus: sha(JSON.stringify(marks.focus)),
+  };
+}
+
+type Kind = 'compat' | 'paired' | 'gallery';
+type Range = { start: number; end: number };
+function union(text: string, ranges: Range[]) {
+  let end = 0;
+  let bytes = 0;
+  for (const r of ranges.sort((a, b) => a.start - b.start)) {
+    assert(r.start >= 0 && r.end <= text.length);
+    if (r.end > end) bytes += Buffer.byteLength(text.slice(Math.max(r.start, end), r.end));
+    end = Math.max(end, r.end);
+  }
+  return bytes;
+}
+
+async function exercise(
+  browser: Browser,
+  kind: Kind,
+  assets: Assets,
+  host: { origin: string; issue?: () => string; all?: () => void },
+  index: number,
+) {
+  const points: Point[] = [];
+  const bodies = new Map<string, string>();
+  const coverage = new Map<string, Range[]>();
+  const metrics: number[][] = [];
+  const issues = new Set<string>();
+  for (const width of [1440, 768, 390, 320]) {
+    const options = {
+      viewport: { width, height: width === 1440 ? 900 : width === 768 ? 1024 : 844 },
+      locale: 'en-US',
+      timezoneId: 'UTC',
+      colorScheme: 'light',
+      deviceScaleFactor: 1,
+      reducedMotion: width < 400 ? 'reduce' : 'no-preference',
+      serviceWorkers: 'block',
+      bypassCSP: false,
+    } as const;
+    const context = await browser.newContext(options);
+    const instrumented = await browser.newContext(options);
+    let blocked = false;
+    let deniedAsset = '';
+    let networkError = false;
+    const guarded = async (owner: typeof context) => {
+      const page = await owner.newPage();
+      page.setDefaultTimeout(7000);
+      page.on('pageerror', () => issues.add('page'));
+      page.on('websocket', () => issues.add('socket'));
+      page.on('worker', () => issues.add('worker'));
+      page.on('console', (m) => {
+        if (m.type() !== 'error') return;
+        if (
+          owner === instrumented &&
+          blocked &&
+          !networkError &&
+          m.location().url === deniedAsset &&
+          m.text().includes('net::ERR_FAILED')
+        ) {
+          networkError = true;
+          return;
+        }
+        issues.add('console');
+      });
+      page.on('request', (req) => {
+        const url = new URL(req.url());
+        if (
+          url.origin !== host.origin ||
+          (!assets.read(url.pathname + url.search) &&
+            !(kind === 'paired' && url.pathname.startsWith('/local/v1/')))
+        )
+          issues.add('request');
+      });
+      await owner.addInitScript(() => {
+        document.addEventListener('securitypolicyviolation', () =>
+          document.documentElement.setAttribute('data-fault', 'true'),
+        );
+      });
+      return page;
+    };
+    try {
+      const page = await guarded(context);
+      const ready = async () => {
+        await page.locator('.compat').waitFor();
+        if (kind === 'compat') await page.getByRole('separator').waitFor();
+        await page.evaluate(async () => {
+          await document.fonts.ready;
+        });
+      };
+      const before = performance.now();
+      const response = await page.goto(host.origin);
+      assert.equal(response?.status(), 200);
+      await ready();
+      const timing = () =>
+        page.evaluate(() =>
+          (performance.getEntriesByType('resource') as PerformanceResourceTiming[])
+            .filter((r) => /\.(css|js)$/.test(r.name))
+            .map((r) => [new URL(r.name).pathname, r.transferSize, r.decodedBodySize] as const),
+        );
+      assert.equal(await page.locator('html').getAttribute('data-fault'), null);
+      const cold = await timing();
+      await page.locator('label').filter({ hasText: 'Carbon' }).click();
+      await expect(page.locator('.compat')).toHaveAttribute('data-palette', 'Carbon');
+      const usable = Math.ceil(performance.now() - before);
+      const css = cold.filter(([name]) => name.endsWith('.css'));
+      const js = cold.filter(([name]) => name.endsWith('.js'));
+      assert(css.length && js.length);
+      let compressed = 0;
+      for (const [name, , decoded] of css) {
+        const { body } = assets.read(name)!;
+        assert.equal(decoded, body.length);
+        compressed += gzip(body);
+        bodies.set(sha(body), body.toString());
+      }
+      const initial = js.reduce((n, [name]) => n + gzip(assets.read(name)!.body), 0);
+      const gzipJs = initial + assets.manifest.inlineBytes;
+      assert(gzipJs <= 358400);
+      await page.reload();
+      await ready();
+      const warm = (await timing()).filter(([name]) => name.endsWith('.css'));
+      assert.equal(warm.length, css.length);
+      const inline = await page.locator('#react-aria-pressable-style').textContent();
+      assert(inline);
+      metrics.push([
+        css.length,
+        css.reduce((n, item) => n + item[2], 0),
+        compressed,
+        gzipJs,
+        css.reduce((n, item) => n + item[1], 0),
+        warm.reduce((n, item) => n + item[1], 0),
+        warm.filter((item) => !item[1]).length,
+        Buffer.byteLength(inline),
+        js.length,
+        css.length - new Set(css.map(([path]) => path)).size,
+        usable,
+      ]);
+      const theme = async (name: string) => {
+        await page.locator('label').filter({ hasText: name }).click();
+        await expect(page.locator('.compat')).toHaveAttribute('data-palette', name);
+      };
+      for (const name of ['Carbon', 'Frost', 'System']) {
+        await theme(name);
+        points.push(await capture(page));
+      }
+      await page.emulateMedia({ colorScheme: 'dark' });
+      points.push(await capture(page));
+      const action = page.locator('button.action').first();
+      await page.keyboard.press('Tab');
+      await action.focus();
+      await expect(action).toBeFocused();
+      points.push(await capture(page));
+      await action.hover();
+      await page.mouse.down();
+      points.push(await capture(page));
+      await page.mouse.up();
+      if (kind === 'compat') {
+        await page.getByRole('dialog').waitFor();
+        points.push(await capture(page));
+        await page.keyboard.press('Escape');
+        await expect(action).toBeFocused();
+      } else if (kind === 'paired') {
+        await expect(page.getByRole('status')).toContainText('32 lowercase');
+        points.push(await capture(page));
+        const input = page.getByLabel('Pairing code', { exact: true });
+        await input.fill(host.issue!());
+        await input.press('Enter');
+        const button = page.locator('ol li').first().getByRole('button');
+        await button.click();
+        await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+        points.push(await capture(page));
+      } else {
+        await expect(page.getByRole('status')).toHaveText('Presses 1');
+        await expect(page.getByRole('button', { name: 'Disabled' })).toBeDisabled();
+        points.push(await capture(page));
+      }
+      await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+      points.push(await capture(page));
+      assert.equal(await page.locator('html').getAttribute('data-fault'), null);
+      // Coverage runs on its own page so instrumentation cannot affect the comparison.
+      const probe = await guarded(instrumented);
+      await probe.coverage.startCSSCoverage({ resetOnNavigation: false });
+      await probe.goto(host.origin);
+      if (kind === 'compat') await probe.getByRole('separator').waitFor();
+      for (const name of ['Carbon', 'Frost', 'System']) {
+        await probe.locator('label').filter({ hasText: name }).click();
+        await expect(probe.locator('.compat')).toHaveAttribute('data-palette', name);
+      }
+      const primary = probe.locator('button.action').first();
+      await primary.focus();
+      await primary.hover();
+      await probe.emulateMedia({ colorScheme: 'dark' });
+      await primary.press('Enter');
+      if (kind === 'compat') {
+        await probe.getByRole('dialog').waitFor();
+        const detail = Object.keys(assets.manifest.entries).filter((name) => {
+          return name.endsWith('.js') && assets.read(name)!.body.includes('Compatibility details');
+        });
+        assert.equal(detail.length, 1);
+        assert.equal(await probe.locator('html').getAttribute('data-fault'), null);
+        await probe.reload();
+        await probe.getByRole('separator').waitFor();
+        deniedAsset = host.origin + detail[0];
+        await probe.route(deniedAsset, async (route) => {
+          assert(!blocked);
+          blocked = true;
+          await route.abort('failed');
+        });
+        await primary.press('Enter');
+        const alert = probe.getByRole('main').getByRole('alert');
+        await expect(alert).toContainText('Details could not load');
+        assert(blocked);
+        await expect(primary).toBeFocused();
+        points.push(await capture(probe));
+      }
+      if (kind === 'paired') {
+        const code = probe.getByLabel('Pairing code', { exact: true });
+        await code.fill(host.issue!());
+        await code.press('Enter');
+        await probe.locator('ol li').first().getByRole('button').click();
+        await probe.getByLabel('Selected operation').waitFor();
+      }
+      await probe.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+      await probe.evaluate(() => new Promise((done) => requestAnimationFrame(done)));
+      assert.equal(await probe.locator('html').getAttribute('data-fault'), null);
+      for (const entry of await probe.coverage.stopCSSCoverage()) {
+        if (!entry.url.endsWith('.css')) continue;
+        const id = sha(entry.text);
+        assert(bodies.has(id));
+        coverage.set(id, [...(coverage.get(id) ?? []), ...entry.ranges]);
+      }
+    } finally {
+      try {
+        await instrumented.close();
+      } finally {
+        await context.close();
+        host.all?.();
+      }
+    }
+  }
+  assert.equal(issues.size, 0);
+  const worst = metrics[0]!.map((_, i) => Math.max(...metrics.map((m) => m[i]!)));
+  let used = 0;
+  for (const [id, text] of bodies) used += union(text, coverage.get(id) ?? []);
+  assert(used > 0);
+  console.log('M183 styles bytes', index, kind, ...worst);
+  console.log(
+    'M183 styles usage',
+    index,
+    kind,
+    bodies.size,
+    coverage.size,
+    used,
+    ...rules([...bodies.values()]),
+  );
+  return { points, worst };
+}
+
+type Outcome = Awaited<ReturnType<typeof exercise>>;
+const results = new Map<string, Outcome>();
+function compare(kind: Kind, index: number, base: Outcome, test: Outcome) {
+  assert.equal(test.points.length, base.points.length);
+  const changes = (['pixels', 'geometry', 'style', 'focus'] as const).map(
+    (key) => base.points.filter((p, i) => p[key] !== test.points[i]![key]).length,
+  );
+  const delta = [1, 2, 3].map((i) => test.worst[i]! - base.worst[i]!);
+  console.log('M183 styles compare', index, kind, base.points.length, ...changes, ...delta);
+}
+
+async function measure(index: number, selective: boolean, gallery: boolean) {
+  console.log('M183 styles stage', index, 1);
+  stage(selective, gallery);
+  command('scripts/m18/export.ts');
+  console.log('M183 styles stage', index, 2);
+  const bundle = snapshot(out, identity, read(join(trial, '.m18/digest')));
+  leaks(bundle, gallery);
+  if (!gallery) {
+    const canonical = JSON.parse(read('apps/local-api/assets.json'));
+    for (const entry of Object.values<{ data: string }>(canonical.files))
+      assert(!Buffer.from(entry.data, 'base64').includes(marker));
+  }
+  const browser = await chromium.launch();
+  try {
+    const kind = gallery ? 'gallery' : 'compat';
+    const fixture = await serve(bundle, !gallery);
+    try {
+      if (gallery) {
+        assert.throws(() => leaks(bundle, false));
+        const denied = await fetch(fixture.origin + '/local/v1/version');
+        assert.equal(denied.status, 404);
+      }
+      results.set(kind + index, await exercise(browser, kind, bundle, fixture, index));
+    } finally {
+      await fixture.close();
+    }
+    if (gallery) return;
+    console.log('M183 styles stage', index, 3);
+    const paired = pairedAssets();
+    leaks(paired.bundle, false);
+    assert(!paired.bundle.read('/gallery/'));
+    const operation = '10000000-0000-4000-8000-000000000001';
+    const item = row();
+    item.operation = operation;
+    item.receipt!.id = operation;
+    item.created = 1780000000000;
+    const host = await start(sample([item]).api, paired.assets, 0);
+    try {
+      const outcome = await exercise(browser, 'paired', paired.bundle, host, index);
+      results.set('paired' + index, outcome);
+    } finally {
+      await host.close();
+    }
+  } finally {
+    await browser.close();
+  }
+  // Fresh original suites include axe, failure paths, interception and lost replies.
+  if (index <= 1) {
+    console.log('M183 styles stage', index, 4);
+    command('tests/browser/m18.ts', /^M18 browser /, 4);
+    command('tests/browser/m182.ts', /^M182 browser clean 4 axe 32 faults 10$/, 1);
+    console.log('M183 styles regression', index, 1);
+  }
+}
+
+try {
+  for (const index of [0, 1, 2, 3, 4, 5]) {
+    try {
+      await measure(index, [1, 2, 5].includes(index), index >= 4);
+    } finally {
+      if (existsSync(trial)) rmSync(trial, { recursive: true });
+      assert(!existsSync(trial));
+    }
+  }
+  for (const kind of ['compat', 'paired'] as const) {
+    compare(kind, 1, results.get(kind + 0)!, results.get(kind + 1)!);
+    compare(kind, 2, results.get(kind + 3)!, results.get(kind + 2)!);
+    compare(kind, 3, results.get(kind + 0)!, results.get(kind + 3)!);
+  }
+  compare('gallery', 5, results.get('gallery4')!, results.get('gallery5')!);
+} finally {
+  rmSync(root, { recursive: true });
+  assert(!existsSync(root));
+}
+console.log('M183 styles summary', results.size, 0);
