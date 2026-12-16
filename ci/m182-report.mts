@@ -99,7 +99,7 @@ for (const source of lines) {
   if (/^M182 (?:focus|coverage) /.test(line) && label !== 'coverage') continue;
   if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
   if (
-    /^M182 (?:contrast (?:Frost|Carbon|System) (?:quiet-action|action|activity|decision|feedback|focus-record|topline|intro|other)|phase (?:status-(?:untrusted|corrupt|conflict|revoked|denied|busy|unavailable|locked|backup-stale|other)|drop-[0-6]|browser-(?:pair|review)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed)|mutation-stage [0-9] (?:worker|transform|report|selection|assertion))$/.test(
+    /^M182 (?:contrast (?:Frost|Carbon|System) (?:quiet-action|action|activity|decision|feedback|focus-record|topline|intro|other)|phase (?:status-(?:untrusted|corrupt|conflict|revoked|denied|busy|unavailable|locked|backup-stale|other)|drop-[0-6]|browser-(?:pair|review|mask|recheck|restore)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed)|mutation-stage [0-9] (?:worker|transform|report|selection|assertion))$/.test(
       line,
     )
   )

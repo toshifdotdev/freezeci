@@ -193,7 +193,7 @@ type Port = Pick<
 type Context = {
   client: Port;
   clock: () => number;
-  paused: () => boolean;
+  isSuspended: () => boolean;
   mask: () => void;
   lost: () => void;
   hint: () => void;
@@ -237,7 +237,7 @@ export function workspace(context: Context, cap: Cap) {
   }
   function check(signal = active.signal) {
     if (closed) throw new Refused(401);
-    if (context.paused()) throw new Refused(503);
+    if (context.isSuspended()) throw new Refused(503);
     signal.throwIfAborted();
     try {
       client.ensure();

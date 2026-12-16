@@ -65,7 +65,7 @@ export function session(
         {
           client: api,
           clock: () => performance.now(),
-          paused: () => !!offlineCheck,
+          isSuspended: () => !!offlineCheck,
           pause,
           mask,
           lost: end,

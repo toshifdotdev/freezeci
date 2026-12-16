@@ -297,20 +297,21 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     const activity = page.getByRole('heading', { name: 'Capture activity' });
     const offline = () => page.evaluate(() => window.dispatchEvent(new Event('offline')));
     if (!audit && width === 1440) {
-      const pattern = '**/local/v1/capabilities';
+      // Hold the real host's snapshot checks after request authentication.
+      // Keep the browser's single network guard and its continuation intact.
+      await action('Refresh activity').focus();
+      const check = fixture.api.check;
       const pending: Array<() => void> = [];
-      await page.route(
-        pattern,
-        async (route) => {
+      fixture.api.check = async () => {
+        const current = await check();
+        if (pending.length < 2)
           await new Promise<void>((resolve) => {
             pending.push(resolve);
           });
-          await route.fallback();
-        },
-        { times: 2 },
-      );
+        return current;
+      };
       try {
-        await action('Refresh activity').focus();
+        console.log('M182 phase browser-mask');
         await offline();
         await expect.poll(() => pending.length).toBe(1);
         await expect(activity).toBeHidden();
@@ -318,16 +319,18 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
         const appearance = page.getByRole('radio', { name: 'Carbon' });
         await appearance.focus();
         await offline();
+        console.log('M182 phase browser-recheck');
         pending[0]!();
         await expect.poll(() => pending.length).toBe(2);
         await expect(activity).toBeHidden();
         await expect(appearance).toBeFocused();
+        console.log('M182 phase browser-restore');
         pending[1]!();
         await expect(activity).toBeVisible();
         await expect(appearance).toBeFocused();
       } finally {
+        fixture.api.check = check;
         for (const resume of pending) resume();
-        await page.unroute(pattern);
       }
     } else {
       const checked = page.waitForResponse(
