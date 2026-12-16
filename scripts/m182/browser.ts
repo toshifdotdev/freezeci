@@ -158,18 +158,39 @@ negotiate(new TextEncoder().encode('{"challenge":"'+version.challenge+'",'+JSON.
         target: 'ES2023',
         module: 'NodeNext',
         strict: true,
-        noEmit: true,
+        noEmitOnError: true,
         skipLibCheck: false,
       },
       files: ['check.ts'],
     }),
   );
-  for (const file of [resolve('node_modules/typescript/bin/tsc'), join(parent, 'check.ts')])
-    execFileSync(process.execPath, [file], {
-      cwd: parent,
-      stdio: 'pipe',
-      env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
-    });
+  const options = {
+    cwd: parent,
+    stdio: 'pipe' as const,
+    env: { ...process.env, NODE_PATH: '', NODE_OPTIONS: '' },
+  };
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        resolve('node_modules/typescript/bin/tsc'),
+        '--project',
+        'tsconfig.json',
+        '--pretty',
+        'false',
+      ],
+      options,
+    );
+  } catch (error) {
+    const output = (error as { stdout?: Buffer }).stdout?.toString('utf8') ?? '';
+    for (const match of Array.from(
+      output.matchAll(/(?:^|\n)(?:([a-zA-Z0-9./_-]+)\((\d{1,5}),\d+\): )?error (TS\d{3,6})/g),
+    ).slice(0, 6)) {
+      console.error('Isolated declarations ' + match[3]);
+    }
+    throw Error('Isolated declaration check failed');
+  }
+  execFileSync(process.execPath, [join(parent, 'check.js')], options);
 }
 
 // Stage completely before switching. Never remove unknown files or linked output.
