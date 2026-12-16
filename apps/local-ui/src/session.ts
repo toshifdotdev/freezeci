@@ -52,6 +52,7 @@ export function session(
   }
   function access() {
     if (!caps || !model || closing || life.signal.aborted) throw new Refused(401);
+    if (offlineCheck) throw new Refused(503);
     try {
       api.ensure();
     } catch (e) {
@@ -64,6 +65,7 @@ export function session(
         {
           client: api,
           clock: () => performance.now(),
+          paused: () => !!offlineCheck,
           pause,
           mask,
           lost: end,
@@ -86,8 +88,9 @@ export function session(
   let deadline: ReturnType<typeof setTimeout>, refresh: ReturnType<typeof setTimeout>;
   let model: View | undefined;
   let closing = false;
+  let pairing = false;
   let navigation = 0;
-  let offlineCheck = false;
+  let offlineCheck: { until: number } | undefined;
   let navigating = false,
     renewing = false;
   let observation = new AbortController();
@@ -119,7 +122,7 @@ export function session(
   }
   function expire() {
     if (life.signal.aborted) return;
-    const remaining = api.deadline() - performance.now();
+    const remaining = Math.min(api.deadline(), offlineCheck?.until ?? Infinity) - performance.now();
     if (remaining <= 0) return end();
     clearTimeout(deadline);
     deadline = setTimeout(expire, Math.ceil(remaining));
@@ -260,12 +263,15 @@ export function session(
       const sequence = navigation;
       const selected = model?.selected;
       const previous = caps;
-      caps = await api.renew(selected ? [selected.operation] : []);
-      if (closing || life.signal.aborted) return;
+      // Only a request started after the latest offline hint can restore the panel.
+      const restoring = offlineCheck;
+      const renewed = await api.renew(selected ? [selected.operation] : []);
+      if (closing || life.signal.aborted || restoring !== offlineCheck) return;
+      if (restoring && performance.now() >= restoring.until) return end();
+      caps = renewed;
+      offlineCheck = undefined;
       expire();
       if (scoped && !scoped.matches(caps)) release();
-      const restoring = offlineCheck;
-      offlineCheck = false;
       if (previous && previous.epoch !== caps.epoch) {
         mask();
         observation.abort();
@@ -295,10 +301,13 @@ export function session(
       return;
     } finally {
       renewing = false;
-      if (!life.signal.aborted && !closing)
-        refresh = setTimeout(() => {
-          void renew();
-        }, 1600);
+      if (!life.signal.aborted && !closing) {
+        if (offlineCheck) void renew();
+        else
+          refresh = setTimeout(() => {
+            void renew();
+          }, 1600);
+      }
     }
   }
   async function review(preview: Plan, signal: AbortSignal) {
@@ -340,7 +349,7 @@ export function session(
     }
   }
   async function run(task: (cap: Wire['Capabilities']) => Promise<void>) {
-    if (closing || !model || navigating || !caps || life.signal.aborted) return;
+    if (closing || !model || navigating || !caps || offlineCheck || life.signal.aborted) return;
     navigation++;
     navigating = true;
     display({ working: true, message: '' });
@@ -359,8 +368,9 @@ export function session(
     end,
     access,
     offline() {
+      if (pairing) return end('Pairing interrupted. Request a fresh code in the terminal.');
       if (!model || closing || life.signal.aborted) return;
-      offlineCheck = true;
+      offlineCheck = { until: offlineCheck?.until ?? api.deadline() };
       mask();
       clearTimeout(refresh);
       void renew();
@@ -374,12 +384,14 @@ export function session(
       }
     },
     async pair(code: string) {
+      pairing = true;
       try {
         await api.pair(code);
         expire();
         await renew();
         if (!caps || life.signal.aborted) return;
         const page = await api.list();
+        if (closing || life.signal.aborted) return;
         api.ensure();
         model = {
           epoch: api.epoch(),
@@ -397,6 +409,8 @@ export function session(
         end(
           'Pairing failed. Type pair in the terminal for a new code and check the local installation.',
         );
+      } finally {
+        pairing = false;
       }
     },
     async close() {

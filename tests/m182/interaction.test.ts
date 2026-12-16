@@ -135,7 +135,6 @@ it('E0 scopes display and overview services to the paired tab and releases hint 
     expect(port.renew).not.toHaveBeenCalled();
     await ui.pair('synthetic');
     ui.offline();
-    ui.offline();
     expect(ui.alive(caps.epoch)).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(port.renew).toHaveBeenCalledTimes(2);
@@ -649,6 +648,81 @@ it('Q6 holds preknown identity through a lost reply, missing receipt and an expl
     item.operation,
   ]);
   ui.stop();
+});
+it('E0 clears interrupted pairing before a delayed first list can reveal records', async () => {
+  const { ui, port, reset, received } = create();
+  let resume!: (page: Wire['Page']) => void;
+  port.list.mockImplementationOnce(
+    () =>
+      new Promise<Wire['Page']>((resolve) => {
+        resume = resolve;
+      }),
+  );
+  const pending = ui.pair('synthetic');
+  await vi.advanceTimersByTimeAsync(1);
+  expect(port.list).toHaveBeenCalledOnce();
+  ui.offline();
+  expect(reset).toHaveBeenCalledOnce();
+  expect(received).toHaveLength(0);
+  resume({ items: [row()], next: null });
+  await pending;
+  expect(received).toHaveLength(0);
+  expect(reset).toHaveBeenCalledOnce();
+  expect(() => ui.access()).toThrow(wire.Refused);
+  expect(port.renew).toHaveBeenCalledOnce();
+  expect(port.list).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(0);
+});
+it('E0 keeps activity masked until a fresh local probe succeeds within the previous lease', async () => {
+  for (const outcome of ['restored', 'denied', 'late', 'deadline', 'closed']) {
+    const { ui, port, received, reset, caps, mask } = create();
+    port.deadline.mockReturnValue(5000);
+    await ui.pair('synthetic');
+    const tab = ui.access();
+    const pending: Array<(result: Wire['Capabilities']) => void> = [];
+    port.renew.mockImplementation(
+      () =>
+        new Promise<Wire['Capabilities']>((resolve) => {
+          pending.push(resolve);
+        }),
+    );
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(pending).toHaveLength(1);
+    const count = received.length;
+    ui.offline();
+    ui.offline();
+    expect(mask).toHaveBeenCalledTimes(2);
+    expect(ui.alive(caps.epoch)).toBe(false);
+    expect(() => ui.access()).toThrow(wire.Refused);
+    await expect(tab.overview()).rejects.toMatchObject({ status: 503 });
+    await ui.plan(null);
+    expect(port.preview).not.toHaveBeenCalled();
+    expect(port.overview).not.toHaveBeenCalled();
+    expect(pending).toHaveLength(1);
+    port.deadline.mockReturnValue(6600);
+    pending[0]!(caps);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(pending).toHaveLength(2);
+    expect(ui.alive(caps.epoch)).toBe(false);
+    expect(received).toHaveLength(count);
+    if (outcome === 'closed') await ui.close();
+    if (outcome === 'late') await vi.advanceTimersByTimeAsync(3400);
+    if (outcome === 'deadline') vi.spyOn(performance, 'now').mockReturnValue(5000);
+    if (outcome === 'denied')
+      port.ensure.mockImplementation(() => {
+        throw new wire.Refused(401);
+      });
+    pending[1]!(caps);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toHaveLength(count + Number(outcome === 'restored'));
+    expect(ui.alive(caps.epoch)).toBe(outcome === 'restored');
+    expect(reset).toHaveBeenCalledTimes(Number(outcome !== 'restored'));
+    expect(port.renew).toHaveBeenCalledTimes(3);
+    ui.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
 it('E0 discards delayed rotation results after a newer navigation takes ownership', async () => {
   for (const phase of ['list', 'status']) {

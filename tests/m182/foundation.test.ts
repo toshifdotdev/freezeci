@@ -65,6 +65,7 @@ function fixture(saveBarrier?: Promise<void>) {
   const context = {
     client,
     clock: vi.fn(() => 10),
+    paused: vi.fn(() => false),
     mask: vi.fn(),
     lost: vi.fn(),
     pause: vi.fn(async () => {}),
@@ -232,6 +233,10 @@ it('E0 validates locally first, confirms one normalized preview and consumes it 
   expect(() => ui.select('overview')).toThrow(Refused);
   expect(client.validate).not.toHaveBeenCalled();
   const reply = await ui.validate();
+  context.paused.mockReturnValue(true);
+  await expect(ui.save()).rejects.toMatchObject({ status: 503 });
+  expect(client.save).not.toHaveBeenCalled();
+  context.paused.mockReturnValue(false);
   reply.values.theme = 'Frost';
   const save = ui.save();
   expect(() => ui.preview(values)).toThrow(Refused);

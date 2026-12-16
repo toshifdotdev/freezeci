@@ -253,7 +253,12 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await skip();
     await page.getByRole('radio', { name: 'Carbon' }).focus();
     await page.keyboard.press('Tab');
-    await expect(page.getByLabel('Pairing code', { exact: true })).toBeFocused();
+    const input = page.getByLabel('Pairing code', { exact: true });
+    await expect(input).toBeFocused();
+    await input.fill('abcd');
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    await expect(input).toHaveValue('');
+    await expect(input).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('status')).toContainText('32 lowercase');
     assert.equal(fixture.tally().checks, 0);
@@ -288,13 +293,50 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       counts.reduce((n, r) => n + gzipSync(r, { level: 9 }).length, 0);
     const raw = inventory.manifest.inlineRaw + counts.reduce((n, r) => n + r.length, 0);
     assert(counts.length && gzip <= 350 * 1024);
-    const checked = page.waitForResponse(
-      (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
-    );
-    await page.evaluate(() => window.dispatchEvent(new Event('offline')));
-    await checked;
-    await expect(page.getByRole('heading', { name: 'Capture activity' })).toBeVisible();
     const action = (name: string) => page.getByRole('button', { name, exact: true });
+    const activity = page.getByRole('heading', { name: 'Capture activity' });
+    const offline = () => page.evaluate(() => window.dispatchEvent(new Event('offline')));
+    if (!audit && width === 1440) {
+      const pattern = '**/local/v1/capabilities';
+      const pending: Array<() => void> = [];
+      await page.route(
+        pattern,
+        async (route) => {
+          await new Promise<void>((resolve) => {
+            pending.push(resolve);
+          });
+          await route.fallback();
+        },
+        { times: 2 },
+      );
+      try {
+        await action('Refresh activity').focus();
+        await offline();
+        await expect.poll(() => pending.length).toBe(1);
+        await expect(activity).toBeHidden();
+        await expect(page.locator('main')).toBeFocused();
+        const appearance = page.getByRole('radio', { name: 'Carbon' });
+        await appearance.focus();
+        await offline();
+        pending[0]!();
+        await expect.poll(() => pending.length).toBe(2);
+        await expect(activity).toBeHidden();
+        await expect(appearance).toBeFocused();
+        pending[1]!();
+        await expect(activity).toBeVisible();
+        await expect(appearance).toBeFocused();
+      } finally {
+        for (const resume of pending) resume();
+        await page.unroute(pattern);
+      }
+    } else {
+      const checked = page.waitForResponse(
+        (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+      );
+      await offline();
+      await checked;
+    }
+    await expect(activity).toBeVisible();
     const rows = page.locator('ol li');
     await expect(rows).toHaveCount(50);
     if (!audit) console.log('M182 page', width, await rows.count(), bytes);

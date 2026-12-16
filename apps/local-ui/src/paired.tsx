@@ -269,7 +269,12 @@ export function Paired() {
     const changed = () => {
       if (!trusted()) hide();
     };
-    const offline = () => scope.current?.offline();
+    const offline = () => {
+      if (!scope.current) return clear();
+      const displaced = panel.current?.contains(document.activeElement);
+      scope.current.offline();
+      if (displaced) main.current?.focus();
+    };
     const workers = navigator.serviceWorker;
     document.addEventListener('visibilitychange', changed);
     document.addEventListener('freeze', hide);
