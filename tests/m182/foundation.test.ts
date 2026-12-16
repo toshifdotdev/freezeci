@@ -234,6 +234,8 @@ it('E0 validates locally first, confirms one normalized preview and consumes it 
   const reply = await ui.validate();
   reply.values.theme = 'Frost';
   const save = ui.save();
+  expect(() => ui.preview(values)).toThrow(Refused);
+  expect(() => ui.select('overview')).toThrow(Refused);
   await expect(ui.validate()).rejects.toMatchObject({ status: 429 });
   expect(() => ui.discard()).toThrow(Refused);
   release();
@@ -246,6 +248,10 @@ it('E0 validates locally first, confirms one normalized preview and consumes it 
   expect(context.hint).toHaveBeenCalledExactlyOnceWith();
   await expect(ui.save()).rejects.toMatchObject({ status: 409 });
   expect((await ui.preferences()).outcome).toBe('current');
+  await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
+  ui.dispose();
+  ui.invalidate('changed');
+  expect(ui.matches(cap)).toBe(false);
 });
 it('E0 retains conflicting drafts across invalidation without sharing payloads', async () => {
   const { ui, draft, client, values } = fixture();
@@ -264,6 +270,16 @@ it('E0 retains conflicting drafts across invalidation without sharing payloads',
   expect(client.save).not.toHaveBeenCalled();
   ui.discard();
   await draft();
+  const other = fixture();
+  await other.draft();
+  other.client.validate.mockImplementationOnce(async (_, input) => ({
+    ...input,
+    changed: ['density'],
+    validation: 'a'.repeat(64),
+  }));
+  await expect(other.ui.validate()).rejects.toMatchObject({ status: 0 });
+  expect(other.context.lost).toHaveBeenCalledOnce();
+  expect(other.client.save).not.toHaveBeenCalled();
   client.validate.mockResolvedValueOnce({ revision: 'z', changed: [], values, validation: 'x' });
   await expect(ui.validate()).rejects.toMatchObject({ status: 0 });
   expect(() => ui.current()).toThrow(Refused);
@@ -279,6 +295,9 @@ it('E0 compares authoritative state after lost or interrupted save without repla
     await ui.projects();
     expect(ui.failure('feature')).toBe('unknown-write');
     expect(() => ui.discard()).toThrow(Refused);
+    expect(() => ui.preview(values)).toThrow(Refused);
+    expect(() => ui.select('overview')).toThrow(Refused);
+    await expect(ui.validate()).rejects.toMatchObject({ status: 409 });
     await expect(ui.save()).rejects.toMatchObject({ status: 409 });
     client.preferences.mockResolvedValueOnce(matches ? { ...current, values } : current);
     expect((await ui.preferences()).outcome).toBe(matches ? 'matches' : 'different');

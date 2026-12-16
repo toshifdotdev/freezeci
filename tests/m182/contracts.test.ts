@@ -160,6 +160,7 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
     expect(() => browser.decode(raw(invalid), 16384)).toThrow();
   }
   expect(() => browser.decode(Uint8Array.of(255), 2)).toThrow();
+  expect(() => browser.parse('toString' as keyof Wire, raw('{}'), 1024)).toThrow('invalid');
   const local = { ...vectors.Version, build: browser.descriptor.build };
   for (const spelling of ['challenge', 'chall\\u0065nge']) {
     const duplicate = raw(

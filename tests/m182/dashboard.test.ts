@@ -411,4 +411,7 @@ it('E0 binds the foreground and live gate at preference commit time', async () =
     await expect(h.api.preferences(gate, state.revision)).rejects.toMatchObject({ status: 401 });
   h.trusted(false);
   await expect(h.api.preferences(h.gate, state.revision)).rejects.toMatchObject({ status: 401 });
+  h.trusted(true);
+  await h.api.close();
+  await expect(h.api.preferences(h.gate, state.revision)).rejects.toMatchObject({ status: 401 });
 });

@@ -131,8 +131,12 @@ it('E0 scopes display and overview services to the paired tab and releases hint 
   const { ui, port, caps } = create();
   try {
     expect(() => ui.access()).toThrow(wire.Refused);
+    ui.offline();
+    expect(port.renew).not.toHaveBeenCalled();
     await ui.pair('synthetic');
     ui.offline();
+    ui.offline();
+    expect(ui.alive(caps.epoch)).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(port.renew).toHaveBeenCalledTimes(2);
     const first = ui.access();
@@ -143,10 +147,19 @@ it('E0 scopes display and overview services to the paired tab and releases hint 
     port.renew.mockResolvedValueOnce({ ...caps, reason: 'hold', canPin: false });
     await vi.advanceTimersByTimeAsync(1600);
     expect(close).toHaveBeenCalledOnce();
+    await ui.plan(null);
+    expect(port.preview).not.toHaveBeenCalled();
     expect(() => first.current()).toThrow(wire.Refused);
     expect(ui.access()).not.toBe(first);
     await ui.close();
     expect(close).toHaveBeenCalledTimes(2);
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const isolated = create();
+    await isolated.ui.pair('synthetic');
+    const workspace = isolated.ui.access();
+    expect(workspace.current()).toBe('C02');
+    isolated.ui.stop();
+    expect(() => workspace.current()).toThrow(wire.Refused);
     const expired = create();
     await expired.ui.pair('synthetic');
     expired.port.ensure.mockImplementation(() => {
@@ -636,6 +649,47 @@ it('Q6 holds preknown identity through a lost reply, missing receipt and an expl
     item.operation,
   ]);
   ui.stop();
+});
+it('E0 discards delayed rotation results after a newer navigation takes ownership', async () => {
+  for (const phase of ['list', 'status']) {
+    const { port, caps, ui, last, received } = create();
+    const selected = row(),
+      fresh = row();
+    port.status.mockResolvedValueOnce(selected);
+    await ui.pair('synthetic');
+    await ui.select(selected.operation);
+    const next = { ...caps, epoch: 'f'.repeat(64) };
+    port.epoch.mockReturnValue(next.epoch);
+    port.renew.mockResolvedValueOnce(next);
+    let release!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    if (phase === 'list')
+      port.list.mockImplementationOnce(async () => {
+        await barrier;
+        return { items: [selected], next: null };
+      });
+    else
+      port.status.mockImplementationOnce(async () => {
+        await barrier;
+        return selected;
+      });
+    await vi.advanceTimersByTimeAsync(1600);
+    expect(port.list).toHaveBeenCalledTimes(2);
+    expect(port.status).toHaveBeenCalledTimes(phase === 'list' ? 1 : 2);
+    port.list.mockResolvedValueOnce({ items: [fresh], next: null });
+    await ui.refresh();
+    const count = received.length;
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(received).toHaveLength(count);
+    expect(last()).toMatchObject({ epoch: next.epoch, selected: null, page: { items: [fresh] } });
+    ui.stop();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
 });
 it('Q4 masks rotated views, ignores late reads and fails closed on lease renewal denial', async () => {
   const { port, caps, ui, mask, last, reset, received } = create();

@@ -545,6 +545,8 @@ it('E0 correlates scope, epoch and presentation replies and reserves one nonce f
   t.send(overview);
   expect(await t.api.overview(scope)).toEqual(overview);
   await refused(t.api.overview(key(123)));
+  t.send({ ...project, scope: key(123) });
+  await refused(t.api.projects(scope));
   t.send({ ...project, epoch: key(9) });
   await refused(t.api.projects(scope));
   t.send(prefs);
@@ -570,8 +572,14 @@ it('E0 rejects duplicate or oversized nonce leases and mismatched save replies',
     await refused(t.api.renew([]));
   }
   const prefs = appearance();
-  t.send(prefs);
-  await refused(
-    t.api.save(cap.target, { revision: prefs.revision, values: prefs.values, validation: key(7) }),
-  );
+  const draft = { revision: prefs.revision, values: prefs.values, validation: key(7) };
+  for (const reply of [
+    { ...prefs, revision: key(8) },
+    { ...prefs, source: 'saved' },
+    { ...prefs, source: 'saved', revision: key(8), values: { ...prefs.values, theme: 'Frost' } },
+  ]) {
+    t.send(reply);
+    await refused(t.api.save(cap.target, draft));
+  }
+  expect(t.writes).toEqual(cap.nonces.slice(0, 3));
 });

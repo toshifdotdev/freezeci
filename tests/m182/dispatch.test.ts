@@ -1140,6 +1140,24 @@ it('E0 authenticates durable actor-specific display bytes and fences concurrent 
   } finally {
     capacity.mockRestore();
   }
+  const read = space.bytes;
+  let corrupted = false;
+  const stage = vi.spyOn(space, 'bytes').mockImplementation((file, limit) => {
+    const bytes = read(file, limit);
+    if (!file.endsWith('.presentation-partial')) return bytes;
+    corrupted = true;
+    return bytes.subarray(1);
+  });
+  try {
+    await expect(native.preferences(revision, yes, next)).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    expect(corrupted).toBe(true);
+    expect(readRecord(path)).toEqual(original);
+    expect(readdirSync(store.home).filter((n) => n.endsWith('.presentation-partial'))).toEqual([]);
+  } finally {
+    stage.mockRestore();
+  }
   const lock = sql(join(store.home, 'gate.sqlite'), 'write');
   try {
     lock.exec('BEGIN EXCLUSIVE');
@@ -1159,6 +1177,16 @@ it('E0 authenticates durable actor-specific display bytes and fences concurrent 
   expect(readRecord(path)).toEqual(original);
   expect((await native.preferences(revision, yes, next)).values).toEqual(prefs.values);
   expect(await audit()).toEqual(before);
+  const latest = readRecord(path);
+  const invalid = sql(join(store.home, 'gate.sqlite'), 'write');
+  try {
+    invalid.exec('UPDATE gate SET id=2');
+    await expect(get()).rejects.toMatchObject({ reason: 'catalog' });
+    expect(readRecord(path)).toEqual(latest);
+  } finally {
+    invalid.exec('UPDATE gate SET id=1');
+    invalid.close();
+  }
 });
 it('E0 preserves damaged, linked and incompatible display records, never silently resetting a revision', async () => {
   const { store, native, before } = await create();
@@ -1206,17 +1234,22 @@ it('E0 denies a second actor and preserves a correctly signed future schema in p
     expect(() => presentation(s, 'b'.repeat(64), ok)).toThrow(
       expect.objectContaining({ reason: 'corrupt' }),
     );
-    const future = Buffer.from(JSON.stringify({ ...saved, schema: 'freezeci.presentation/2' }));
-    const proof = signature(
-      s.ring.ledger.private,
-      Buffer.concat([Buffer.from('freezeci.presentation/1\0' + actor + '\0'), future]),
-    );
-    const record = Buffer.concat([Buffer.from(proof, 'hex'), future]);
-    writeRecord(path, record);
-    expect(() =>
-      presentation(s, actor, ok, { revision: saved.revision, values: prior.values }),
-    ).toThrow(expect.objectContaining({ reason: 'conflict' }));
-    expect(readRecord(path)).toEqual(record);
+    for (const future of [
+      Buffer.from(JSON.stringify({ ...saved, schema: 'freezeci.presentation/2' })),
+      Buffer.from(JSON.stringify({ ...saved, source: 'defaults' })),
+      Buffer.from(JSON.stringify(saved) + ' '),
+    ]) {
+      const proof = signature(
+        s.ring.ledger.private,
+        Buffer.concat([Buffer.from('freezeci.presentation/1\0' + actor + '\0'), future]),
+      );
+      const record = Buffer.concat([Buffer.from(proof, 'hex'), future]);
+      writeRecord(path, record);
+      expect(() =>
+        presentation(s, actor, ok, { revision: saved.revision, values: prior.values }),
+      ).toThrow(expect.objectContaining({ reason: 'conflict' }));
+      expect(readRecord(path)).toEqual(record);
+    }
   });
 });
 

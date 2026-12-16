@@ -620,6 +620,16 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
     activity: { observed: 50, more: true },
   });
   expect(overview.raw).not.toMatch(/Bearer|127\.0|CANARY|token|path|hostname/);
+  const ready = await fixture.api.check();
+  const hold = vi.spyOn(fixture.api, 'check').mockResolvedValue({ ...ready, reason: 'hold' });
+  try {
+    expect(dto.Overview.parse(JSON.parse((await get('overview')).raw))).toMatchObject({
+      health: 'unavailable',
+      reason: 'hold',
+    });
+  } finally {
+    hold.mockRestore();
+  }
   const prefs = async () => dto.Preferences.parse(JSON.parse((await get('preferences')).raw));
   const initial = await prefs();
   const draft: Wire['Draft'] = {
@@ -676,10 +686,27 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
   expect((await write(draft)).status).toBe(409);
   second = await grants(b, other);
   expect(second.target).not.toBe(first.target);
-  fixture.advance();
-  expect((await get('overview')).status).toBe(409);
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const list = fixture.api.list;
+  const block = vi.spyOn(fixture.api, 'list').mockImplementationOnce(async (...args) => {
+    await waiting;
+    return list(...args);
+  });
   const old = first.target;
-  first = await grants(a);
+  const late = get('overview');
+  try {
+    await vi.waitFor(() => expect(block).toHaveBeenCalledOnce());
+    fixture.advance();
+    expect((await get('overview')).status).toBe(409);
+    first = await grants(a);
+  } finally {
+    release();
+    block.mockRestore();
+  }
+  expect((await late).status).toBe(409);
   expect((await get('preferences', old)).status).toBe(404);
   expect(await prefs()).toEqual(stored);
 });
