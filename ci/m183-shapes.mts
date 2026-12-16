@@ -42,9 +42,10 @@ export function validateActions(actions: readonly string[]): void {
 const css = `
 * { box-sizing: border-box }
 body { margin: 0; color: #172b48; background: #eef3fa; text-align: center }
-h1 { margin: 0; font: bold 32px/90px sans-serif }
-main { display: flex; justify-content: center; gap: 48px }
-button { display: block; width: 224px; height: 156px; padding: 0; border: 2px solid #72859f;
+h1 { margin: 0; height: 90px; font: bold 32px/90px sans-serif }
+main { display: grid; grid-template-columns: 224px 224px; justify-content: center; gap: 48px }
+button { display: block; width: 224px; height: 156px; margin: 0; padding: 0; border: 2px solid #72859f;
+  appearance: none; outline: 0 solid transparent;
   border-radius: 12px; background: white; color: inherit; font: bold 24px/32px sans-serif }
 button:focus { outline: 4px solid #173a99; outline-offset: 4px }
 button::before { content: ""; display: block; width: 68px; height: 68px; margin: 0 auto 14px }
@@ -120,30 +121,25 @@ async function capture(page: Page, steps: Step[]) {
         const placed = (id: string, left: number) => {
           const button = document.getElementById(id)!;
           const rect = button.getBoundingClientRect();
-          return (
-            rect.x === left &&
-            rect.y === 90 &&
-            rect.width === 224 &&
-            rect.height === 156 &&
-            document.elementFromPoint(left + 112, 168) === button &&
-            getComputedStyle(button).outlineWidth === (id === active ? '4px' : '0px')
-          );
+          if (rect.width !== 224 || rect.height !== 156) return 'size';
+          if (rect.x !== left) return 'horizontal';
+          if (rect.y !== 90) return 'vertical';
+          if (document.elementFromPoint(left + 112, 168) !== button) return 'hit';
+          if (getComputedStyle(button).outlineWidth !== (id === active ? '4px' : '0px'))
+            return 'outline';
+          return undefined;
         };
-        return document.documentElement.outerHTML !== html
-          ? 'markup'
-          : !document.hasFocus() ||
-              document.activeElement !== (active ? document.getElementById(active) : document.body)
-            ? 'focus'
-            : innerWidth === 640 &&
-                innerHeight === 360 &&
-                devicePixelRatio === 1 &&
-                !scrollX &&
-                !scrollY &&
-                !document.getAnimations().length &&
-                placed('circle', 72) &&
-                placed('square', 344)
-              ? 'valid'
-              : 'geometry';
+        if (document.documentElement.outerHTML !== html) return 'markup';
+        if (
+          !document.hasFocus() ||
+          document.activeElement !== (active ? document.getElementById(active) : document.body)
+        )
+          return 'focus';
+        if (innerWidth !== 640 || innerHeight !== 360 || devicePixelRatio !== 1) return 'viewport';
+        if (scrollX || scrollY) return 'scroll';
+        if (document.getAnimations().length) return 'animation';
+        if (getComputedStyle(document.querySelector('main')!).display !== 'grid') return 'cascade';
+        return placed('circle', 72) ?? placed('square', 344) ?? 'valid';
       },
       { html: fixture(counts.circle, counts.square), active: focus },
     );

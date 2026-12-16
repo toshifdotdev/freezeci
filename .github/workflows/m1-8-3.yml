@@ -226,7 +226,7 @@ jobs:
             PLAYWRIGHT_BROWSERS_PATH="$work/browsers" \
             "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-rehearse.mts" \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK"); then
-            if [[ "$result" =~ ^reject\ (identity|reservation|actions|plan|launch|context|document|page|markup|focus|geometry|events|input|snapshot|close|boundary|png|packet|negatives|partial|complete)$ ]]; then
+            if [[ "$result" =~ ^reject\ (identity|reservation|actions|plan|launch|context|document|page|markup|focus|viewport|scroll|animation|cascade|size|horizontal|vertical|hit|outline|events|input|snapshot|close|boundary|png|packet|negatives|partial|complete)$ ]]; then
               echo "M183 frames rejected ${BASH_REMATCH[1]}"
             else
               echo 'M183 frames rejected launcher'
