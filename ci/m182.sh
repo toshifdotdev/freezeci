@@ -128,6 +128,10 @@ case "$1" in
     check paired pnpm m182:browser
     if [[ "$workflow" = .github/workflows/m1-8-3.yml ]]; then
       check gallery node ci/m183-styles.mts --gallery
+      # Full suites exercise this same bundle during aggregate coverage.
+      if [[ "$FREEZECI_M182_TIER" = browser && ! -e "$work/suites.json" ]]; then
+        check controls node ci/m182-coverage.mts --controls
+      fi
     fi
     ;;
   live)

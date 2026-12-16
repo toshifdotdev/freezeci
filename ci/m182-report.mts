@@ -80,6 +80,8 @@ for (const source of lines) {
     /^M183 (?:index [a-f0-9]{64}|gaps(?: \d{1,3}){1,24}|observation [a-f0-9]{64})$/.test(line)
   )
     counters.push(line);
+  if (label === 'controls' && /^M183 controls (?:hooks|ui) \d{1,5} \d{1,5}$/.test(line))
+    counters.push(line);
   if (
     (label === 'styles' || label === 'gallery') &&
     /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|narrow|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
@@ -212,6 +214,10 @@ try {
       once(/^M183 inventory ui 295 191 183 3$/, 2);
       once(/^M183 nested order 1 12 354$/);
       once(/^M183 nested order 2 12 354$/);
+    }
+    if (label === 'controls') {
+      once(/^M183 controls hooks /);
+      once(/^M183 controls ui /);
     }
     if (label === 'gallery') {
       once(/^M183 styles summary 1 0$/);

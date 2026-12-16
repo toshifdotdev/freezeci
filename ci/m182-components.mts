@@ -186,7 +186,10 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(activity).toBeVisible();
           const local = page.locator('.connection-strip');
           await expect(local).toContainText('Local host paired');
-          await expect(local).toContainText('Browser reports online');
+          // The runner namespace is offline even when loopback works.
+          const actual = await page.evaluate(() => navigator.onLine);
+          const hint = (online: boolean) => 'Browser reports ' + (online ? 'online' : 'offline');
+          await expect(local).toContainText(hint(actual));
           const main = page.locator('main');
           const appearance = page.getByRole('radio', { name: 'Carbon' });
           for (const inside of [true, false]) {
@@ -196,6 +199,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             );
             // Observe the synchronous mask before any host response can re-render.
             const masked = await page.evaluate(() => {
+              Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
               window.dispatchEvent(new Event('offline'));
               return document.querySelector('main > div')?.hasAttribute('hidden');
             });
@@ -203,6 +207,17 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             await checked;
             await expect(activity).toBeVisible();
             await expect(inside ? main : appearance).toBeFocused();
+            await expect(local).toContainText(hint(false));
+            await page.evaluate(() => {
+              Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
+              window.dispatchEvent(new Event('online'));
+            });
+            await expect(local).toContainText(hint(true));
+            await page.evaluate(() => {
+              Reflect.deleteProperty(navigator, 'onLine');
+              window.dispatchEvent(new Event('online'));
+            });
+            await expect(local).toContainText(hint(actual));
             assert.equal(host.ids().length, 1);
             assert.deepEqual(fixture.requests, []);
           }

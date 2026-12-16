@@ -17,7 +17,13 @@ import { exerciseCompanion } from './m182-companion.mts';
 import { exerciseNative, nativeHits } from './m182-native.mts';
 
 const native = process.argv[2] === '--native';
-assert.deepEqual(process.argv.slice(2), native ? ['--native'] : []);
+const controls = process.argv[2] === '--controls';
+assert.deepEqual(process.argv.slice(2), native ? ['--native'] : controls ? ['--controls'] : []);
+if (controls)
+  assert(
+    process.env.FREEZECI_M182_TIER === 'browser' &&
+      process.env.GITHUB_WORKFLOW_REF?.endsWith('/m1-8-3.yml@refs/heads/main'),
+  );
 if (native)
   assert(process.env.FREEZECI_M182_TIER === 'live' && process.env.FREEZECI_M182_LIVE === 'true');
 
@@ -59,7 +65,7 @@ assert.deepEqual(
     .filter((x) => x.endsWith('.ts') && !x.endsWith('.d.ts')),
   [sdk],
 );
-const dir = resolve(native ? '.m18/native' : '.m18/measure');
+const dir = resolve(native ? '.m18/native' : controls ? '.m18/controls' : '.m18/measure');
 mkdirSync(dir, { mode: 0o700 });
 assert.equal(realpathSync(dir), dir);
 const recording = join(dir, 'observations');
@@ -312,6 +318,29 @@ assert.equal(
   process.env.GITHUB_SHA,
 );
 execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files, sdk]);
+// The screen tier has no native inputs. Exercise only the real component bundle
+// and report its own two branch floors, never an aggregate qualification.
+if (controls) {
+  for (const name of files) {
+    if (!name.startsWith('frontend/') && !name.startsWith('packages/contracts/')) continue;
+    assert.equal(realpathSync(name), resolve(name));
+    browser.set(resolve(name), transform(name, readFileSync(name, 'utf8')));
+  }
+  const { exercise } = await import('./m182-components.mts');
+  const hits = await exercise(browser, counter);
+  for (const id of hits) assert(Number.isInteger(id) && id >= 0 && id < probes.length);
+  let failed = 0;
+  for (const [group, minimum] of Object.entries({ hooks: 85, ui: 80 })) {
+    const sites = probes.flatMap((probe, i) =>
+      probe.kind === 'branch' && input[group]!.includes(probe.file) ? [i] : [],
+    );
+    const covered = sites.filter((id) => hits.has(id)).length;
+    console.log('M183 controls', group, covered, sites.length);
+    if (!sites.length || covered * 100 < minimum * sites.length) failed++;
+  }
+  assert.equal(failed, 0);
+  process.exit(0);
+}
 const count = () => probes.length;
 const manifest = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
 const runner = resolve('node_modules/.bin/vitest');
