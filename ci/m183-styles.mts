@@ -523,24 +523,9 @@ async function exercise(
       await probe.coverage.startCSSCoverage({ resetOnNavigation: false });
       await probe.goto(host.origin);
       if (kind === 'compat') await probe.getByRole('separator').waitFor();
-      if (kind === 'gallery') await probe.evaluate(axe.source);
       for (const name of ['Carbon', 'Frost', 'System']) {
         await probe.locator('label').filter({ hasText: name }).click();
         await expect(probe.locator('.compat')).toHaveAttribute('data-palette', name);
-        if (kind === 'gallery') {
-          const violations = await probe.evaluate(async () => {
-            const engine = Reflect.get(window, 'axe') as Pick<typeof axe, 'run'>;
-            const result = await engine.run(document, {
-              runOnly: {
-                type: 'tag',
-                values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
-              },
-            });
-            return result.violations.length;
-          });
-          assert.equal(violations, 0);
-          audits++;
-        }
       }
       const primary = probe.locator('button.action').first();
       await primary.focus();
@@ -552,7 +537,9 @@ async function exercise(
       if (kind === 'compat') {
         await probe.getByRole('dialog').waitFor();
         await probe.keyboard.press('Escape');
-        await probe.getByRole('dialog').waitFor({ state: 'detached' });
+        // Escape hides the native role before the close handler unmounts the component.
+        await probe.locator('dialog').waitFor({ state: 'detached' });
+        await expect(primary).toBeFocused();
       }
       await primary.press('Enter');
       if (kind === 'compat') {
@@ -592,6 +579,36 @@ async function exercise(
         const id = sha(entry.text);
         assert(bodies.has(id));
         coverage.set(id, [...(coverage.get(id) ?? []), ...entry.ranges]);
+      }
+      if (kind === 'gallery') {
+        // Keep axe out of the coverage population, including its own temporary styles.
+        const audit = await guarded(instrumented);
+        await audit.goto(host.origin);
+        await audit.evaluate(axe.source);
+        for (const name of ['Carbon', 'Frost', 'System']) {
+          await audit.locator('label').filter({ hasText: name }).click();
+          await expect(audit.locator('.compat')).toHaveAttribute('data-palette', name);
+          // Scan the settled palette once. A live transition needs separate contrast review.
+          await painted(audit);
+          await audit.waitForFunction(() =>
+            Array.from(document.querySelectorAll('button')).every((button) =>
+              button.getAnimations().every((a) => !(a instanceof CSSTransition)),
+            ),
+          );
+          const violations = await audit.evaluate(async () => {
+            const engine = Reflect.get(window, 'axe') as Pick<typeof axe, 'run'>;
+            const result = await engine.run(document, {
+              runOnly: {
+                type: 'tag',
+                values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
+              },
+            });
+            return result.violations.length;
+          });
+          assert.equal(violations, 0);
+          audits++;
+        }
+        assert.equal(await audit.locator('html').getAttribute('data-fault'), null);
       }
     } finally {
       try {
