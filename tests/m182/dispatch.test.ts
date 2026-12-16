@@ -1,3 +1,4 @@
+import * as space from '../../packages/storage-local/src/files.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { success, failure } from '../../packages/local/src/outcomes.ts';
@@ -6,14 +7,29 @@ import { update } from '../../packages/storage-local/src/catalog.ts';
 import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
 import * as Evidence from '../../packages/storage-local/src/evidence.ts';
 import { afterEach, it, expect, vi } from 'vitest';
-import { mkdtempSync, existsSync, rmSync } from 'node:fs';
+import {
+  mkdtempSync,
+  existsSync,
+  rmSync,
+  readFileSync as readRecord,
+  writeFileSync as writeRecord,
+  linkSync,
+  unlinkSync as unlinkRecord,
+  symlinkSync,
+  chmodSync,
+  readdirSync,
+} from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { activity, events, recovery } from '../../packages/storage-local/src/developer/views.ts';
 import { initialize } from '../../packages/storage-local/src/index.ts';
 import { openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
-import { transaction } from '../../packages/storage-local/src/database.ts';
+import { projectSnapshot } from '../../packages/storage-local/src/ledger.ts';
+import { signature } from '../../packages/storage-local/src/keys.ts';
+import { presentation } from '../../packages/storage-local/src/developer/presentation.ts';
+import { sql, transaction } from '../../packages/storage-local/src/database.ts';
 import {
   get,
   put,
@@ -1081,4 +1097,169 @@ it('Q5 rechecks the pin deadline before starting and after measuring available s
   await ticket.withdraw();
   expect((await native.read(id)).status.state).toBe('abandoned');
   expect(await audit()).toEqual(before);
+});
+
+it('E0 authenticates durable actor-specific display bytes and fences concurrent updates without evidence writes', async () => {
+  const { store, native, audit, open, before } = await create();
+  const { revision } = await native.check();
+  const path = join(store.home, 'presentation.v1');
+  const yes = () => true;
+  const get = () => native.preferences(revision, yes);
+  const prefs = await get();
+  expect(prefs.source).toBe('defaults');
+  expect(existsSync(path)).toBe(false);
+  const draft = {
+    revision: prefs.revision,
+    values: { ...prefs.values, theme: 'Frost' as const, text: '112.5' as const },
+  };
+  const other = await open();
+  const both = await Promise.allSettled([
+    native.preferences(revision, yes, draft),
+    other.preferences(revision, yes, draft),
+  ]);
+  expect(both.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
+  expect(both.find((r) => r.status === 'rejected')).toMatchObject({
+    reason: { reason: 'conflict' },
+  });
+  const saved = await get();
+  expect(saved).toMatchObject({ source: 'saved', values: draft.values });
+  expect(await (await open()).preferences(revision, yes)).toEqual(saved);
+  const original = readRecord(path);
+  const second = await create();
+  writeRecord(join(second.store.home, 'presentation.v1'), original, { mode: 0o600 });
+  await expect(second.native.preferences(second.before.head, yes)).rejects.toMatchObject({
+    reason: 'corrupt',
+  });
+  const next = { revision: saved.revision, values: prefs.values };
+  const capacity = vi.spyOn(space, 'free').mockReturnValue(0);
+  try {
+    await expect(native.preferences(revision, yes, next)).rejects.toMatchObject({
+      reason: 'reserve',
+    });
+    expect(readRecord(path)).toEqual(original);
+  } finally {
+    capacity.mockRestore();
+  }
+  const lock = sql(join(store.home, 'gate.sqlite'), 'write');
+  try {
+    lock.exec('BEGIN EXCLUSIVE');
+    await expect(native.preferences(revision, yes, next)).rejects.toMatchObject({ reason: 'busy' });
+  } finally {
+    lock.close();
+  }
+  await expect(native.preferences('a'.repeat(64), yes, next)).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  let times = 0;
+  await expect(native.preferences(revision, () => ++times < 2, next)).rejects.toMatchObject({
+    reason: 'revoked',
+  });
+  expect(times).toBe(2);
+  expect(readdirSync(store.home).filter((n) => n.endsWith('presentation-partial'))).toEqual([]);
+  expect(readRecord(path)).toEqual(original);
+  expect((await native.preferences(revision, yes, next)).values).toEqual(prefs.values);
+  expect(await audit()).toEqual(before);
+});
+it('E0 preserves damaged, linked and incompatible display records, never silently resetting a revision', async () => {
+  const { store, native, before } = await create();
+  const path = join(store.home, 'presentation.v1'),
+    link = path + '.link';
+  const get = () => native.preferences(before.head, () => true);
+  const initial = await get();
+  const save = () =>
+    native.preferences(before.head, () => true, {
+      values: initial.values,
+      revision: initial.revision,
+    });
+  await save();
+  const original = readRecord(path);
+  for (const raw of [
+    original.subarray(0, 59),
+    Buffer.concat([original, Buffer.from(' ')]),
+    Buffer.alloc(8193),
+  ]) {
+    writeRecord(path, raw);
+    await expect(get()).rejects.toMatchObject({ reason: 'corrupt' });
+    await expect(save()).rejects.toMatchObject({ reason: 'corrupt' });
+    expect(readRecord(path)).toEqual(raw);
+  }
+  writeRecord(path, original);
+  chmodSync(path, 0o644);
+  await expect(get()).rejects.toMatchObject({ reason: 'unsafe' });
+  chmodSync(path, 0o600);
+  linkSync(path, link);
+  await expect(save()).rejects.toMatchObject({ reason: 'unsafe' });
+  unlinkRecord(path);
+  symlinkSync(link, path);
+  await expect(get()).rejects.toMatchObject({ reason: 'unsafe' });
+  expect(readRecord(link)).toEqual(original);
+});
+
+it('E0 denies a second actor and preserves a correctly signed future schema in place', async () => {
+  const { store } = await create();
+  const path = join(store.home, 'presentation.v1');
+  await projectSnapshot(store.home, store.provider, (s) => {
+    const actor = 'a'.repeat(64),
+      ok = () => true;
+    const prior = presentation(s, actor, ok);
+    const saved = presentation(s, actor, ok, { revision: prior.revision, values: prior.values });
+    expect(() => presentation(s, 'b'.repeat(64), ok)).toThrow(
+      expect.objectContaining({ reason: 'corrupt' }),
+    );
+    const future = Buffer.from(JSON.stringify({ ...saved, schema: 'freezeci.presentation/2' }));
+    const proof = signature(
+      s.ring.ledger.private,
+      Buffer.concat([Buffer.from('freezeci.presentation/1\0' + actor + '\0'), future]),
+    );
+    const record = Buffer.concat([Buffer.from(proof, 'hex'), future]);
+    writeRecord(path, record);
+    expect(() =>
+      presentation(s, actor, ok, { revision: saved.revision, values: prior.values }),
+    ).toThrow(expect.objectContaining({ reason: 'conflict' }));
+    expect(readRecord(path)).toEqual(record);
+  });
+});
+
+it('E0 observes whole records across abrupt termination on either side of publication', () => {
+  for (const cut of ['before', 'after']) {
+    const dir = mkdtempSync(join(tmpdir(), 'm182-boundary-'));
+    dirs.push(dir);
+    const home = join(dir, 'vault');
+    const child = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `
+ import {initialize} from './packages/storage-local/dist/index.js';
+ import {presentation} from './packages/storage-local/dist/developer/presentation.js';
+ import {projectSnapshot} from './packages/storage-local/dist/ledger.js';
+ import {writeSync} from 'node:fs';
+ const [root,cut]=process.argv.slice(1);
+ await initialize({home:root,provider:'disposable'},async()=>true);
+ await projectSnapshot(root,'disposable',s=>{
+ const actor='a'.repeat(64),ok=()=>true;
+ const prefs=presentation(s,actor,ok);
+ const old=presentation(s,actor,ok,{revision:prefs.revision,values:prefs.values});
+ let i=0;
+ const stop=()=>{writeSync(1,cut);process.kill(process.pid,'SIGKILL')};
+ const guard=()=>{if(++i===2&&cut==='before')stop()};
+ presentation(s,actor,guard,{revision:old.revision,values:{...old.values,theme:'Frost'}});
+ if(cut==='after'&&presentation(s,actor,ok).values.theme==='Frost')stop()
+ })
+ `,
+        home,
+        cut,
+      ],
+      { timeout: 10000, encoding: 'utf8' },
+    );
+    expect(child.signal).toBe('SIGKILL');
+    expect(child.stdout).toBe(cut);
+    const persisted = readRecord(join(home, 'presentation.v1'));
+    const result = JSON.parse(persisted.subarray(64).toString());
+    expect(result.values.theme).toBe(cut === 'before' ? 'System' : 'Frost');
+    expect(readdirSync(home).filter((n) => n.endsWith('.presentation-partial'))).toHaveLength(
+      cut === 'before' ? 1 : 0,
+    );
+  }
 });

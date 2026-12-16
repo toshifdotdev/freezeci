@@ -85,7 +85,7 @@ function emit(dir: string, descriptor: Identity) {
   const codec = './wire/local-web/v1/codec.js';
   write(
     join(dir, 'descriptor.js'),
-    `export {accepts,decode,instruction,reasons,transcript} from '${codec}';
+    `export {accepts,decode,instruction,reasons,responseLimit,transcript} from '${codec}';
 import {bindWire} from '${codec}';
 import {versionLimit} from './limit.js';
 export const descriptor=${JSON.stringify(descriptor)};
@@ -95,7 +95,7 @@ export const {parse,encode,negotiate}=bindWire(descriptor,versionLimit);
   );
   write(
     join(dir, 'descriptor.d.ts'),
-    `export {accepts,decode,instruction,reasons,transcript,type Shape} from '${codec}';
+    `export {accepts,decode,instruction,reasons,responseLimit,transcript,type Shape} from '${codec}';
 import type {components} from './protocol.js';
 import type {Shape} from '${codec}';
 export type Wire=components['schemas'];
@@ -271,6 +271,7 @@ async function checked(descriptor: Identity, publish: boolean) {
           'operations',
           'parse',
           'reasons',
+          'responseLimit',
           'transcript',
         ]);
         consumer(dirname(folder), folder === other);

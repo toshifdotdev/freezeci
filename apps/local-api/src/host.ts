@@ -61,7 +61,12 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
     };
     if (method === 'POST') router.post(controller);
     else if (method === 'DELETE') router.delete(controller);
-    else router.get(controller);
+    else if (method === 'GET') router.get(controller);
+    else if (method === 'PUT') router.put(controller);
+    else {
+      const unsupported: never = method;
+      throw Error(unsupported);
+    }
   }
   app.use((_req, res) => problem(res, new Boundary(404, 'route')));
   app.use(

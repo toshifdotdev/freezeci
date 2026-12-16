@@ -29,6 +29,7 @@
     "packages/storage-local/src/capture/profile.ts",
     "packages/storage-local/src/developer/dispatch.ts",
     "packages/storage-local/src/developer/plans.ts",
+    "packages/storage-local/src/developer/presentation.ts",
     "packages/storage-local/src/developer/records.ts",
     "packages/storage-local/src/developer/views.ts",
     "packages/storage-local/src/exchange/journal.ts",

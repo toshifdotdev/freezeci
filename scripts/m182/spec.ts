@@ -17,6 +17,11 @@ export const operations = [
   ['exchange', 'post', 'session/exchange', 'Exchange', 'Session', 200],
   ['close', 'delete', 'session', null, null, 204],
   ['capabilities', 'get', 'capabilities', null, 'Capabilities', 200],
+  ['projects', 'get', 'projects', null, 'Projects', 200],
+  ['overview', 'get', 'overview', null, 'Overview', 200],
+  ['preferences', 'get', 'preferences', null, 'Preferences', 200],
+  ['validate', 'post', 'preferences/validate', 'Draft', 'Diff', 200],
+  ['save', 'put', 'preferences/presentation', 'Save', 'Preferences', 200],
   ['preview', 'post', 'plans', 'Intent', 'Plan', 200],
   ['decision', 'get', 'plans/{id}', null, 'Plan', 200],
   ['submit', 'post', 'operations', 'Submit', 'Status', 202],
@@ -34,6 +39,9 @@ for (const [operationId, method, route, input, output, status] of operations) {
     'X-Freezeci-Revision',
     'X-Freezeci-Request',
     ...(operationId === 'version' ? [] : ['X-Freezeci-Proof']),
+    ...(['projects', 'overview', 'preferences', 'validate', 'save'].includes(operationId)
+      ? ['X-Freezeci-Scope']
+      : []),
     ...(paired && method !== 'get' ? ['X-Freezeci-Nonce'] : []),
   ];
   const optional =
@@ -61,7 +69,13 @@ for (const [operationId, method, route, input, output, status] of operations) {
       ? {
           requestBody: { required: true, content: content(input) },
           'x-max-bytes':
-            operationId === 'exchange' ? 1024 : operationId === 'submit' ? 2048 : 16384,
+            operationId === 'exchange'
+              ? 1024
+              : operationId === 'submit'
+                ? 2048
+                : input === 'Draft' || input === 'Save'
+                  ? 8192
+                  : 16384,
         }
       : {}),
     responses: {

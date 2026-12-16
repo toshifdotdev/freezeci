@@ -54,9 +54,9 @@ const allowed = [
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
-  /^M182 coverage sources 110 \d{1,3} \d{1,3}$/,
+  /^M182 coverage sources 111 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
-  /^M182 coverage rows 109(?: \d{1,6}){8}$/,
+  /^M182 coverage rows 109(?: \d{1,6}){12}$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
   /^M182 memory (?:before|after|controlBefore|controlAfter) [0-2](?: \d{1,12}){7}$/,
   /^M182 memory (?:activity(?: \d{1,6}){4}|operations(?: \d{1,6}){2})$/,
@@ -89,7 +89,7 @@ for (const source of lines) {
     label === 'coverage' &&
     rc !== '0' &&
     gaps.length < 512 &&
-    /^M182 gaps (?:[1-9]\d?|10\d|110)(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
+    /^M182 gaps (?:[1-9]\d?|10\d|11[01])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
   if (line.startsWith('M182 native ') && label !== 'native') continue;
@@ -308,7 +308,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 110 0$/);
+      once(/^M182 coverage gates 111 0$/);
       const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
       assert(Number.isSafeInteger(added) && added >= 70);
       once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));

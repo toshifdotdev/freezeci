@@ -1,6 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { decode, instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
+import {
+  decode,
+  instruction,
+  responseLimit,
+  type reasons,
+} from '@freezeci/contracts/local-web/v1/codec';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { Boundary, deny, type Headers, type Message } from './sessions.js';
 
@@ -12,6 +17,11 @@ export const endpoints = [
   ['exchange', 'POST', 'session/exchange'],
   ['close', 'DELETE', 'session'],
   ['capabilities', 'GET', 'capabilities'],
+  ['projects', 'GET', 'projects'],
+  ['overview', 'GET', 'overview'],
+  ['preferences', 'GET', 'preferences'],
+  ['validate', 'POST', 'preferences/validate'],
+  ['save', 'PUT', 'preferences/presentation'],
   ['preview', 'POST', 'plans'],
   ['decision', 'GET', 'plans/:id'],
   ['submit', 'POST', 'operations'],
@@ -60,8 +70,7 @@ export function send<K extends keyof Wire>(
   status = 200,
 ) {
   const raw = Buffer.from(JSON.stringify(dto[name].parse(value)));
-  const limit =
-    name === 'Version' ? 1024 : name === 'Capabilities' ? 16384 : name === 'Page' ? 262144 : 65536;
+  const limit = responseLimit(name);
   if (raw.length > limit) deny(503, 'projection');
   res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': raw.length });
   res.end(raw);
@@ -110,7 +119,7 @@ export function boundary(req: IncomingMessage, origin: string) {
     if (seen.has(key)) deny(400, 'duplicate');
     seen.add(key);
     if (
-      /^(?:forwarded|x-forwarded.*|x-real-ip|x-original.*|x-rewrite.*|proxy-.*|via|x-http-method.*|x-method.*|cookie|expect|upgrade|te|trailer|transfer-encoding|content-encoding|range|access-control-.*|service-worker)$/.test(
+      /^(?:forwarded|x-forwarded.*|x-real-ip|x-original.*|x-rewrite.*|proxy-.*|via|x-http-method.*|x-method.*|cookie|expect|upgrade|te|trailer|transfer-encoding|content-encoding|range|access-control-.*|service-worker|purpose|sec-purpose|next-router-.*|rsc)$/.test(
         key,
       )
     )
@@ -134,6 +143,7 @@ export function boundary(req: IncomingMessage, origin: string) {
     deny(400, 'alias');
   if (
     method !== 'POST' &&
+    method !== 'PUT' &&
     (h['content-type'] !== undefined ||
       (h['content-length'] !== undefined && (method !== 'DELETE' || h['content-length'] !== '0')))
   )
@@ -178,6 +188,13 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
     views = get('views');
   if (get('contract') !== build.contract || get('revision') !== build.revision) deny(409, 'build');
   if (!uuid.test(request)) deny(400, 'request');
+  const scope = get('scope');
+  if (
+    ['projects', 'overview', 'preferences', 'validate', 'save'].includes(name)
+      ? !hex.test(scope)
+      : req.headers['x-freezeci-scope'] !== undefined
+  )
+    deny(400, 'scope');
   const paired = name !== 'version' && name !== 'exchange';
   const write = paired && req.method !== 'GET';
   const auth = req.headers.authorization;
@@ -199,12 +216,12 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
   for (const key of Object.keys(req.headers))
     if (
       key.startsWith('x-freezeci-') &&
-      !['contract', 'revision', 'request', 'proof', 'nonce', 'cursor', 'views'].includes(
+      !['contract', 'revision', 'request', 'proof', 'nonce', 'cursor', 'views', 'scope'].includes(
         key.slice(11),
       )
     )
       deny(400, 'header');
-  return { request, proof, nonce, cursor, views, bearer: auth?.slice(7) ?? '' };
+  return { request, scope, proof, nonce, cursor, views, bearer: auth?.slice(7) ?? '' };
 }
 export async function message(
   req: IncomingMessage,
@@ -214,10 +231,19 @@ export async function message(
   const method = req.method!,
     path = req.url!;
   const chunks: Buffer[] = [];
-  if (method === 'POST') {
+  if (method === 'POST' || method === 'PUT') {
     const size = req.headers['content-length'];
     if (!size || !/^([1-9][0-9]{0,8})$/.test(size)) deny(400, 'length');
-    if (Number(size) > (name === 'exchange' ? 1024 : name === 'submit' ? 2048 : 16384))
+    if (
+      Number(size) >
+      (name === 'exchange'
+        ? 1024
+        : name === 'submit'
+          ? 2048
+          : name === 'validate' || name === 'save'
+            ? 8192
+            : 16384)
+    )
       deny(413, 'length');
     if (req.headers['content-type'] !== 'application/json') deny(415, 'type');
     let total = 0;
@@ -229,12 +255,13 @@ export async function message(
   }
   return { ...headers, method, path, bytes: Buffer.concat(chunks) };
 }
-export function payload<K extends 'Exchange' | 'Intent' | 'Cancellation' | 'Submit'>(
-  m: Message,
-  key: K,
-): Wire[K] {
+export function payload<
+  K extends 'Exchange' | 'Intent' | 'Cancellation' | 'Submit' | 'Save' | 'Draft',
+>(m: Message, key: K): Wire[K] {
   try {
-    return dto[key].parse(decode(m.bytes, 16384)) as Wire[K];
+    return dto[key].parse(
+      decode(m.bytes, key === 'Save' || key === 'Draft' ? 8192 : 16384),
+    ) as Wire[K];
   } catch {
     return deny(400, 'payload');
   }

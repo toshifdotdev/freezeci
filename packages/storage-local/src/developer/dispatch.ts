@@ -31,6 +31,7 @@ import {
   type OwnerStamp,
 } from './records.js';
 import { projectSnapshot, type Session } from '../ledger.js';
+import { presentation } from './presentation.js';
 import { homePath } from '../files.js';
 
 type Selection = { project: keyof typeof projects; capture: string };
@@ -717,5 +718,23 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       withdraw,
     };
   }
-  return { check, list, read, lookup, prepare };
+  function preferences(
+    revision: string,
+    valid: () => boolean,
+    draft?: Parameters<typeof presentation>[3],
+  ) {
+    return snapshot((s) => {
+      const identity = current(s);
+      return presentation(
+        s,
+        identity.actor,
+        () => {
+          if (!valid()) fail('revoked');
+          if (current(s).owner.revision !== revision) fail('conflict');
+        },
+        draft,
+      );
+    });
+  }
+  return { check, list, read, lookup, prepare, preferences };
 }

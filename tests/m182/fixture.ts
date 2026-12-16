@@ -27,6 +27,7 @@ export function signer(origin: string, challenge: string) {
       nonce?: string;
       cursor?: string;
       views?: string;
+      scope?: string;
       request?: string;
     } = {},
   ): Message => {
@@ -37,6 +38,7 @@ export function signer(origin: string, challenge: string) {
       nonce = '',
       cursor = '',
       views = '',
+      scope = '',
       request = randomUUID(),
     } = options;
     const bytes = Buffer.from(content);
@@ -53,9 +55,21 @@ export function signer(origin: string, challenge: string) {
       nonce,
       cursor,
       views,
+      scope,
     });
     const proof = sign(null, Buffer.from(text), keys.privateKey).toString('hex');
-    return { request, path, method, nonce, cursor, views, bearer: tab?.bearer ?? '', proof, bytes };
+    return {
+      request,
+      scope,
+      path,
+      method,
+      nonce,
+      cursor,
+      views,
+      bearer: tab?.bearer ?? '',
+      proof,
+      bytes,
+    };
   };
   const exchange = (code: string, fields: Partial<Wire['Exchange']> = {}) => {
     const input = { code, challenge, publicKey, build, ...fields };
@@ -67,6 +81,25 @@ export function signer(origin: string, challenge: string) {
   return { message, exchange };
 }
 
+export function appearance(): Wire['Preferences'] {
+  return {
+    schema: 'freezeci.presentation/1',
+    revision: '0'.repeat(64),
+    source: 'defaults',
+    bounds: { minSplit: 25, maxSplit: 75, scales: '100/112.5/125' },
+    values: {
+      theme: 'System',
+      density: 'Comfortable',
+      motion: 'System',
+      text: '100',
+      code: '100',
+      log: '100',
+      layout: 'inspection',
+      split: 65,
+      rail: true,
+    },
+  };
+}
 export function row(): Wire['Status'] {
   const operation = randomUUID();
   return {
@@ -98,7 +131,21 @@ export function sample(items: Wire['Status'][] = [row()]) {
   };
   let plan: Wire['Plan'] | undefined;
   let owner = '';
+  let saved = appearance();
   const api: Dashboard = {
+    async preferences(gate, revision, draft) {
+      if (!gate.valid() || !access) throw new Refusal(401);
+      if (current.revision !== revision || (draft && saved.revision !== draft.revision))
+        throw new Refusal(409);
+      if (draft)
+        saved = {
+          ...saved,
+          values: draft.values,
+          source: 'saved',
+          revision: String(Number(saved.revision) + 1).padStart(64, '0'),
+        };
+      return structuredClone(saved);
+    },
     check: async () => {
       checks++;
       if (!access) throw new Refusal(401);

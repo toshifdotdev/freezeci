@@ -78,6 +78,7 @@ export function usage(root: string, state: State) {
     } else if (key.startsWith('recovery/') && /\.(?:sealed|catalog)$/.test(key)) backup += size;
     else if (
       ![
+        'presentation.v1',
         'catalog.sqlite',
         'receipts.sqlite',
         'gate.sqlite',

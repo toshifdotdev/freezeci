@@ -5,6 +5,7 @@ import { request, type IncomingMessage, type IncomingHttpHeaders } from 'node:ht
 import supertest from 'supertest';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
+import { previewValid } from '../../apps/local-api/src/controller.ts';
 import { start } from '../../apps/local-api/src/host.ts';
 import { boundary, metadata, message, route, endpoints } from '../../apps/local-api/src/routes.ts';
 import { operations } from '../../scripts/m182/spec.ts';
@@ -61,11 +62,12 @@ async function host(port: 0 | 4747 = 0) {
       Origin: origin,
       'X-Freezeci-Request': m.request,
       'X-Freezeci-Proof': m.proof,
+      ...(m.scope ? { 'X-Freezeci-Scope': m.scope } : {}),
       ...(m.nonce ? { 'X-Freezeci-Nonce': m.nonce } : {}),
       ...(m.cursor ? { 'X-Freezeci-Cursor': m.cursor } : {}),
       ...(m.views ? { 'X-Freezeci-Views': m.views } : {}),
       ...(m.bearer ? { Authorization: 'Bearer ' + m.bearer } : {}),
-      ...(m.method === 'POST'
+      ...(m.method === 'POST' || m.method === 'PUT'
         ? { 'Content-Length': String(m.bytes.length), 'Content-Type': 'application/json' }
         : {}),
       ...extra,
@@ -188,7 +190,7 @@ it('Q2 matches the exact method catalogue, with no implicit HEAD, approval or ge
     const id = randomUUID();
     const url = prefix + path.replace(':id', id);
     expect(route(url, verb)).toEqual({ name, id: path.includes(':id') ? id : '' });
-    for (const v of ['HEAD', 'OPTIONS', 'PUT', 'PATCH'])
+    for (const v of ['HEAD', 'OPTIONS', 'PUT', 'PATCH'].filter((method) => method !== verb))
       expect(() => route(url, v)).toThrow(expect.objectContaining({ status: 405, code: 'method' }));
   }
   const { http, fixture, origin, server } = await host();
@@ -586,4 +588,198 @@ it('Q2 refuses mismatched peer, request framing and navigation metadata before p
       expect.objectContaining({ status: 401, code: 'bearer' }),
     );
   }
+});
+
+it('E0 scopes overview and keeps presentation validation and saving separate across tabs', async () => {
+  const { origin, key, call, challenge, server, pair, fixture } = await host();
+  const a = await pair();
+  const other = signer(origin, challenge);
+  const b = dto.Session.parse(JSON.parse((await call(other.exchange(server.issue()).m)).raw));
+  const grants = async (tab: Wire['Session'], sign = key) =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(sign.message(prefix + 'capabilities', { tab }))).raw),
+    );
+  let first = await grants(a),
+    second = await grants(b, other);
+  const get = (name: string, scope = first.target) =>
+    call(key.message(prefix + name, { tab: a, scope }));
+  for (const name of ['projects', 'overview', 'preferences']) {
+    expect((await get(name, '')).status).toBe(400);
+    expect((await get(name, second.target)).status).toBe(404);
+    const signed = key.message(prefix + name, { tab: a, scope: first.target });
+    expect((await call(signed, { 'X-Freezeci-Scope': second.target })).status).toBe(401);
+  }
+  expect((await get('operations')).status).toBe(400);
+  const projects = dto.Projects.parse(JSON.parse((await get('projects')).raw));
+  expect(projects).toMatchObject({ epoch: first.epoch, scope: first.target, project: 'checkout' });
+  const overview = await get('overview');
+  expect(Buffer.byteLength(overview.raw)).toBeLessThanOrEqual(32768);
+  expect(dto.Overview.parse(JSON.parse(overview.raw))).toMatchObject({
+    disk: { status: 'unknown' },
+    health: 'ready',
+    activity: { observed: 50, more: true },
+  });
+  expect(overview.raw).not.toMatch(/Bearer|127\.0|CANARY|token|path|hostname/);
+  const prefs = async () => dto.Preferences.parse(JSON.parse((await get('preferences')).raw));
+  const initial = await prefs();
+  const draft: Wire['Draft'] = {
+    revision: initial.revision,
+    values: { ...initial.values, theme: 'Frost' },
+  };
+  function write(body: unknown, save = false, tab = a, sign = key, lease = first) {
+    const m = sign.message(prefix + (save ? 'preferences/presentation' : 'preferences/validate'), {
+      tab,
+      scope: lease.target,
+      nonce: lease.nonces.shift()!,
+      method: save ? 'PUT' : 'POST',
+      content: typeof body === 'string' ? body : JSON.stringify(body),
+    });
+    return call(m);
+  }
+  for (const [body, status] of [
+    [{ ...draft, policy: true }, 400],
+    ['{"revision":0,"revision":1}', 400],
+    [' '.repeat(8193), 413],
+    [{ ...draft, values: { ...draft.values, split: 76 } }, 400],
+  ] as const)
+    expect((await write(body)).status).toBe(status);
+  first = await grants(a);
+  const preview = async () => dto.Diff.parse(JSON.parse((await write(draft)).raw));
+  const diff = await preview();
+  expect(diff.changed).toEqual(['theme']);
+  expect(await prefs()).toEqual(initial);
+  const foreign = dto.Diff.parse(JSON.parse((await write(draft, false, b, other, second)).raw));
+  expect((await write({ ...draft, validation: foreign.validation }, true)).status).toBe(409);
+  const changed = await preview();
+  expect(
+    (
+      await write(
+        { revision: draft.revision, values: initial.values, validation: changed.validation },
+        true,
+      )
+    ).status,
+  ).toBe(409);
+  expect(await prefs()).toEqual(initial);
+  first = await grants(a);
+  const approved = await preview();
+  const save = { ...draft, validation: approved.validation };
+  const result = await write(save, true);
+  expect(result.status).toBe(200);
+  expect(Buffer.byteLength(result.raw)).toBeLessThanOrEqual(8192);
+  const stored = await prefs();
+  expect(stored).toEqual(JSON.parse(result.raw));
+  expect(stored.values).toEqual(draft.values);
+  expect((await write(save, true)).status).toBe(409);
+  expect(
+    (await write({ ...draft, validation: foreign.validation }, true, b, other, second)).status,
+  ).toBe(409);
+  expect((await write(draft)).status).toBe(409);
+  second = await grants(b, other);
+  expect(second.target).not.toBe(first.target);
+  fixture.advance();
+  expect((await get('overview')).status).toBe(409);
+  const old = first.target;
+  first = await grants(a);
+  expect((await get('preferences', old)).status).toBe(404);
+  expect(await prefs()).toEqual(stored);
+});
+it('E0 reserves renewal and close under read saturation and refuses late publication', async () => {
+  const { call, pair, key, fixture } = await host();
+  const tab = await pair();
+  const renew = () => call(key.message(prefix + 'capabilities', { tab }));
+  const scope = dto.Capabilities.parse(JSON.parse((await renew()).raw)).target;
+  const prior = fixture.api.preferences;
+  let release!: () => void;
+  const pending = new Promise<void>((r) => {
+    release = r;
+  });
+  const block = vi.spyOn(fixture.api, 'preferences').mockImplementation(async (...args) => {
+    await pending;
+    return prior(...args);
+  });
+  const request = () => call(key.message(prefix + 'preferences', { tab, scope }));
+  const all = Promise.all(Array.from({ length: 4 }, request));
+  try {
+    await vi.waitFor(() => expect(block).toHaveBeenCalledTimes(4));
+    expect((await request()).status).toBe(429);
+    expect((await renew()).status).toBe(200);
+    expect(
+      (
+        await call(
+          key.message(prefix + 'session', { tab, nonce: tab.nonces[0]!, method: 'DELETE' }),
+        )
+      ).status,
+    ).toBe(204);
+  } finally {
+    release();
+  }
+  expect((await all).map((r) => r.status)).toEqual([401, 401, 401, 401]);
+  expect((await request()).status).toBe(401);
+});
+it('E0 prevents a delayed save after close and rejects speculative and alternate navigation', async () => {
+  let time = 10;
+  const checkExpiry = previewValid(
+    () => true,
+    11,
+    () => time,
+  );
+  expect(checkExpiry()).toBe(true);
+  time++;
+  expect(checkExpiry()).toBe(false);
+  expect(
+    previewValid(
+      () => false,
+      20,
+      () => time,
+    )(),
+  ).toBe(false);
+  const { http, key, pair, call, fixture } = await host();
+  for (const header of ['Purpose', 'Sec-Purpose', 'Next-Router-Prefetch', 'RSC'])
+    await http.get('/').set(documentHeaders).set(header, 'prefetch').expect(403);
+  for (const path of ['/overview/', '/_next/data/private.json', '/settings/'])
+    await http.get(path).set(documentHeaders).expect(403);
+  const tab = await pair();
+  const cap = dto.Capabilities.parse(
+    JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+  );
+  const scope = cap.target;
+  const prefs = dto.Preferences.parse(
+    JSON.parse((await call(key.message(prefix + 'preferences', { tab, scope }))).raw),
+  );
+  const draft = { revision: prefs.revision, values: { ...prefs.values, theme: 'Carbon' } };
+  const check = await call(
+    key.message(prefix + 'preferences/validate', {
+      tab,
+      scope,
+      method: 'POST',
+      nonce: cap.nonces[0]!,
+      content: JSON.stringify(draft),
+    }),
+  );
+  const { validation } = dto.Diff.parse(JSON.parse(check.raw));
+  const original = fixture.api.preferences;
+  let committed = false;
+  vi.spyOn(fixture.api, 'preferences').mockImplementationOnce(async (...args) => {
+    expect(
+      (
+        await call(
+          key.message(prefix + 'session', { tab, nonce: cap.nonces[2]!, method: 'DELETE' }),
+        )
+      ).status,
+    ).toBe(204);
+    const result = await original(...args);
+    committed = true;
+    return result;
+  });
+  const save = await call(
+    key.message(prefix + 'preferences/presentation', {
+      tab,
+      scope,
+      method: 'PUT',
+      nonce: cap.nonces[1]!,
+      content: JSON.stringify({ ...draft, validation }),
+    }),
+  );
+  expect(save.status).toBe(401);
+  expect(committed).toBe(false);
 });

@@ -30,6 +30,7 @@ export type Headers = {
   nonce: string;
   cursor: string;
   views: string;
+  scope?: string;
   bearer: string;
 };
 export type Message = Headers & { method: string; path: string; bytes: Buffer };
@@ -51,6 +52,8 @@ export type Tab = {
   abort: AbortController;
   reads: number;
   streams: number;
+  renewals: number;
+  preview?: { id: string; draft: string; until: number };
   views: Set<string>;
 };
 const idle = 900000,
@@ -99,6 +102,7 @@ function verifyTab(
     nonce,
     cursor,
     views,
+    scope: message.scope ?? '',
   });
   return (
     /^[a-f0-9]{128}$/.test(proof) &&
@@ -158,6 +162,7 @@ export function sessions(
         tab.cursors.clear();
         tab.seen.clear();
         tab.views.clear();
+        delete tab.preview;
         onDrop(tab.id);
       }
   }
@@ -266,6 +271,7 @@ export function sessions(
         abort: new AbortController(),
         reads: 0,
         streams: 0,
+        renewals: 0,
       };
       tabs.set(bearer, tab);
       return { ...supply(tab), bearer, session: tab.id };
@@ -300,6 +306,7 @@ export function sessions(
       t.cursors.clear();
       t.nonces.clear();
       t.views.clear();
+      delete t.preview;
       t.target = token();
       t.epoch = token();
       t.revision = state.revision;

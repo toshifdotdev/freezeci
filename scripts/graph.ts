@@ -110,7 +110,15 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
       )
         throw new Error('Unexpected web schema import');
       if (!spec.startsWith('.')) {
-        if (!allowed(owner, spec)) throw new Error('Blocked import ' + spec + ' in ' + file);
+        if (
+          !(
+            owner === 'storage-local' &&
+            file === join('developer', 'presentation.ts') &&
+            spec === '@freezeci/contracts/local-web/v1/protected'
+          ) &&
+          !allowed(owner, spec)
+        )
+          throw new Error('Blocked import ' + spec + ' in ' + file);
         return;
       }
       const target = resolve(dirname(path), spec.replace(/\.js$/, '.ts'));

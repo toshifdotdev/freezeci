@@ -35,6 +35,7 @@ export function transcript(input: {
   nonce: string;
   cursor: string;
   views: string;
+  scope?: string;
 }) {
   const {
     origin,
@@ -64,9 +65,18 @@ export function transcript(input: {
     nonce,
     cursor,
     views,
+    ...(input.scope ? [input.scope] : []),
   ]);
 }
 
+export function responseLimit(key: string) {
+  if (key === 'Version') return 1024;
+  if (key === 'Page') return 262144;
+  if (key === 'Capabilities') return 16384;
+  if (key === 'Overview' || key === 'Projects') return 32768;
+  if (key === 'Preferences' || key === 'Diff') return 8192;
+  return 65536;
+}
 export function decode(bytes: Uint8Array, max: number) {
   if (bytes.byteLength > max) throw Error('limit');
   const value = decodeDocument(bytes);
@@ -160,7 +170,7 @@ export function bindWire(
     checked(name, value);
     return value;
   }
-  function encode(name: string, value: unknown, max: number) {
+  function encode(name: string, value: unknown, max: number): Uint8Array {
     checked(name, value);
     const bytes = new TextEncoder().encode(JSON.stringify(value));
     parse(name, bytes, max);

@@ -12,6 +12,7 @@ import {
 import * as browser from '../../apps/local-ui/dist/descriptor.js';
 import { protocol, hostDescriptor, operations } from '../../scripts/m182/spec.ts';
 import type { paths, components } from '../../apps/local-ui/dist/protocol.js';
+import { appearance } from './fixture.ts';
 import { randomUUID } from 'node:crypto';
 
 type Schema = components['schemas'];
@@ -38,7 +39,29 @@ const status = {
   recoverable: false,
 } as const;
 const version = { build: descriptor.build, challenge: key };
+const prefs = appearance();
+const scoped = {
+  scope: key,
+  epoch: key,
+  project: 'checkout',
+  checkedAt: 1,
+  source: 'paired',
+} as const;
+const draft = { revision: key, values: prefs.values };
 const vectors: Wire = {
+  Preferences: prefs,
+  Presentation: prefs.values,
+  Draft: draft,
+  Save: { ...draft, validation: key },
+  Diff: { ...draft, validation: key, changed: ['theme'] },
+  Projects: scoped,
+  Overview: {
+    ...scoped,
+    reason: 'ready',
+    health: 'ready',
+    disk: { checkedAt: 1, status: 'unknown', source: 'none', reason: 'not-inspected' },
+    activity: { source: 'receipts', checkedAt: 1, observed: 0, more: false },
+  },
   Build: descriptor.build,
   Version: { schema: 'freezeci.local-web.version/1', ...version },
   Exchange: { ...version, code: 'a'.repeat(32), publicKey: key },
@@ -92,6 +115,11 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'exchange post session/exchange 200',
     'close delete session 204',
     'capabilities get capabilities 200',
+    'projects get projects 200',
+    'overview get overview 200',
+    'preferences get preferences 200',
+    'validate post preferences/validate 200',
+    'save put preferences/presentation 200',
     'preview post plans 200',
     'decision get plans/{id} 200',
     'submit post operations 202',
@@ -100,7 +128,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(10);
+  expect(Object.keys(protocol.paths)).toHaveLength(15);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',

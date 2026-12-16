@@ -112,7 +112,61 @@ const ResponseProblem = z.strictObject({
   retryable: z.boolean(),
   next: z.enum(['stop', 'pair', 'refresh', 'retry-read']),
 });
+const scale = z.enum(['100', '112.5', '125']);
+const Presentation = z.strictObject({
+  theme: z.enum(['System', 'Carbon', 'Frost']),
+  density: z.enum(['Compact', 'Comfortable', 'Spacious']),
+  motion: z.enum(['System', 'Standard', 'Reduced']),
+  text: scale,
+  code: scale,
+  log: scale,
+  layout: z.enum(['inspection', 'comparison', 'single']),
+  split: z.int().min(25).max(75),
+  rail: z.boolean(),
+});
+const Draft = z.strictObject({ revision: token, values: Presentation });
+const Preferences = Draft.extend({
+  schema: z.literal('freezeci.presentation/1'),
+  source: z.enum(['defaults', 'saved']),
+  bounds: z.strictObject({
+    minSplit: z.literal(25),
+    maxSplit: z.literal(75),
+    scales: z.literal('100/112.5/125'),
+  }),
+});
+const Diff = Draft.extend({ validation: token, changed: z.array(Presentation.keyof()).max(9) });
+const Save = Draft.extend({ validation: token });
+const Projects = z.strictObject({
+  scope: token,
+  epoch: token,
+  project: Capabilities.shape.project,
+  checkedAt: clock,
+  source: z.literal('paired'),
+});
+const Overview = Projects.extend({
+  health: z.enum(['ready', 'unsupported', 'unknown', 'stale', 'unavailable', 'denied']),
+  reason: Capabilities.shape.reason,
+  disk: z.strictObject({
+    status: z.literal('unknown'),
+    reason: z.literal('not-inspected'),
+    source: z.literal('none'),
+    checkedAt: clock,
+  }),
+  activity: z.strictObject({
+    source: z.literal('receipts'),
+    checkedAt: clock,
+    observed: z.int().min(0).max(50),
+    more: z.boolean(),
+  }),
+});
 export const dto = {
+  Presentation,
+  Draft,
+  Preferences,
+  Diff,
+  Save,
+  Projects,
+  Overview,
   Build,
   Version,
   Exchange,

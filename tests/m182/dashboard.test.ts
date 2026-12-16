@@ -7,7 +7,7 @@ import {
   type Gate,
   type Terminal,
 } from '../../packages/local/src/dashboard/operations.ts';
-import { row, state } from './fixture.ts';
+import { row, state, appearance } from './fixture.ts';
 
 vi.mock('@freezeci/storage-local', async (original) => ({
   ...(await original<typeof Storage>()),
@@ -59,6 +59,10 @@ async function harness(answer: Terminal = async () => true) {
     withdraw,
   };
   const port: Port = {
+    preferences: vi.fn<Port['preferences']>(async (_, valid) => {
+      if (!valid()) throw new StorageError('revoked');
+      return appearance();
+    }),
     check: vi.fn(async () => state),
     list: vi.fn(async () => [expected]),
     lookup: vi.fn(async () => undefined),
@@ -395,4 +399,16 @@ it('Q6 consumes a cancellation without starting a pin and fences an earlier appr
   await expect(held.api.close()).rejects.toMatchObject({ status: 503 });
   expect(held.claim.mock.calls.map((c) => c[0])).toEqual([false, 'expired']);
   expect(held.start).not.toHaveBeenCalled();
+});
+
+it('E0 binds the foreground and live gate at preference commit time', async () => {
+  const h = await harness();
+  expect(await h.api.preferences(h.gate, state.revision)).toEqual(appearance());
+  for (const gate of [
+    { ...h.gate, valid: () => false },
+    { ...h.gate, signal: AbortSignal.abort() },
+  ])
+    await expect(h.api.preferences(gate, state.revision)).rejects.toMatchObject({ status: 401 });
+  h.trusted(false);
+  await expect(h.api.preferences(h.gate, state.revision)).rejects.toMatchObject({ status: 401 });
 });

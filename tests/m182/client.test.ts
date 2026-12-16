@@ -4,7 +4,7 @@ import { channel, trusted, Refused } from '../../apps/local-ui/src/client.ts';
 import { instruction, reasons } from '@freezeci/contracts/local-web/v1/codec';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { descriptor } from '../../apps/local-ui/dist/descriptor.js';
-import { row } from './fixture.ts';
+import { row, appearance } from './fixture.ts';
 
 // Synthetic fetch peer. Exercise the actual generated client's correlation,
 // response validation and epoch logic without a network or terminal.
@@ -517,4 +517,57 @@ it('Q2 correlates every refusal instruction field and request ID before surfacin
   }
   expect(t.writes).toEqual([]);
   t.life.abort();
+});
+
+it('E0 correlates scope, epoch and presentation replies and reserves one nonce for close', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const scope = cap.target;
+  const project = { scope, epoch: cap.epoch, source: 'paired', project: cap.project, checkedAt: 1 };
+  const overview = {
+    ...project,
+    health: 'ready',
+    reason: 'ready',
+    disk: { status: 'unknown', reason: 'not-inspected', source: 'none', checkedAt: 1 },
+    activity: { observed: 0, more: false, source: 'receipts', checkedAt: 1 },
+  };
+  const prefs = appearance(),
+    draft = { values: { ...prefs.values, theme: 'Frost' as const }, revision: prefs.revision };
+  const save = { ...draft, validation: key(99) };
+  t.respond((req) => {
+    expect(req.headers.get('x-freezeci-scope')).toBe(scope);
+    return t.reply(req, project);
+  });
+  expect(await t.api.projects(scope)).toEqual(project);
+  t.send(overview);
+  expect(await t.api.overview(scope)).toEqual(overview);
+  await refused(t.api.overview(key(123)));
+  t.send({ ...project, epoch: key(9) });
+  await refused(t.api.projects(scope));
+  t.send(prefs);
+  expect(await t.api.preferences(scope)).toEqual(prefs);
+  t.send({ ...save, changed: ['theme'] });
+  expect((await t.api.validate(scope, draft)).validation).toBe(save.validation);
+  const stored = { ...prefs, source: 'saved', values: draft.values, revision: key(9) };
+  t.send(stored);
+  expect(await t.api.save(scope, save)).toEqual(stored);
+  t.send({ ...save, changed: ['theme'], revision: key(99) });
+  await refused(t.api.validate(scope, draft));
+  await refused(t.api.save(scope, save), 429);
+  t.send(null, 204);
+  await t.api.close();
+  expect(t.writes).toEqual(cap.nonces);
+});
+it('E0 rejects duplicate or oversized nonce leases and mismatched save replies', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  for (const nonces of [[key(1), key(1)], Array.from({ length: 9 }, (_, i) => key(i)), []]) {
+    t.send({ ...cap, nonces });
+    await refused(t.api.renew([]));
+  }
+  const prefs = appearance();
+  t.send(prefs);
+  await refused(
+    t.api.save(cap.target, { revision: prefs.revision, values: prefs.values, validation: key(7) }),
+  );
 });

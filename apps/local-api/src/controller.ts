@@ -105,6 +105,9 @@ async function stream(
     closed.abort();
   }
 }
+export function previewValid(valid: () => boolean, until: number, now: () => number) {
+  return () => valid() && now() < until;
+}
 export async function handle(
   api: Dashboard,
   auth: Sessions,
@@ -127,15 +130,17 @@ export async function handle(
     if (res.destroyed) deny(401, 'disconnected');
     return send(res, 'Session', issue(state));
   }
+  const deadline = performance.now() + 4000;
   const t = auth.authorize(m);
+  if (m.scope && m.scope !== t.target) deny(404, 'scope');
   if (name === 'close') {
     auth.revoke(t.id);
     res.writeHead(204);
     res.end();
     return;
   }
-  const quota = name === 'watch' ? 'streams' : 'reads';
-  if (t[quota] >= (quota === 'streams' ? 2 : 4)) deny(429, 'quota');
+  const quota = name === 'watch' ? 'streams' : name === 'capabilities' ? 'renewals' : 'reads';
+  if (t[quota] >= (quota === 'streams' ? 2 : quota === 'renewals' ? 1 : 4)) deny(429, 'quota');
   t[quota]++;
   try {
     if (name === 'capabilities') {
@@ -151,8 +156,71 @@ export async function handle(
       if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
       return auth.fence(t, state);
     }
+    if (name === 'projects' || name === 'overview') {
+      const list = name === 'overview' ? await api.list() : null;
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
+      const checkedAt = auth.fence(t, state);
+      const summary = {
+        scope: t.target,
+        epoch,
+        checkedAt,
+        source: 'paired' as const,
+        project: state.project,
+      };
+      if (!list) return send(res, 'Projects', summary);
+      return send(res, 'Overview', {
+        ...summary,
+        health: state.reason === 'hold' ? 'unavailable' : 'ready',
+        reason: state.reason,
+        disk: { source: 'none', checkedAt, status: 'unknown', reason: 'not-inspected' },
+        activity: {
+          source: 'receipts',
+          checkedAt,
+          observed: Math.min(list.items.length, 50),
+          more: list.items.length > 50,
+        },
+      });
+    }
     await fence();
     const gate = auth.grant(t);
+    if (name === 'preferences' || name === 'validate' || name === 'save') {
+      const bound = {
+        ...gate,
+        valid: () => gate.valid() && !res.destroyed && performance.now() < deadline,
+      };
+      if (name === 'save') {
+        const { validation, ...draft } = payload(m, 'Save');
+        const preview = t.preview;
+        delete t.preview;
+        if (
+          !preview ||
+          preview.id !== validation ||
+          preview.until <= auth.active(t) ||
+          preview.draft !== JSON.stringify(draft)
+        )
+          deny(409, 'preview');
+        const saved = await api.preferences(
+          { ...bound, valid: previewValid(bound.valid, preview.until, () => auth.active(t)) },
+          t.revision,
+          draft,
+        );
+        await fence();
+        auth.touch(t);
+        return send(res, 'Preferences', saved);
+      }
+      const prior = await api.preferences(bound, t.revision);
+      const now = await fence();
+      if (name === 'preferences') return send(res, 'Preferences', prior);
+      const draft = payload(m, 'Draft');
+      if (draft.revision !== prior.revision) deny(409, 'changed');
+      const changed = (Object.keys(prior.values) as (keyof typeof prior.values)[]).filter(
+        (k) => prior.values[k] !== draft.values[k],
+      );
+      const validation = token();
+      t.preview = { id: validation, draft: JSON.stringify(draft), until: now + 60000 };
+      return send(res, 'Diff', { ...draft, validation, changed });
+    }
     if (name === 'preview' || name === 'cancel') {
       const intent =
         name === 'preview'
@@ -189,7 +257,9 @@ export async function handle(
       await fence();
       return send(res, 'Status', status);
     }
-    return await stream(res, api, auth, t, id, m.cursor);
+    if (name === 'watch') return await stream(res, api, auth, t, id, m.cursor);
+    const unreachable: never = name;
+    return deny(405, unreachable);
   } catch (error) {
     if (error instanceof Error && 'status' in error && error.status === 401) auth.revoke(t.id);
     throw error;

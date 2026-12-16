@@ -42,6 +42,11 @@ function create() {
   };
   const approved: Wire['Plan'] = { ...plan, decision: 'approved' };
   const port = {
+    projects: vi.fn<wire.Client['projects']>(),
+    overview: vi.fn<wire.Client['overview']>(),
+    preferences: vi.fn<wire.Client['preferences']>(),
+    validate: vi.fn<wire.Client['validate']>(),
+    save: vi.fn<wire.Client['save']>(),
     ensure: vi.fn<wire.Client['ensure']>(),
     epoch: vi.fn(() => caps.epoch),
     deadline: vi.fn(() => performance.now() + 5000),

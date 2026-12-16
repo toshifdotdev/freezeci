@@ -165,6 +165,15 @@ export async function openDashboard(
   }
   return {
     check: snapshot,
+    preferences(gate: Gate, revision: string, draft?: Wire['Draft']) {
+      return guarded(() =>
+        native.preferences(
+          revision,
+          () => !closed && foreground() && !gate.signal.aborted && gate.valid(),
+          draft,
+        ),
+      );
+    },
     tick() {
       for (const p of pending.values())
         if (!alive(p) && p.state.decision !== 'consumed') invalidate(p);

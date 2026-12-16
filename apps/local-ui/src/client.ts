@@ -4,6 +4,8 @@ import {
   descriptor,
   type Wire,
   parse,
+  responseLimit,
+  encode,
   negotiate,
   instruction,
   reasons,
@@ -25,8 +27,7 @@ function hex(value: ArrayBuffer) {
 }
 async function read<K extends keyof Wire>(res: Response, key: K) {
   const size = Number(res.headers.get('content-length'));
-  const limit =
-    key === 'Version' ? 1024 : key === 'Page' ? 262144 : key === 'Capabilities' ? 16384 : 65536;
+  const limit = responseLimit(key);
   check(
     res.headers.get('content-type') === 'application/json' &&
       Number.isSafeInteger(size) &&
@@ -151,6 +152,7 @@ export function channel(signal: AbortSignal) {
           nonce,
           cursor,
           views,
+          scope: headers.get('X-Freezeci-Scope') ?? '',
           session,
           challenge,
           body,
@@ -237,6 +239,12 @@ export function channel(signal: AbortSignal) {
       ]),
     };
   }
+  function scoped(scope: string, write = false, stop?: AbortSignal) {
+    check(/^[0-9a-f]{64}$/.test(scope));
+    if (write && nonces.length < 2) throw new Refused(429);
+    const req = request(write, {}, stop);
+    return { ...req, params: { header: { ...req.params.header, 'X-Freezeci-Scope': scope } } };
+  }
   function at(id: string, write = false, extra: Record<string, string> = {}, stop?: AbortSignal) {
     const r = request(write, extra, stop, false, !('X-Freezeci-Cursor' in extra));
     return { ...r, params: { ...r.params, path: { id } } };
@@ -319,6 +327,54 @@ export function channel(signal: AbortSignal) {
       );
       check(response.status === 204);
       erase();
+    },
+    async projects(scope: string, stop?: AbortSignal) {
+      const result = await take(
+        api.GET('/local/v1/projects', scoped(scope, false, stop)),
+        'Projects',
+      );
+      check(result.scope === scope && result.epoch === epoch);
+      return result;
+    },
+    async overview(scope: string, stop?: AbortSignal) {
+      const result = await take(
+        api.GET('/local/v1/overview', scoped(scope, false, stop)),
+        'Overview',
+      );
+      check(result.scope === scope && result.epoch === epoch);
+      return result;
+    },
+    preferences(scope: string, stop?: AbortSignal) {
+      return take(api.GET('/local/v1/preferences', scoped(scope, false, stop)), 'Preferences');
+    },
+    async validate(scope: string, draft: Wire['Draft'], stop?: AbortSignal) {
+      const body = parse('Draft', encode('Draft', draft, 8192), 8192);
+      const result = await take(
+        api.POST('/local/v1/preferences/validate', { ...scoped(scope, true, stop), body }),
+        'Diff',
+      );
+      check(
+        result.revision === body.revision &&
+          Object.entries(body.values).every(
+            ([k, v]) => result.values[k as keyof typeof body.values] === v,
+          ),
+      );
+      return result;
+    },
+    async save(scope: string, draft: Wire['Save'], stop?: AbortSignal) {
+      const body = parse('Save', encode('Save', draft, 8192), 8192);
+      const result = await take(
+        api.PUT('/local/v1/preferences/presentation', { ...scoped(scope, true, stop), body }),
+        'Preferences',
+      );
+      check(
+        result.source === 'saved' &&
+          result.revision !== body.revision &&
+          Object.entries(body.values).every(
+            ([k, v]) => result.values[k as keyof typeof body.values] === v,
+          ),
+      );
+      return result;
     },
     async preview(body: Wire['Intent']) {
       const plan = await take(api.POST('/local/v1/plans', { ...request(true), body }), 'Plan');
