@@ -428,6 +428,32 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       }
     }
     if (!audit && (width === 1440 || width === 320)) {
+      const record = (index: number) => rows.nth(index).getByRole('button');
+      await record(0).click();
+      await expect(action('Previous operation')).toBeDisabled();
+      await expect(action('Next operation')).toBeEnabled();
+      await action('Next operation').click();
+      await expect(record(1)).toHaveAttribute('aria-current', 'true');
+      const panel = page.locator('.receipt');
+      await expect(panel).toBeFocused();
+      if (width === 1440) {
+        await expect(panel).toHaveCSS('position', 'sticky');
+        await page.setViewportSize({ width, height: 300 });
+        await expect(panel).not.toHaveCSS('position', 'sticky');
+        await page.setViewportSize({ width, height });
+        await expect(panel).toHaveCSS('position', 'sticky');
+        await expect(panel).toBeFocused();
+      } else {
+        await expect(panel).not.toHaveCSS('position', 'sticky');
+      }
+      await expect(panel).toContainText(await record(1).locator('code').innerText());
+      await action('Back to row').click();
+      await expect(record(1)).toBeFocused();
+      await action('Previous operation').click();
+      await expect(record(0)).toHaveAttribute('aria-current', 'true');
+      await expect(panel).toBeFocused();
+      await expect(action('Previous operation')).toBeDisabled();
+      assert(!(await metrics(page)).overflow);
       await action('Find an operation').click();
       await page.getByRole('searchbox').fill('no-such-operation');
       await expect(rows).toHaveCount(0);

@@ -137,7 +137,18 @@ export async function exercise(sources: Map<string, string>, counter: string) {
       });
       const script = code.outputFiles[0]!.text;
       assert(script.includes(counter) && !script.includes('write.mjs'));
-      const fixture = sample(Array.from({ length: 51 }, row));
+      const created = Date.now() - 51;
+      const fixture = sample(
+        Array.from({ length: 51 }, (_, index) => {
+          const item = row();
+          // Keep two matches apart in both chronological and identifier order.
+          const end = index === 6 || index === 31 ? 'feed00000000' : '000000000000';
+          item.operation = index.toString(16).padStart(8, '0') + '-1111-4111-8111-' + end;
+          item.receipt!.id = item.operation;
+          item.created = created + index;
+          return item;
+        }),
+      );
       let secondProject = false;
       let settingsDown = false,
         projectDown = false,
@@ -458,6 +469,19 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await page.waitForResponse(
             (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
           );
+          await button('Find an operation').click();
+          await searchBox.fill('feed00000000');
+          const matches = page.locator('.activity li button');
+          await expect(matches).toHaveCount(2);
+          await matches.first().click();
+          await expect(button('Next operation')).toBeEnabled();
+          await button('Next operation').press('Enter');
+          await expect(matches.last()).toHaveAttribute('aria-current', 'true');
+          await expect(button('Previous operation')).toBeEnabled();
+          await expect(button('Next operation')).toBeDisabled();
+          await button('Back to row').click();
+          await expect(matches.last()).toBeFocused();
+          await button('Close filters').click();
           await button('Older records').click();
           await expect(page.locator('li button')).toHaveCount(1);
           await page.locator('li button').click();
@@ -472,6 +496,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(searchBox).toBeFocused();
           await searchBox.fill('no visible record');
           await expect(page.locator('.outside-filter')).toContainText('outside these results');
+          await expect(button('Next operation')).toHaveCount(0);
+          await button('Back to list').click();
+          await expect(button('Close filters')).toBeFocused();
           await page.locator('.receipt').press('Escape');
           await expect(button('Close filters')).toBeFocused();
           await button('Clear filters').click();
@@ -512,7 +539,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           );
           // Present an unrelated uncertain record. A new reconciliation
           // decision must be scoped to it, separate from the queued pin.
-          const earlier = [...fixture.records.values()][0]!;
+          const earlier = [...fixture.records.values()][25]!;
           const ref = earlier.operation;
           fixture.records.set(ref, {
             ...earlier,
@@ -557,7 +584,12 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           const refused = row();
           fixture.records.set(target.operation, target);
           await expect(page.locator('.view')).toContainText('Appearance could not load');
-          await button('Appearance').click();
+          const retrySettings = button('Appearance');
+          await expect(retrySettings).toBeEnabled();
+          await retrySettings.hover();
+          await expect(page.getByRole('tooltip')).toHaveCount(0);
+          await retrySettings.click();
+          await expect(retrySettings).toHaveAttribute('aria-current', 'page');
           await expect(page.locator('.view')).toContainText(
             'Display settings could not be confirmed',
           );

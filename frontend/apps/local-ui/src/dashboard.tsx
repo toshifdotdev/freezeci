@@ -111,25 +111,33 @@ function Overview({
 
 // A compact rail still needs names on focus and hover. Keep the hint
 // outside the button so moving onto it can never invoke the action.
-function RailItem({ name, children }: { name: string; children: ReactNode }) {
+function RailItem({
+  compact,
+  name,
+  children,
+}: {
+  compact: boolean;
+  name: string;
+  children: ReactNode;
+}) {
   const [anchor, show] = useState<'focus' | 'hover'>();
   useEffect(() => {
-    if (!anchor) return;
+    if (!compact || !anchor) return;
     const escape = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) show(undefined);
     };
     document.addEventListener('keydown', escape);
     return () => document.removeEventListener('keydown', escape);
-  }, [anchor]);
+  }, [anchor, compact]);
   return (
     <div
       className="rail-item"
       onFocus={(event) => {
-        if (event.target.matches(':focus-visible')) show('focus');
+        if (compact && event.target.matches(':focus-visible')) show('focus');
       }}
       onBlur={() => show(undefined)}
       onPointerEnter={(event) => {
-        if (event.pointerType !== 'touch') show('hover');
+        if (compact && event.pointerType !== 'touch') show('hover');
       }}
       onPointerLeave={(event) => {
         if (anchor === 'hover' && !event.currentTarget.querySelector(':focus-visible'))
@@ -138,7 +146,7 @@ function RailItem({ name, children }: { name: string; children: ReactNode }) {
       onPointerDown={() => show(undefined)}
     >
       {children}
-      {anchor && (
+      {compact && anchor && (
         <div className="rail-hint" role="tooltip">
           {name}
         </div>
@@ -379,7 +387,10 @@ export function Dashboard({
       <div className="rail">
         <div className="rail-title">
           <span>Local</span>
-          <RailItem name={collapsed ? 'Expand navigation' : 'Collapse navigation'}>
+          <RailItem
+            compact={collapsed}
+            name={collapsed ? 'Expand navigation' : 'Collapse navigation'}
+          >
             <button
               type="button"
               aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'}
@@ -392,7 +403,7 @@ export function Dashboard({
         </div>
         <nav aria-label="Local workspace">
           {sections.map((id) => (
-            <RailItem name={labels[id]} key={id}>
+            <RailItem compact={collapsed} name={labels[id]} key={id}>
               <button
                 type="button"
                 aria-describedby={unavailable(id) ? 'navigation-paused' : undefined}
@@ -407,7 +418,7 @@ export function Dashboard({
             </RailItem>
           ))}
         </nav>
-        <RailItem name="End session">
+        <RailItem compact={collapsed} name="End session">
           <Button
             className="quiet-action"
             aria-label="End session"

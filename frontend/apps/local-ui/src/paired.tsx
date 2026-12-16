@@ -128,7 +128,18 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
         field.toLowerCase().includes(search.trim().toLowerCase()),
       ),
   );
-  const outsideFilter = selected && !shown.some((item) => item.operation === selected.operation);
+  const position = selected ? shown.findIndex((item) => item.operation === selected.operation) : -1;
+  const outsideFilter = !!selected && position < 0;
+  function backToRecords() {
+    const current = history.current?.querySelector<HTMLButtonElement>(
+      'li button[aria-current]:enabled',
+    );
+    (current ?? filterButton.current)?.focus();
+  }
+  function moveSelection(offset: -1 | 1) {
+    const target = shown[position + offset];
+    if (!busy && position >= 0 && target) void api.select(target.operation);
+  }
   function reset() {
     find('');
     limit('All outcomes');
@@ -145,6 +156,27 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   const feedback = useRef<HTMLParagraphElement>(null);
   const focus = useRef<HTMLHeadingElement>(null);
   const row = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = row.current;
+    if (!panel || solo || !window.ResizeObserver) return;
+    // Keep a long history in reach without trapping a tall receipt in an
+    // inner scroll area. A stacked view always uses normal document flow.
+    function fit() {
+      if (!panel) return;
+      const gap = parseFloat(getComputedStyle(panel).scrollMarginTop);
+      const available = document.documentElement.clientHeight - 2 * gap;
+      panel.toggleAttribute('data-fits', panel.getBoundingClientRect().height <= available);
+    }
+    const observer = new ResizeObserver(fit);
+    observer.observe(panel);
+    window.addEventListener('resize', fit);
+    fit();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', fit);
+      panel.removeAttribute('data-fits');
+    };
+  }, [selected?.operation, solo]);
   useLayoutEffect(() => {
     if (plan?.plan) focus.current?.focus();
   }, [plan?.plan]);
@@ -326,15 +358,43 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                 focusButton.current?.focus();
                 return;
               }
-              if (e.key === 'Escape')
-                (
-                  history.current?.querySelector<HTMLButtonElement>(
-                    'li button[aria-current]:enabled',
-                  ) ?? filterButton.current
-                )?.focus();
+              if (e.key === 'Escape') backToRecords();
             }}
           >
+            {!solo && (
+              <div className="receipt-pager" role="group" aria-label="Browse operation records">
+                <button type="button" className="jump" onClick={backToRecords}>
+                  {outsideFilter || busy ? 'Back to list' : 'Back to row'}
+                </button>
+                {position >= 0 && shown.length > 1 && (
+                  <div>
+                    <button
+                      type="button"
+                      className="jump"
+                      disabled={busy || position === 0}
+                      aria-label="Previous operation"
+                      onClick={() => moveSelection(-1)}
+                    >
+                      <span aria-hidden="true">←</span>
+                    </button>
+                    <span>
+                      {position + 1} of {shown.length}
+                    </span>
+                    <button
+                      type="button"
+                      className="jump"
+                      disabled={busy || position === shown.length - 1}
+                      aria-label="Next operation"
+                      onClick={() => moveSelection(1)}
+                    >
+                      <span aria-hidden="true">→</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <Outcome
+              key={selected.operation}
               row={selected}
               busy={busy}
               plan={() => {
