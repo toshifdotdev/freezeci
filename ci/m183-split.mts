@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import {
   existsSync,
   lstatSync,
@@ -113,12 +113,35 @@ function run(cwd: string, cmd: string, args: string[], specific?: NodeJS.Process
       'Missing application entry',
     ].findIndex((s) => output.includes(s));
     console.log('M183 split reason', reason + 1);
-    throw Error('Stage failed');
+    throw Error('Stage failed', { cause: error });
   }
+}
+const seedStore = join(work, 'seed-store');
+function captureStore() {
+  const { storeDir } = parse(file('node_modules/.modules.yaml').toString(), { maxAliasCount: 0 });
+  assert(
+    storeDir.startsWith(work + '/') &&
+      realpathSync(storeDir) === storeDir &&
+      basename(storeDir) === 'v10',
+  );
+  assert(!lstatSync(seedStore, { throwIfNoEntry: false }));
+  execFileSync('/usr/bin/cp', ['-R', '--reflink=auto', '--', storeDir, seedStore], {
+    timeout: 60000,
+  });
 }
 const install = (dir: string) => {
   assert(!existsSync(join(dir, 'node_modules')));
+  // Start from verified offline bytes, never another candidate's store.
+  const input = seedStore;
+  assert.equal(realpathSync(input), input);
+  const temp = join(dirname(dir), 'store-' + basename(dir));
+  mkdirSync(temp, { mode: 0o700 });
+  assert.equal(realpathSync(temp), temp);
+  execFileSync('/usr/bin/cp', ['-R', '--reflink=auto', '--', input, join(temp, 'v10')], {
+    timeout: 60000,
+  });
   const flags = [
+    '--store-dir=' + temp,
     '--offline',
     '--frozen-lockfile',
     '--ignore-scripts',
@@ -130,6 +153,14 @@ const install = (dir: string) => {
     '--config.verify-store-integrity=true',
   ];
   run(dir, 'pnpm', ['install', ...flags]);
+  const metadata = parse(file(join(dir, 'node_modules/.modules.yaml')).toString(), {
+    maxAliasCount: 0,
+  });
+  assert.equal(metadata.storeDir, join(temp, 'v10'));
+  // Keep each candidate store out of subsequent steps and their module lookup.
+  assert.equal(realpathSync(temp), temp);
+  rmSync(temp, { recursive: true });
+  assert(!existsSync(temp));
 };
 
 const manifest = (path: string) => JSON.parse(readFileSync(join(path, 'package.json'), 'utf8'));
@@ -311,7 +342,7 @@ function liveSeal() {
 const remove = (path: string) => {
   assert(
     dirname(path) === work &&
-      ['first', 'plan', 'second', 'rollback'].includes(path.slice(work.length + 1)),
+      ['first', 'plan', 'second', 'rollback', 'seed-store'].includes(path.slice(work.length + 1)),
   );
   const meta = lstatSync(path);
   assert(meta.isDirectory() && meta.uid === process.getuid!() && realpathSync(path) === path);
@@ -321,6 +352,13 @@ const remove = (path: string) => {
 async function exercise() {
   const reference = installed(process.cwd(), original);
   assert.equal(reference.size, 354);
+  const licensed = new Set<string>(),
+    notices = new Set<string>();
+  qualify(env.FREEZECI_APPROVED_LOCK!, (inventory) => {
+    for (const key of inventory.licenses) licensed.add(key);
+    for (const key of inventory.notices) notices.add(key);
+  });
+  captureStore();
   const generatedControl = closure(generated);
   let sealed = generatedControl;
   for (const n of [1, 2]) {
@@ -363,6 +401,8 @@ async function exercise() {
         Number(side === 'ui'),
         Object.keys(graphInput.packages).length,
         packages.size,
+        [...packages.keys()].filter((key) => licensed.has(key)).length,
+        [...packages.keys()].filter((key) => notices.has(key)).length,
       );
       stage(n * 10 + (side === 'core' ? 3 : 4));
       if (side === 'core') {
@@ -380,6 +420,13 @@ async function exercise() {
     assert.deepEqual(inventory, reference);
     stage(n * 10 + 5);
     await bindPair(core, ui, run);
+    const header = JSON.parse(
+      file(join(core, 'apps/local-api/NOTICES.txt')).toString().split('\n')[0]!,
+    );
+    for (const key of ['closure', 'contractManifest', 'assetManifest']) {
+      assert.match(header[key], /^[a-f0-9]{64}$/);
+      console.log('M183 split digest', n, key, header[key]);
+    }
     graph('core', core);
     graph('ui', ui);
     if (n === 1) {
@@ -428,6 +475,7 @@ else if (action === 'live') {
     process.chdir(cwd);
   }
   remove(dest);
+  remove(seedStore);
   console.log('M183 split restored', Object.keys(original.packages).length, fresh.size);
 }
 assert(file('pnpm-lock.yaml').equals(frozen));
