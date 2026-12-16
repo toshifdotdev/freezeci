@@ -378,7 +378,8 @@
   outline-offset: 3px;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .paired :is(button, #pair-code) {
+  .paired button,
+  .paired #pair-code {
     transition:
       background-color 120ms ease,
       border-color 120ms ease;
@@ -1250,18 +1251,24 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .workspace:not([data-motion='Reduced']) :is(.focus-record, .decision, .command-drawer[open]) {
-    animation: arrive 145ms cubic-bezier(0.2, 0.8, 0.3, 1);
+    animation: reveal-edge 160ms cubic-bezier(0.2, 0, 0, 1);
   }
-  @keyframes arrive {
+  @keyframes reveal-edge {
     from {
-      transform: translateY(4px);
-      opacity: 0.78;
+      outline: 1px solid var(--ice);
+      outline-offset: -1px;
     }
     to {
-      transform: none;
-      opacity: 1;
+      outline: 1px solid transparent;
+      outline-offset: -1px;
     }
   }
+  .workspace button:not(:disabled):active {
+    transition-duration: 80ms;
+  }
+}
+.workspace button.action:not(:disabled):hover {
+  transform: none;
 }
 .paired .workspace[data-motion='Reduced'] button {
   transition: none;
@@ -1604,4 +1611,77 @@
   .paired .fc-tree [aria-selected='true'] {
     border-inline-start: 3px solid Highlight;
   }
+}
+
+.workspace .viewer-actions,
+.workspace .resize-choice {
+  display: flex;
+  align-items: center;
+  gap: 1em;
+  flex-wrap: wrap;
+  font-size: 0.925em;
+}
+.workspace .resize-choice {
+  color: var(--secondary);
+}
+.resize-choice input {
+  min-height: 2.75rem;
+  max-width: 100%;
+  accent-color: var(--ice);
+}
+.resize-choice input:focus-visible {
+  outline: 3px solid var(--key-focus);
+  outline-offset: 3px;
+}
+.workspace .records[data-focus='true'] {
+  display: block;
+  max-width: 48rem;
+}
+.workspace[data-layout='single'] .viewer-actions :is(.resize-choice, .resize-toggle) {
+  display: none;
+}
+@media (max-width: 60.99rem) {
+  .workspace .viewer-actions :is(.resize-choice, .resize-toggle) {
+    display: none;
+  }
+}
+@media (min-width: 61rem) {
+  @supports (opacity: attr(data-resize type(<number>), 1)) {
+    .workspace:not([data-layout='single']) .records[data-resize] {
+      --local-width: attr(data-resize type(<number>), 65);
+      grid-template-columns:
+        clamp(15rem, calc((100% - 1.5rem) * var(--local-width) / 100), 100% - 18.5rem)
+        minmax(0, 1fr);
+    }
+  }
+  @supports not (opacity: attr(data-resize type(<number>), 1)) {
+    .workspace .viewer-actions :is(.resize-choice, .resize-toggle) {
+      display: none;
+    }
+  }
+}
+
+.workspace-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.875rem;
+}
+.workspace .save-resources {
+  font-size: 0.94em;
+  color: var(--secondary);
+  min-height: 2.5rem;
+  outline-offset: 2px;
+}
+.workspace .save-resources[aria-pressed='true'] {
+  color: var(--ice);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.workspace .save-resources:hover {
+  color: var(--ice);
+}
+.workspace .resize-choice span:last-child {
+  font-size: 0.9em;
+  color: var(--quiet);
 }

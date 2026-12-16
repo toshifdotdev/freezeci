@@ -16,5 +16,33 @@ export async function inspectGallery(page: Page) {
   await page.getByRole('button', { name: 'Preview options' }).click();
   await page.getByRole('spinbutton').fill('480');
   await expect(page.locator('.g-previews')).toHaveAttribute('data-width', '480');
+  await page.getByRole('button', { name: 'Remove reference' }).click();
+  await page.getByRole('searchbox').fill('Saved evidence');
+  const scene = page.locator('.g-live');
+  await expect(scene).toContainText('All three restoration checks passed');
+  await scene.getByRole('button', { name: 'Database snapshot' }).click();
+  await expect(scene).toContainText('3.9 MiB');
+  await scene.getByRole('button', { name: 'Text only' }).click();
+  await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'no-preference' });
+  const started = scene.evaluateHandle((el) => {
+    const observed = new Set<string>();
+    el.addEventListener('animationstart', (event) => {
+      if (event instanceof AnimationEvent) observed.add(event.animationName);
+    });
+    return observed;
+  });
+  const observed = await started;
+  await page.getByRole('button', { name: 'Replay entrance' }).click();
+  const textOnly = scene.getByRole('button', { name: 'Text only' });
+  await textOnly.focus();
+  await expect(scene).toHaveAttribute('data-replay', 'false');
+  assert(await observed.evaluate((names) => names.has('checkpoint') && names.has('copy-edge')));
+  await observed.dispose();
+  await expect(textOnly).toBeFocused();
+  await expect(scene.locator('.g-layers svg')).toHaveCount(0);
+  await expect(scene).toContainText('3.9 MiB');
+  await page.getByLabel('Matching examples').selectOption('1');
+  await expect(scene).toContainText('Copy status unknown');
+  await expect(scene.locator('.g-copy')).toHaveCount(0);
   assert.equal(await page.locator('html').getAttribute('data-fault'), null);
 }

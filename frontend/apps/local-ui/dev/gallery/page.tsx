@@ -1,11 +1,23 @@
 // Disposable static entry. Keep all examples in memory and outside the application graph.
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button, FilterBar, Glyph, Hierarchy, Stepper } from '@freezeci/ui';
 
 const stories = [
   ['Pin request', 'Denied', 'The reviewer declined the pin.', 'Retention stayed unchanged.'],
+  [
+    'Saved evidence',
+    'Verified',
+    'All three restoration checks passed.',
+    'Order confirmation · Checkout',
+  ],
+  [
+    'Saved evidence',
+    'Interrupted',
+    'Verification status unknown.',
+    'One of three checks confirmed.',
+  ],
   ['Machine overview', 'Empty', 'No operations yet.', 'Choose another example to see a receipt.'],
   ['Operation history', 'Loading', 'Reading the latest operations…', 'Total unknown.'],
   ['Receipt', 'Unavailable', 'The receipt could not load.', 'Check the operation before retrying.'],
@@ -74,6 +86,76 @@ const initial = {
 type Settings = typeof initial;
 type Sample = { settings: Settings; story: Story };
 
+function Layers({ verified }: { verified: boolean }) {
+  const [layer, choose] = useState('Application image');
+  const [illustrated, illustrate] = useState(true);
+  return (
+    <section className="g-layers" aria-label="Evidence layers">
+      <button
+        className="jump"
+        type="button"
+        aria-pressed={!illustrated}
+        onClick={() => illustrate(!illustrated)}
+      >
+        Text only
+      </button>
+      {illustrated && (
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 304 220"
+          stroke="currentColor"
+          strokeLinejoin="round"
+          fill="var(--surface)"
+        >
+          <g data-selected={layer === 'Database snapshot'}>
+            <path d="M30 155 150 103 270 155 150 207Z M30 155v7l120 52 120-52v-7M150 207v7" />
+            <path d="M116 119v40a34 12 0 0 0 68 0v-40" />
+            <path fill="none" d="M116 132a34 12 0 0 0 68 0M116 146a34 12 0 0 0 68 0" />
+            <ellipse cx="150" cy="119" rx="34" ry="12" />
+            <circle cx="174" cy="156" r="1.5" fill="currentColor" />
+          </g>
+          <path strokeDasharray="2 5" d="M30 62v93m240-93v93" />
+          <g data-selected={layer === 'Application image'}>
+            <path d="M30 62 150 10 270 62 150 114Z M30 62v7l120 52 120-52v-7M150 114v7" />
+            <path d="M86 38 150 10 214 38 150 66Z M86 38v28l64 28 64-28V38L150 66Z M150 66v28" />
+            <path strokeWidth="2" d="m136 31-9 8 9 8m28-16 9 8-9 8m-10-18-8 20" />
+            <path d="m95 49 0 13m4-11v13m4-11v13m4-12v13" />
+          </g>
+        </svg>
+      )}
+      <div className="g-inline">
+        {['Application image', 'Database snapshot'].map((name) => (
+          <button
+            type="button"
+            key={name}
+            className="quiet-action"
+            aria-pressed={layer === name}
+            onClick={() => choose(name)}
+          >
+            {name}
+          </button>
+        ))}
+      </div>
+      <p>
+        {layer === 'Application image'
+          ? '76.6 MiB · original image'
+          : '3.9 MiB · original snapshot'}
+      </p>
+      <div className="g-source">
+        <strong>Original evidence</strong>
+        <p>Read-only · Attempt 1</p>
+      </div>
+      {verified ? (
+        <div className="g-copy">
+          <strong>Working copy</strong>
+          <p>Separate copy · All three checks passed</p>
+        </div>
+      ) : (
+        <p>Verification interrupted after one check. Copy status unknown.</p>
+      )}
+    </section>
+  );
+}
 function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
   const { settings, story } = sample;
   const [title, state, message, ...lines] = story;
@@ -94,6 +176,7 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
           <Glyph name={state === 'Success' ? 'check' : state === 'Denied' ? 'cancel' : 'receipt'} />
           {state}
         </strong>
+        {title === 'Saved evidence' && <Layers verified={state === 'Verified'} />}
         <div lang={title === 'Long labels' ? 'de' : 'en'}>
           <p aria-busy={state === 'Loading'}>{message}</p>
           <ol>
@@ -147,12 +230,25 @@ export default function Gallery() {
   const [node, pick] = useState('');
   const [frame, replay] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const stop = () => replay(0);
+    document.addEventListener('visibilitychange', stop);
+    reduced.addEventListener('change', stop);
+    return () => {
+      document.removeEventListener('visibilitychange', stop);
+      reduced.removeEventListener('change', stop);
+    };
+  }, []);
   const matches = stories.filter(
     (story) =>
       (filter === 'All states' || filter === story[1]) &&
       story.join(' ').toLowerCase().includes(query.trim().toLowerCase()),
   );
   const story = matches.includes(selection) ? selection : matches[0];
+  useEffect(() => {
+    replay(0);
+  }, [story]);
   const selected = tree
     .flatMap((item) => [item, ...(item.children ?? [])])
     .find((item) => item.id === node);
@@ -330,7 +426,14 @@ export default function Gallery() {
           <Button
             className="quiet-action"
             isDisabled={!story || settings.reduced}
-            onPress={() => replay((n) => n + 1)}
+            onPress={() => {
+              if (
+                !frame &&
+                !document.hidden &&
+                !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+              )
+                replay((n) => n + 1);
+            }}
           >
             Replay entrance
           </Button>
@@ -344,8 +447,13 @@ export default function Gallery() {
           <div
             className="g-live"
             data-replay={!!frame && !settings.reduced}
-            key={frame}
-            onAnimationEnd={() => replay(0)}
+            onAnimationEnd={(event) => {
+              if (
+                event.animationName === 'checkpoint' ||
+                (event.target === event.currentTarget && story?.[0] !== 'Saved evidence')
+              )
+                replay(0);
+            }}
           >
             {story ? (
               <Preview sample={{ settings, story }} pinned={false} />

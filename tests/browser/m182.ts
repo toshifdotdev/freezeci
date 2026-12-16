@@ -386,6 +386,28 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await expect(rows).toHaveCount(1);
     await rows.first().getByRole('button').click();
     await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+    await expect(page.getByLabel('Selected operation')).toContainText('Decision unavailable');
+    if (!audit) {
+      await action('Focus on details').click();
+      await expect(rows.first()).toBeHidden();
+      await expect(page.locator('.receipt')).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(action('Focus on details')).toBeFocused();
+      await expect(rows.first()).toBeVisible();
+      if (width === 1440) {
+        await page.emulateMedia({ reducedMotion: 'no-preference' });
+        await action('Minimize motion').click();
+        await expect(action('Resize panes')).toHaveCSS('transition-duration', '0s');
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await action('Minimize motion').click();
+        await action('Resize panes').click();
+        const widthInput = page.getByLabel('List width');
+        await widthInput.press('ArrowLeft');
+        await expect(widthInput).toHaveValue('64');
+        await action('Use saved layout').click();
+        await expect(widthInput).toHaveCount(0);
+      }
+    }
     await action('Refresh activity').click();
     await expect(rows).toHaveCount(50);
     if (audit) {
@@ -428,7 +450,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await expect(query).toBeHidden();
       await page.getByRole('button', { name: /Search commands/ }).click();
       await expect(query).toHaveValue('');
-      await query.fill('appearance');
+      await query.fill('theme');
       await query.press('Enter');
       const compact = page.getByRole('radio', { name: 'Compact', exact: true });
       await expect(compact).not.toBeChecked();

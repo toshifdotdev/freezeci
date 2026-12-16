@@ -74,7 +74,7 @@ export function Dashboard({
 }: {
   view: View;
   api: Session;
-  children: ReactNode;
+  children: (split: number) => ReactNode;
 }) {
   const [pane, show] = useState<Section>('activity');
   const [host, report] = useState<Summary>();
@@ -85,6 +85,7 @@ export function Dashboard({
   const [stale, conflict] = useState(false);
   const [message, tell] = useState('');
   const [busy, wait] = useState(true);
+  const [saver, saveResources] = useState(false);
   const [collapsed, collapse] = useState(false);
   const content = useRef<HTMLDivElement>(null);
   const initial = useRef(true);
@@ -257,7 +258,7 @@ export function Dashboard({
       data-theme={pane === 'preferences' || source === 'saved' ? values?.theme : undefined}
       data-collapse={collapsed}
       data-density={values?.density}
-      data-motion={values?.motion}
+      data-motion={saver ? 'Reduced' : values?.motion}
       data-text={values?.text}
       data-code={values?.code}
       data-log={values?.log}
@@ -309,11 +310,22 @@ export function Dashboard({
             <i aria-hidden="true" />
             {project} <span> / {labels[pane]}</span>
           </span>
-          <CommandDrawer entries={api.menu()} go={go} blocked={blocked} />
+          <div className="workspace-tools">
+            <button
+              className="save-resources"
+              type="button"
+              aria-pressed={saver}
+              title="Reduce decorative motion in this tab"
+              onClick={() => saveResources(!saver)}
+            >
+              Minimize motion
+            </button>
+            <CommandDrawer entries={api.menu()} go={go} blocked={blocked} />
+          </div>
         </div>
         <div ref={content} tabIndex={-1} className="view">
           {pane === 'activity' ? (
-            children
+            children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (
             <Overview project={project} summary={host} open={() => go('activity')} />
           ) : (
@@ -323,7 +335,7 @@ export function Dashboard({
                 <>
                   <p>
                     {source === 'saved' ? 'Saved on this machine' : 'Using defaults'} · Preview
-                    changes in this tab before saving.
+                    changes in this tab before saving.{saver && ' Motion is reduced in this tab.'}
                   </p>
                   <Appearance
                     saved={saved}

@@ -81,10 +81,16 @@ function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan
   );
 }
 
-function Activity({ view, api }: { view: View; api: Session }) {
+function Activity({ view, api, split }: { view: View; api: Session; split: number }) {
   const { page, working, selected, plan } = view;
   const busy =
     !!view.unresolved || working || plan?.decision === 'waiting' || plan?.decision === 'approved';
+  const [expanded, expand] = useState<string>();
+  const [width, resize] = useState<number>();
+  const [adjusting, adjust] = useState(false);
+  const focusButton = useRef<HTMLButtonElement>(null);
+  const adjustButton = useRef<HTMLButtonElement>(null);
+  const solo = !!selected && expanded === selected.operation;
   const [search, find] = useState('');
   const [filter, limit] = useState('All outcomes');
   const [filters, openFilters] = useState(false);
@@ -133,6 +139,8 @@ function Activity({ view, api }: { view: View; api: Session }) {
             className="quiet-action"
             onPress={() => {
               reset();
+              expand(undefined);
+              adjust(false);
               void api.refresh();
             }}
             isDisabled={busy}
@@ -215,13 +223,74 @@ function Activity({ view, api }: { view: View; api: Session }) {
         {selected?.receipt && outcomes[selected.state] + '. '}
         {view.message || (working ? 'Checking the local service…' : '')}
       </p>
-      <div className="records">
+      {selected && (
+        <div className="viewer-actions">
+          <button
+            type="button"
+            className="jump"
+            ref={focusButton}
+            aria-pressed={solo}
+            onClick={() => {
+              expand(solo ? undefined : selected.operation);
+              if (!solo) row.current?.focus();
+              adjust(false);
+            }}
+          >
+            {solo ? 'Show operation list' : 'Focus on details'}
+          </button>
+          {!solo && (
+            <button
+              type="button"
+              className="jump resize-toggle"
+              ref={adjustButton}
+              aria-expanded={adjusting}
+              onClick={() => adjust(!adjusting)}
+            >
+              Resize panes
+            </button>
+          )}
+          {!solo && adjusting && (
+            <div className="resize-choice">
+              <label htmlFor="list-share">List width</label>
+              <input
+                id="list-share"
+                aria-describedby="share-tip"
+                type="range"
+                min={25}
+                max={75}
+                value={width ?? split}
+                aria-valuetext={(width ?? split) + ' percent'}
+                onChange={(event) => resize(event.currentTarget.valueAsNumber)}
+              />
+              <span>{width ?? split}%</span>
+              <button
+                className="jump"
+                type="button"
+                onClick={() => {
+                  resize(undefined);
+                  adjust(false);
+                  adjustButton.current?.focus();
+                }}
+              >
+                Use saved layout
+              </button>
+              <span id="share-tip">This tab only. Narrow layouts stack the panes.</span>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="records" data-focus={solo} data-resize={width}>
         {selected ? (
           <div
             className="receipt"
             ref={row}
             tabIndex={-1}
             onKeyDown={(e) => {
+              if (e.key === 'Escape' && solo) {
+                expand(undefined);
+                focusButton.current?.focus();
+                return;
+              }
               if (e.key === 'Escape')
                 row.current?.parentElement
                   ?.querySelector<HTMLButtonElement>('li button[aria-current]')
@@ -247,7 +316,7 @@ function Activity({ view, api }: { view: View; api: Session }) {
             </p>
           </div>
         )}
-        <section className="activity" aria-labelledby="records">
+        <section className="activity" aria-labelledby="records" hidden={solo}>
           <div className="record-line">
             <h2 id="records">Operation records</h2>
             <span>
@@ -382,6 +451,7 @@ export function Paired() {
   const panel = useRef<HTMLDivElement>(null);
   const main = useRef<HTMLElement>(null);
   const hasSession = view !== null;
+  const api = scope.current;
   function clear() {
     if (input.current) input.current.value = '';
     if (panel.current) {
@@ -521,12 +591,12 @@ export function Paired() {
           </fieldset>
         </header>
         <main id="main" tabIndex={-1} ref={main}>
-          {view && scope.current ? (
+          {view && api ? (
             // Masking is synchronous on loss of authority. Keep that hidden
             // node out of the next public pairing render.
             <div key="protected" ref={panel}>
-              <Dashboard key={view.epoch + view.reason} view={view} api={scope.current}>
-                <Activity view={view} api={scope.current} />
+              <Dashboard key={view.epoch + view.reason} view={view} api={api}>
+                {(split) => <Activity view={view} api={api} split={split} />}
               </Dashboard>
             </div>
           ) : (

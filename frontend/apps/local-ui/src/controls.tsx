@@ -12,6 +12,14 @@ export const labels = {
   reconcile: 'Review reconciliation',
 };
 export type Destination = Choice['id'];
+const terms: Record<Destination, string> = {
+  overview: 'machine project summary health',
+  activity: 'activity receipt result history records outcome',
+  preferences: 'settings theme color density layout text motion',
+  pin: 'keep retain capture',
+  cancel: 'stop queued',
+  reconcile: 'recover uncertain',
+};
 const disabledReasons = {
   ready: '',
   hold: 'Resolve the previous operation first.',
@@ -36,7 +44,9 @@ export function CommandDrawer({
   const [query, search] = useState('');
   const [position, move] = useState(0);
   const list = entries.filter((e) =>
-    (labels[e.id] + ' ' + e.help).toLowerCase().includes(query.trim().toLowerCase()),
+    (labels[e.id] + ' ' + e.help + ' ' + terms[e.id])
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
   );
   const active = list[position] ?? list[0];
   const reason = (e: Choice) => blocked || (!e.enabled ? disabledReasons[e.reason] : '');
@@ -161,9 +171,7 @@ export function CommandDrawer({
           ))}
         </div>
         <p>
-          {active
-            ? reason(active) || active.help
-            : 'No matching commands. Try “activity” or “pin”.'}
+          {active ? reason(active) || active.help : 'No matching commands. Try “history” or “pin”.'}
         </p>
         <p>Review requests still need a separate decision in your terminal.</p>
         <footer>↑ ↓ Move · Enter Choose · Esc Close</footer>

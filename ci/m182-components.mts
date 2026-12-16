@@ -267,6 +267,11 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(page.locator('li button')).toHaveCount(1);
           await page.locator('li button').click();
           await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+          await button('Focus on details').click();
+          await button('Show operation list').click();
+          await button('Resize panes').click();
+          await page.getByLabel('List width').press('ArrowRight');
+          await button('Use saved layout').click();
           await button('Refresh activity').click();
           await button('Review pin').click();
           await page.getByLabel('Terminal decision').waitFor();
