@@ -263,3 +263,45 @@
     }
   }
 }
+
+.g-shell dialog {
+  max-height: calc(100svh - 2rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.g-api {
+  margin-top: 1.25em;
+  padding-top: 1em;
+  border-top: 1px solid var(--edge);
+}
+.g-api h3 {
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+.g-api label {
+  display: block;
+  margin-top: 1em;
+  font-weight: 550;
+}
+.g-api select {
+  display: block;
+  max-width: 100%;
+  width: 100%;
+  min-height: 2.75rem;
+  border: 1px solid var(--handle);
+  background: var(--surface);
+  border-radius: 6px;
+  padding: 0.5rem;
+}
+.g-api pre {
+  font:
+    0.875rem/1.5 var(--font-geist-mono),
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  background: var(--paper);
+  padding: 1em;
+  margin-block: 1em;
+  border-radius: 6px;
+}

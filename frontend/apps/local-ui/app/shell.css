@@ -834,6 +834,7 @@
   min-width: 0;
   padding: 1rem clamp(1rem, 2.6vw, 3.5rem) 3rem;
 }
+.workspace .connection-strip,
 .workspace .view,
 .workspace .work-line {
   max-width: 91rem;
@@ -872,6 +873,21 @@
     monospace;
   margin-left: 2.5em;
   color: var(--quiet);
+}
+.workspace .connection-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25em 1.25em;
+  margin-top: 0.75rem;
+  font-size: 0.875em;
+  color: var(--quiet);
+}
+.workspace .connection-strip span:first-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4em;
+  color: var(--success);
+  font-weight: 550;
 }
 .workspace .view {
   padding-top: 1.625rem;

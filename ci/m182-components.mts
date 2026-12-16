@@ -87,14 +87,23 @@ export async function exercise(sources: Map<string, string>, counter: string) {
       assert(script.includes(counter) && !script.includes('write.mjs'));
       const fixture = sample(Array.from({ length: 51 }, row));
       let secondProject = false;
+      let settingsDown = false,
+        projectDown = false,
+        changed = false;
       let lost = false,
         writes = 0;
       let release: (() => void) | undefined;
       const host = await start(
         {
           ...fixture.api,
+          async list() {
+            if (projectDown) throw Error('Synthetic overview interruption');
+            return fixture.api.list();
+          },
           async preferences(...args) {
             const result = await fixture.api.preferences(...args);
+            if (settingsDown) throw Error('Synthetic preference interruption');
+            if (changed && !args[2]) return { ...result, revision: '9'.repeat(64) };
             if (args[2]) {
               writes++;
               if (lost) {
@@ -175,6 +184,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Pair tab').click();
           const activity = page.getByRole('heading', { name: 'Capture activity' });
           await expect(activity).toBeVisible();
+          const local = page.locator('.connection-strip');
+          await expect(local).toContainText('Local host paired');
+          await expect(local).toContainText('Browser reports online');
           const main = page.locator('main');
           const appearance = page.getByRole('radio', { name: 'Carbon' });
           for (const inside of [true, false]) {
@@ -199,12 +211,21 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await searchBox.fill('not present');
           await button('Clear filters').click();
           await searchBox.fill('pin');
+          await searchBox.press('ArrowLeft');
+          await searchBox.dispatchEvent('keydown', {
+            key: 'Escape',
+            isComposing: true,
+            bubbles: true,
+          });
+          await expect(searchBox).toHaveValue('pin');
           await searchBox.press('Escape');
           await page.getByLabel('Filter by outcome').selectOption('Queued');
           await expect(page.locator('li button')).toHaveCount(0);
           await button('Close filters').click();
           await button('Collapse navigation').click();
           await button('Expand navigation').click();
+          await button('Minimize motion').click();
+          await expect(page.locator('.workspace')).toHaveAttribute('data-motion', 'Reduced');
           await button('Overview').click();
           await expect(page.getByLabel('Project status')).toContainText('not inspected');
           await button('View operations').click();
@@ -212,7 +233,17 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           const search = page.getByRole('combobox', { name: 'Search commands' });
           await search.fill('missing');
           await expect(page.getByText(/No matching commands/)).toBeVisible();
+          await search.press('Enter');
+          await expect(search).toBeVisible();
           await search.fill('');
+          await search.press('ArrowLeft');
+          await search.dispatchEvent('keydown', { key: 'Enter', repeat: true, bubbles: true });
+          await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true });
+          const option = page.locator('#cmd-activity');
+          await option.hover();
+          await expect(option).toHaveAttribute('aria-selected', 'true');
+          await option.dispatchEvent('pointermove', { bubbles: true });
+          await search.press('ArrowUp');
           await search.press('ArrowUp');
           await search.press('Enter');
           await expect(search).toBeVisible();
@@ -220,7 +251,11 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await search.fill('appearance');
           await search.press('Enter');
           const editor = page.locator('.appearance');
+          await expect(page.locator('.view')).toContainText('Motion is reduced in this tab');
           await editor.getByText('Compact', { exact: true }).click();
+          await expect(button('Overview')).toHaveAttribute('aria-disabled', 'true');
+          await button('Overview').evaluate((el) => (el as HTMLButtonElement).click());
+          await expect(editor).toBeVisible();
           await button('Reset appearance').click();
           await expect(button('Validate changes')).toBeDisabled();
           await editor.getByText('Frost', { exact: true }).click();
@@ -233,6 +268,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await numeric.fill('55.5');
           await expect(numeric).toHaveAttribute('aria-invalid', 'true');
           await expect(page.getByRole('slider')).toHaveValue('64');
+          await numeric.press('Escape');
+          await expect(numeric).toHaveValue('64');
+          await numeric.press('ArrowLeft');
           await numeric.fill('55');
           await expect(page.getByRole('slider')).toHaveValue('55');
           await button('Validate changes').click();
@@ -268,17 +306,31 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await page.locator('li button').click();
           await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
           await button('Focus on details').click();
+          await page.keyboard.press('ArrowLeft');
+          await page.keyboard.press('Escape');
+          await expect(button('Focus on details')).toBeFocused();
+          await page.locator('.receipt').press('Escape');
+          await expect(page.locator('li button[aria-current]')).toBeFocused();
+          await button('Focus on details').click();
           await button('Show operation list').click();
           await button('Resize panes').click();
           await page.getByLabel('List width').press('ArrowRight');
           await button('Use saved layout').click();
           await button('Refresh activity').click();
-          await button('Review pin').click();
+          const choose = async (id: string) => {
+            await page.locator('.open-commands').click();
+            await page.locator('#cmd-' + id).click();
+            await expect(search).toHaveCount(0);
+          };
+          await expect(button('Review pin')).toBeEnabled();
+          await choose('activity');
+          await choose('pin');
           await page.getByLabel('Terminal decision').waitFor();
           fixture.approve();
           await button('Submit approved pin').click();
           await expect(page.getByLabel('Selected operation')).toContainText('Queued');
-          await button('Review cancellation').click();
+          await expect(button('Review cancellation')).toBeEnabled();
+          await choose('cancel');
           await expect(page.getByLabel('Terminal decision')).toContainText('Cancel queued pin');
           const review = page.getByLabel('Terminal decision');
           const outcome = page.getByLabel('Selected operation');
@@ -287,6 +339,10 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(button('Submit approved cancellation')).toHaveCount(0);
           const pending = fixture.requests[0]!;
           assert.equal(fixture.records.get(pending)?.state, 'queued');
+          // Reserve the last proof for revoke. Replenish before a new review.
+          await page.waitForResponse(
+            (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+          );
           // Present an unrelated uncertain record. A new reconciliation
           // decision must be scoped to it, separate from the queued pin.
           const earlier = [...fixture.records.values()][0]!;
@@ -300,7 +356,8 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Refresh activity').click();
           await page.locator('li button').filter({ hasText: ref }).click();
           await expect(outcome).toContainText('Outcome unconfirmed');
-          await button('Review reconciliation').click();
+          await expect(button('Review reconciliation')).toBeEnabled();
+          await choose('reconcile');
           await expect(review).toContainText('Reconcile record');
           await expect(review).toContainText(ref);
           fixture.decline('expired');
@@ -320,6 +377,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           fixture.records.clear();
           host.all();
           secondProject = true;
+          settingsDown = true;
           await input.fill(host.issue());
           await input.press('Enter');
           await expect(page.getByText(/No records on this page/)).toBeVisible();
@@ -330,6 +388,35 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           const target = row();
           const refused = row();
           fixture.records.set(target.operation, target);
+          await expect(page.locator('.view')).toContainText('Appearance could not load');
+          await button('Appearance').click();
+          await expect(page.locator('.view')).toContainText(
+            'Display settings could not be confirmed',
+          );
+          settingsDown = false;
+          await button('Try again').click();
+          await editor.getByText('Comparison', { exact: true }).click();
+          changed = true;
+          await button('Validate changes').click();
+          await expect(editor).toContainText('Review a display conflict');
+          await expect(button('Save appearance')).toBeDisabled();
+          changed = false;
+          settingsDown = true;
+          await button('Discard changes').click();
+          await expect(editor).toContainText('Display settings could not be confirmed');
+          await expect(button('Discard changes')).toBeEnabled();
+          settingsDown = false;
+          await button('Discard changes').click();
+          await expect(editor).toContainText('Draft discarded');
+          assert.equal(writes, 2);
+          projectDown = true;
+          await button('Overview').click();
+          await expect(page.locator('.view')).toContainText('Project check unavailable');
+          projectDown = false;
+          await button('Try again').click();
+          await expect(page.getByLabel('Project status')).toContainText('1 operation');
+          await expect(page.getByLabel('Project status')).not.toContainText('1 operations');
+          await button('View operations').click();
           fixture.records.set(refused.operation, {
             ...refused,
             action: 'cancel',
@@ -469,7 +556,16 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             'true',
           );
           await folder.click();
-          await expect(page.getByRole('treeitem', { name: 'Child' })).toBeVisible();
+          const child = page.getByRole('treeitem', { name: 'Child' });
+          await child.click();
+          await page.keyboard.press('ArrowRight');
+          await page.keyboard.press('Control+Home');
+          await page.keyboard.press('Shift');
+          await page.keyboard.press('z');
+          await expect(child).toBeFocused();
+          await expect(child).toHaveAttribute('aria-selected', 'true');
+          await page.keyboard.press('ArrowDown');
+          await expect(page.getByRole('treeitem', { name: 'Other' })).toBeFocused();
         }
         const ids: number[] = await page.evaluate(() =>
           Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),

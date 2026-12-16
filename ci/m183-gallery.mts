@@ -11,6 +11,10 @@ export async function inspectGallery(page: Page) {
   await expect(page.locator('.g-sample')).toHaveCount(2);
   await page.getByRole('button', { name: 'Inspect example' }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  const explorer = page.getByLabel('Synthetic API explorer');
+  await explorer.getByLabel('Example response').selectOption('4');
+  await expect(explorer.locator('pre')).toContainText('"reason": "conflict"');
+  await expect(explorer).toContainText('fresh read');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
   await page.getByRole('button', { name: 'Preview options' }).click();

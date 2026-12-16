@@ -1,9 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from 'react';
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { Button, Glyph } from '@freezeci/ui';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
-import { problem } from './foundation';
+import { connection, problem } from './foundation';
 import type { Session, View } from './session';
 
 type Display = Wire['Presentation'];
@@ -16,6 +23,38 @@ const pinState = {
   pending: 'Pin pending',
   hold: 'Review required',
 };
+// Browser hints never attest to local authority or remote reachability.
+function subscribeNetwork(notify: () => void) {
+  window.addEventListener('online', notify);
+  window.addEventListener('offline', notify);
+  return () => {
+    window.removeEventListener('online', notify);
+    window.removeEventListener('offline', notify);
+  };
+}
+function NetworkStatus() {
+  const hint = useSyncExternalStore(
+    subscribeNetwork,
+    () => navigator.onLine,
+    () => undefined,
+  );
+  const { internet } = connection('paired', hint);
+  return (
+    <div className="connection-strip" aria-live="polite" aria-atomic="true">
+      <span>
+        <Glyph name="check" />
+        Local host paired
+      </span>
+      <span>
+        {internet === 'reported-online'
+          ? 'Browser reports online'
+          : internet === 'reported-offline'
+            ? 'Browser reports offline'
+            : 'Network status unknown'}
+      </span>
+    </div>
+  );
+}
 function Overview({
   project,
   summary,
@@ -323,6 +362,7 @@ export function Dashboard({
             <CommandDrawer entries={api.menu()} go={go} blocked={blocked} />
           </div>
         </div>
+        <NetworkStatus />
         <div ref={content} tabIndex={-1} className="view">
           {pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))

@@ -347,7 +347,11 @@ async function parity(operation: string, expected: Wire['Status']['state'], page
     assert.deepEqual(dto.Status.parse(await reply.json()), local);
     const panel = page.getByLabel('Selected operation');
     await expect(panel).toContainText(operation);
-    await expect(panel).toContainText('exit ' + local.receipt.exit + ' · ' + local.receipt.result);
+    await expect(panel.locator('.receipt-result')).toContainText(
+      local.receipt.result + ' · exit ' + local.receipt.exit,
+    );
+    await expect(panel.locator('code:has(+ .receipt-result)')).toHaveText(local.receipt.id);
+    await expect(panel).toContainText('Decision unavailable');
     if (local.subject) await expect(panel).toContainText(local.subject);
   }
   const pins = (await lib.operations()).filter(
@@ -794,6 +798,63 @@ try {
   );
   assert(idle <= 150 * 1048576);
   await presentationJourney();
+  // The actor keeps display choices across projects. Authority must not
+  // survive a reload, even when the browser has the exact same origin.
+  const recordsBefore = await reads.list();
+  const density = profile === 'checkout' ? 'Compact' : 'Spacious';
+  const hostTheme = profile === 'checkout' ? 'Frost' : 'Carbon';
+  let priorOrigin = '';
+  for (const write of [true, false]) {
+    const host = await open();
+    try {
+      const { page, t } = host;
+      assert.notEqual(t.origin, priorOrigin);
+      priorOrigin = t.origin;
+      const workspace = page.locator('.workspace');
+      await expect(workspace).toHaveAttribute('data-theme', hostTheme);
+      await expect(workspace).toHaveAttribute(
+        'data-density',
+        write ? (profile === 'checkout' ? 'Comfortable' : 'Compact') : density,
+      );
+      await button(page, 'Overview').click();
+      await expect(page.getByLabel('Project status')).toContainText(
+        profile === 'checkout' ? 'Checkout' : 'Reservation',
+      );
+      await page.keyboard.press('Control+k');
+      const search = page.getByRole('combobox', { name: 'Search commands' });
+      await search.fill('history');
+      await search.press('Enter');
+      await expect(page.getByRole('heading', { name: 'Capture activity' })).toBeVisible();
+      const known = recordsBefore.slice(0, 50).find((item) => item.receipt);
+      assert(known);
+      await page.locator('li button').filter({ hasText: known.operation }).click();
+      await expect(
+        page.getByLabel('Selected operation').locator('code:has(+ .receipt-result)'),
+      ).toHaveText(known.receipt!.id);
+      await button(page, 'Appearance').click();
+      const editor = page.locator('.appearance');
+      await expect(editor).toBeVisible();
+      if (write) {
+        await editor.getByText(density, { exact: true }).click();
+        await expect(workspace).toHaveAttribute('data-density', density);
+        await expect(button(page, 'Save appearance')).toBeDisabled();
+        await button(page, 'Validate changes').click();
+        await button(page, 'Save appearance').click();
+        await expect(editor).toContainText('Appearance saved');
+        await page.reload();
+        await expect(page.getByLabel('Pairing code', { exact: true })).toHaveValue('');
+        await expect(workspace).toHaveCount(0);
+        await expect(page.locator('body')).not.toContainText(known.operation);
+      } else {
+        await expect(editor.getByRole('radio', { name: density, exact: true })).toBeChecked();
+        await button(page, 'End session').click();
+        await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
+      }
+    } finally {
+      await host.close();
+    }
+  }
+  assert.deepEqual(await reads.list(), recordsBefore);
   assert.deepEqual(await lib.list(), baseline);
 } finally {
   try {

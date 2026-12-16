@@ -172,6 +172,7 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
           {pinned ? 'Reference' : 'Preview'} · {settings.theme} · {settings.density}
         </p>
         <h2>{title}</h2>
+        <p>{lines.length} detail rows</p>
         <strong data-state={state === 'Denied' ? 'failed' : state === 'Success' ? 'complete' : ''}>
           <Glyph name={state === 'Success' ? 'check' : state === 'Denied' ? 'cancel' : 'receipt'} />
           {state}
@@ -217,6 +218,102 @@ function NameField() {
   );
 }
 
+const examples = [
+  {
+    label: 'Project overview',
+    method: 'Read',
+    outcome: 'Ready',
+    data: {
+      project: 'checkout',
+      health: 'ready',
+      disk: { status: 'unknown', reason: 'not-inspected' },
+      activity: { observed: 2, more: false },
+    },
+    next: 'Show known activity. Keep disk use unknown.',
+  },
+  {
+    label: 'Operation detail',
+    method: 'Read',
+    outcome: 'Complete',
+    data: {
+      action: 'pin',
+      state: 'complete',
+      receipt: { result: 'complete', exit: 0, reason: 'none' },
+    },
+    next: 'Show this historical receipt independently of current pin state.',
+  },
+  {
+    label: 'Operation detail',
+    method: 'Read',
+    outcome: 'Uncertain',
+    data: { action: 'pin', state: 'uncertain', receipt: null, recoverable: true },
+    next: 'Check the record. Never retry a write automatically.',
+  },
+  {
+    label: 'Display preferences',
+    method: 'Validate',
+    outcome: 'Changed',
+    data: { changed: ['density'], values: { density: 'Compact' } },
+    next: 'Review this change before choosing Save.',
+  },
+  {
+    label: 'Display preferences',
+    method: 'Save',
+    outcome: 'Conflict',
+    data: { reason: 'conflict', retryable: false, next: 'refresh' },
+    next: 'Keep the draft visible and require a fresh read.',
+  },
+  {
+    label: 'Access',
+    method: 'Read',
+    outcome: 'Expired',
+    data: { reason: 'expired', retryable: false, next: 'pair' },
+    next: 'Clear protected details and pair again.',
+  },
+] as const;
+function Explorer() {
+  const [sample, select] = useState(0);
+  const example = examples[sample]!;
+  return (
+    <section className="g-api" aria-label="Synthetic API explorer">
+      <h3>API examples</h3>
+      <p>
+        Fixed excerpts only. This explorer sends no requests. Identifiers, proofs and revision
+        tokens are omitted.
+      </p>
+      <label htmlFor="g-endpoint">Example response</label>
+      <select
+        id="g-endpoint"
+        value={sample}
+        onChange={(e) => select(e.currentTarget.selectedIndex)}
+      >
+        {examples.map(({ method, label, outcome }, i) => (
+          <option key={i} value={i}>
+            {method} · {label} · {outcome}
+          </option>
+        ))}
+      </select>
+      <pre>
+        <code>{JSON.stringify(example.data, null, 2)}</code>
+      </pre>
+      <p aria-live="polite">{example.next}</p>
+    </section>
+  );
+}
+function measure(node: HTMLElement | null) {
+  const sample = node?.querySelector('.workspace');
+  if (!sample) return '';
+  const style = getComputedStyle(sample);
+  return (
+    Math.round(sample.getBoundingClientRect().width) +
+    ' px wide · ' +
+    style.fontSize +
+    ' body · ' +
+    style.lineHeight +
+    ' line height'
+  );
+}
+
 export default function Gallery() {
   const [settings, configure] = useState(initial);
   const [count, press] = useState(0);
@@ -230,6 +327,8 @@ export default function Gallery() {
   const [node, pick] = useState('');
   const [frame, replay] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  const live = useRef<HTMLDivElement>(null);
+  const [metrics, setMetrics] = useState('');
   useEffect(() => {
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
     const stop = () => replay(0);
@@ -419,7 +518,10 @@ export default function Gallery() {
             className="quiet-action"
             isDisabled={!story}
             aria-haspopup="dialog"
-            onPress={() => dialog.current?.showModal()}
+            onPress={() => {
+              setMetrics(measure(live.current));
+              dialog.current?.showModal();
+            }}
           >
             Inspect example
           </Button>
@@ -446,6 +548,7 @@ export default function Gallery() {
           {reference && <Preview sample={reference} pinned />}
           <div
             className="g-live"
+            ref={live}
             data-replay={!!frame && !settings.reduced}
             onAnimationEnd={(event) => {
               if (
@@ -467,7 +570,11 @@ export default function Gallery() {
           <p>
             {story?.[0]} · {story?.[1]} · {settings.theme} · {settings.density}
           </p>
-          <p>Geist Sans · {settings.large ? '125%' : '100%'} · line height 1.55</p>
+          <p>Geist Sans · {metrics}</p>
+          <p>
+            {story ? story.length - 3 : 0} detail rows ·{' '}
+            {settings.reduced ? 'Reduced motion' : 'System motion'}
+          </p>
           <p>
             Preview uses <code>--text</code> on <code>--paper</code>. Focus uses{' '}
             <code>--key-focus</code>.
@@ -479,6 +586,7 @@ export default function Gallery() {
           <p>
             Examples are static. Device settings take priority for reduced motion and forced colors.
           </p>
+          <Explorer />
           <Button className="quiet-action" onPress={() => dialog.current?.close()}>
             Close inspector
           </Button>
