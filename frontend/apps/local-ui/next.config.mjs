@@ -58,7 +58,9 @@ const config = {
                 const path = module.resource?.replaceAll('\\', '/');
                 if (!path) continue;
                 if (
-                  /\/(tests|scripts\/m18|playwright\/live|tools\/schema)\//.test(path) ||
+                  /\/(tests|scripts\/m18|playwright\/live|tools\/schema|dev\/gallery)\//.test(
+                    path,
+                  ) ||
                   /\/node_modules\/(?:zod|axe-core|sharp|@img|lightningcss(?:-[a-z0-9-]+)?|caniuse-lite|fast-check|vitest|@playwright|msw|openapi-typescript|@testing-library)\//.test(
                     path,
                   ) ||

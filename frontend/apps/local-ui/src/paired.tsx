@@ -1,13 +1,12 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button } from '@freezeci/ui';
+import { Button, FilterBar, Glyph } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
 
 import { Dashboard } from './dashboard';
-import { Glyph } from './controls';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
 const titles = { pin: 'Pin capture', cancel: 'Cancel queued pin', reconcile: 'Reconcile record' };
@@ -86,6 +85,20 @@ function Activity({ view, api }: { view: View; api: Session }) {
   const { page, working, selected, plan } = view;
   const busy =
     !!view.unresolved || working || plan?.decision === 'waiting' || plan?.decision === 'approved';
+  const [search, find] = useState('');
+  const [filter, limit] = useState('All outcomes');
+  const [filters, openFilters] = useState(false);
+  const shown = page.items.filter(
+    (item) =>
+      (filter === 'All outcomes' || filter === outcomes[item.state]) &&
+      [titles[item.action], item.operation, outcomes[item.state]].some((field) =>
+        field.toLowerCase().includes(search.trim().toLowerCase()),
+      ),
+  );
+  function reset() {
+    find('');
+    limit('All outcomes');
+  }
   const prefixes = page.items.map((item) => item.operation.slice(0, 8));
   const collisions = new Set(prefixes.filter((id, i) => prefixes.indexOf(id) !== i));
   const feedback = useRef<HTMLParagraphElement>(null);
@@ -119,6 +132,7 @@ function Activity({ view, api }: { view: View; api: Session }) {
           <Button
             className="quiet-action"
             onPress={() => {
+              reset();
               void api.refresh();
             }}
             isDisabled={busy}
@@ -237,15 +251,42 @@ function Activity({ view, api }: { view: View; api: Session }) {
           <div className="record-line">
             <h2 id="records">Operation records</h2>
             <span>
-              {page.items.length}
-              {page.next ? ' shown · more available' : ' shown'}
+              {shown.length} of {page.items.length} on page{page.next ? ' · more available' : ''}
             </span>
           </div>
+          <button
+            className="jump"
+            type="button"
+            aria-expanded={filters}
+            onClick={() => {
+              if (filters) reset();
+              openFilters(!filters);
+            }}
+          >
+            <Glyph name="search" />
+            {filters ? 'Close filters' : 'Find an operation'}
+          </button>
+          {filters && (
+            <FilterBar
+              query={search}
+              filter={filter}
+              options={['All outcomes', ...Object.values(outcomes)]}
+              onQuery={find}
+              onFilter={limit}
+            />
+          )}
           {!page.items.length ? (
             <p>No records on this page. Refresh to check for changes.</p>
+          ) : !shown.length ? (
+            <div>
+              <p>No matching operations on this page.</p>
+              <button type="button" className="jump" onClick={reset}>
+                Clear filters
+              </button>
+            </div>
           ) : (
             <ol>
-              {page.items.map((item) => (
+              {shown.map((item) => (
                 <li key={item.operation}>
                   <button
                     type="button"
@@ -293,6 +334,7 @@ function Activity({ view, api }: { view: View; api: Session }) {
               className="quiet-action"
               isDisabled={busy}
               onPress={() => {
+                reset();
                 if (page.next) void api.refresh(page.next);
               }}
             >

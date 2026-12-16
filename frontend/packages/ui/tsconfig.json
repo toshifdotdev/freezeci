@@ -5,7 +5,8 @@
     "types": ["react", "react-dom"],
     "module": "esnext",
     "moduleResolution": "bundler",
+    "jsx": "react-jsx",
     "noEmit": true
   },
-  "files": ["index.ts"]
+  "files": ["index.ts", "src/primitives.tsx"]
 }

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react';
-import { Button } from '@freezeci/ui';
+import { Button, Stepper } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 
 type Display = Wire['Presentation'];
@@ -135,6 +135,15 @@ export function Appearance({
                 step={1}
                 value={values.split}
                 onChange={(event) => onChange({ ...values, split: event.target.valueAsNumber })}
+              />
+              <Stepper
+                label="First pane percentage"
+                value={values.split}
+                min={25}
+                max={75}
+                step={1}
+                disabled={locked}
+                onChange={(split) => onChange({ ...values, split })}
               />
               <strong>{values.split}%</strong>
             </div>

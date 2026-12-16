@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import type { Wire } from '@freezeci/contracts/descriptor';
-import { Button } from '@freezeci/ui';
+import { Button, Glyph } from '@freezeci/ui';
 import { Appearance } from './appearance';
-import { CommandDrawer, Glyph, labels, type Destination } from './controls';
+import { CommandDrawer, labels, type Destination } from './controls';
 import { problem } from './foundation';
 import type { Session, View } from './session';
 
@@ -186,7 +186,7 @@ export function Dashboard({
       if (task === 'save' && problem(error, true) === 'unknown-write') {
         try {
           const { outcome, record } = await api.reconcileAppearance();
-          if (!current()) throw Error();
+          if (!current()) throw error;
           apply(record);
           conflict(true);
           tell(

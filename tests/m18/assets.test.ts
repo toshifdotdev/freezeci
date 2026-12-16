@@ -114,7 +114,18 @@ it('rejects feature, server, type-only, CSS and dynamic dependency escapes', () 
   }
   const entry = 'packages/ui/index.ts';
   const controls = readFileSync('frontend/' + entry, 'utf8');
-  expect(inspectModule(entry, controls)).toEqual(['@heroui/react/button']);
+  expect(inspectModule(entry, controls)).toEqual(['@heroui/react/button', './src/primitives']);
+  const shared = 'packages/ui/src/primitives.tsx';
+  const primitives = readFileSync('frontend/' + shared, 'utf8');
+  expect(inspectModule(shared, primitives)).toEqual(['react']);
+  for (const extra of [
+    "import '@freezeci/contracts/descriptor';",
+    "import '../../apps/local-ui/src/dashboard';",
+    "import './gallery';",
+    "fetch('/')",
+  ]) {
+    expect(() => inspectModule(shared, primitives + '\n' + extra)).toThrow();
+  }
   expect(() => inspectModule(entry, controls.replace('Button', 'Button, Link'))).toThrow(
     'Unexpected control export',
   );

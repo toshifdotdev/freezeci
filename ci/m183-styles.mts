@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import axe from 'axe-core';
+import { inspectGallery } from './m183-gallery.mts';
 import { gzipSync } from 'node:zlib';
 import { serve } from '../tests/browser/static-host.ts';
 import { build, sample, row } from '../tests/m182/fixture.ts';
@@ -26,7 +27,9 @@ import { start } from '../apps/local-api/dist/host.js';
 
 const env = process.env;
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
-assert.equal(env.FREEZECI_M182_TIER, 'styles');
+const galleryOnly = process.argv.length === 3 && process.argv[2] === '--gallery';
+if (galleryOnly) assert(['browser', 'live'].includes(env.FREEZECI_M182_TIER ?? ''));
+else assert.equal(env.FREEZECI_M182_TIER, 'styles');
 assert.equal(env.GITHUB_SHA, env.FREEZECI_APPROVED_SHA);
 assert.equal(env.GITHUB_RUN_ATTEMPT, '1');
 assert.equal(
@@ -102,13 +105,15 @@ function stage(selective: boolean, gallery: boolean) {
   if (gallery) {
     mkdirSync(join(dst, 'app'));
     cpSync(join(app, 'app/layout.tsx'), join(dst, 'app/layout.tsx'));
-    cpSync('ci/m183-gallery.mts', join(dst, 'app/page.tsx'));
+    cpSync(join(app, 'dev/gallery/page.tsx'), join(dst, 'app/page.tsx'));
     mkdirSync(join(dst, 'src'));
   } else {
     for (const name of ['app', 'src'])
       cpSync(join(app, name), join(dst, name), { recursive: true });
   }
-  const shell = read(join(app, 'app/shell.css'));
+  const shell =
+    read(join(app, 'app/shell.css')) +
+    (gallery ? '\n' + read(join(app, 'dev/gallery/gallery.css')) : '');
   const full = "@import 'tailwindcss' source(none);\n@import '@heroui/styles';";
   assert(shell.startsWith(full + "\n@source '../src';"));
   writeFileSync(join(dst, 'app/shell.css'), selective ? shell.replace(full, candidates) : shell);
@@ -569,6 +574,7 @@ async function exercise(
       await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
       points.push(await capture(page));
       assert.equal(await page.locator('html').getAttribute('data-fault'), null);
+      if (kind === 'gallery' && width === 1440) await inspectGallery(page);
       // Coverage runs on its own page so instrumentation cannot affect the comparison.
       const probe = await guarded(instrumented);
       await probe.coverage.startCSSCoverage({ resetOnNavigation: false });
@@ -842,7 +848,13 @@ async function measure(index: number, selective: boolean, gallery: boolean) {
 }
 
 try {
-  for (const index of [0, 1, 2, 3, 4, 5]) {
+  if (galleryOnly) {
+    leaks(snapshot(resolve(app, 'out'), identity, read('.m18/digest')), false);
+    const canonical = JSON.parse(read('apps/local-api/assets.json'));
+    for (const entry of Object.values<{ data: string }>(canonical.files))
+      assert(!Buffer.from(entry.data, 'base64').includes(marker));
+  }
+  for (const index of galleryOnly ? [4] : [0, 1, 2, 3, 4, 5]) {
     try {
       await measure(index, [1, 2, 5].includes(index), index >= 4);
     } finally {
@@ -850,13 +862,15 @@ try {
       assert(!existsSync(trial));
     }
   }
-  for (const kind of ['compat', 'paired'] as const) {
-    compare(kind, 1, results.get(kind + 0)!, results.get(kind + 1)!);
-    compare(kind, 2, results.get(kind + 3)!, results.get(kind + 2)!);
-    compare(kind, 3, results.get(kind + 0)!, results.get(kind + 3)!);
-    compare(kind, 4, results.get(kind + 1)!, results.get(kind + 2)!);
+  if (!galleryOnly) {
+    for (const kind of ['compat', 'paired'] as const) {
+      compare(kind, 1, results.get(kind + 0)!, results.get(kind + 1)!);
+      compare(kind, 2, results.get(kind + 3)!, results.get(kind + 2)!);
+      compare(kind, 3, results.get(kind + 0)!, results.get(kind + 3)!);
+      compare(kind, 4, results.get(kind + 1)!, results.get(kind + 2)!);
+    }
+    compare('gallery', 5, results.get('gallery4')!, results.get('gallery5')!);
   }
-  compare('gallery', 5, results.get('gallery4')!, results.get('gallery5')!);
 } finally {
   rmSync(root, { recursive: true });
   assert(!existsSync(root));

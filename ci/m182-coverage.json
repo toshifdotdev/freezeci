@@ -110,6 +110,7 @@
   ],
   "ui": [
     "frontend/packages/ui/index.ts",
+    "frontend/packages/ui/src/primitives.tsx",
     "frontend/apps/local-ui/app/layout.tsx",
     "frontend/apps/local-ui/app/page.tsx",
     "frontend/apps/local-ui/app/pair/page.tsx",

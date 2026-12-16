@@ -102,6 +102,7 @@ export function inventory(ui: string) {
         path.startsWith(join(ui, app, 'app') + '/') ||
         path.startsWith(join(ui, app, 'src') + '/') ||
         path === entry ||
+        path === join(ui, controls, 'src/primitives.tsx') ||
         generated.includes(path),
     );
     all.add(path);
@@ -109,6 +110,7 @@ export function inventory(ui: string) {
     if (used) reachable.add(path);
   }
   assert(all.has(entry));
+  assert(all.has(join(ui, controls, 'src/primitives.tsx')));
   for (const path of generated) assert(initial.has(path));
   const files = [...reachable];
   assert(files.some((path) => path === join(ui, app, 'src/detail.tsx')));

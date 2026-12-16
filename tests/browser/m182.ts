@@ -406,6 +406,15 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       }
     }
     if (!audit && (width === 1440 || width === 320)) {
+      await action('Find an operation').click();
+      await page.getByRole('searchbox').fill('no-such-operation');
+      await expect(rows).toHaveCount(0);
+      await action('Clear filters').click();
+      await expect(rows).toHaveCount(50);
+      await page.getByLabel('Filter by outcome').selectOption('Failed');
+      await expect(rows).toHaveCount(0);
+      await action('Close filters').click();
+      await expect(rows).toHaveCount(50);
       await action('Overview').click();
       await expect(page.getByLabel('Project status')).toContainText('not inspected');
       await page.keyboard.press('Control+k');

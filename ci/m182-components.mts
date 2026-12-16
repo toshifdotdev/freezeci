@@ -34,8 +34,12 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             "import {createRoot} from 'react-dom/client';" +
             (paired
               ? "import Page from './app/pair/page';"
-              : "import {Compatibility as Page} from './src/compatibility';") +
-            "createRoot(document.getElementById('mount')).render(<Page versionLimit={1024}/>);",
+              : "import {Compatibility as Page} from './src/compatibility';import {Hierarchy} from '@freezeci/ui';") +
+            "createRoot(document.getElementById('mount')).render(<><Page versionLimit={1024}/>" +
+            (paired
+              ? ''
+              : `<Hierarchy label="Sample" items={[{id:"a",label:"Folder",children:[{id:"c",label:"Child"}]},{id:"b",label:"Other"}]} onPick={()=>{}}/>`) +
+            '</>);',
           loader: 'tsx',
           resolveDir: resolve('frontend/apps/local-ui'),
         },
@@ -190,6 +194,15 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             assert.equal(host.ids().length, 1);
             assert.deepEqual(fixture.requests, []);
           }
+          await button('Find an operation').click();
+          const searchBox = page.getByRole('searchbox');
+          await searchBox.fill('not present');
+          await button('Clear filters').click();
+          await searchBox.fill('pin');
+          await searchBox.press('Escape');
+          await page.getByLabel('Filter by outcome').selectOption('Queued');
+          await expect(page.locator('li button')).toHaveCount(0);
+          await button('Close filters').click();
           await button('Collapse navigation').click();
           await button('Expand navigation').click();
           await button('Overview').click();
@@ -214,6 +227,14 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await editor.getByText('Spacious', { exact: true }).click();
           await editor.getByText('Reduced', { exact: true }).click();
           await page.getByRole('slider').press('ArrowLeft');
+          await button('Increase First pane percentage').click();
+          await button('Decrease First pane percentage').click();
+          const numeric = page.getByRole('spinbutton');
+          await numeric.fill('55.5');
+          await expect(numeric).toHaveAttribute('aria-invalid', 'true');
+          await expect(page.getByRole('slider')).toHaveValue('64');
+          await numeric.fill('55');
+          await expect(page.getByRole('slider')).toHaveValue('55');
           await button('Validate changes').click();
           await expect(button('Save appearance')).toBeEnabled();
           lost = true;
@@ -422,6 +443,28 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           } finally {
             await inspect('wide');
           }
+          const folder = page.getByRole('treeitem', { name: 'Folder' });
+          await folder.focus();
+          for (const key of [
+            'ArrowRight',
+            'ArrowRight',
+            'Enter',
+            'ArrowLeft',
+            'ArrowLeft',
+            'End',
+            'Home',
+            'ArrowDown',
+            'ArrowUp',
+            'o',
+            'Space',
+          ])
+            await page.keyboard.press(key);
+          await expect(page.getByRole('treeitem', { name: 'Other' })).toHaveAttribute(
+            'aria-selected',
+            'true',
+          );
+          await folder.click();
+          await expect(page.getByRole('treeitem', { name: 'Child' })).toBeVisible();
         }
         const ids: number[] = await page.evaluate(() =>
           Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),

@@ -54,8 +54,9 @@ const allowed = [
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
-  /^M182 coverage sources 116 \d{1,3} \d{1,3}$/,
+  /^M182 coverage sources 117 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
+  /^M182 coverage rows 117(?: \d{1,6}){4}$/,
   /^M182 coverage rows 113(?: \d{1,6}){16}$/,
   /^M183 inventory (?:core 354 302 293 4|ui 295 191 183 3)$/,
   /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
@@ -80,7 +81,7 @@ for (const source of lines) {
   )
     counters.push(line);
   if (
-    label === 'styles' &&
+    (label === 'styles' || label === 'gallery') &&
     /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|narrow|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
       line,
     )
@@ -212,6 +213,11 @@ try {
       once(/^M183 nested order 1 12 354$/);
       once(/^M183 nested order 2 12 354$/);
     }
+    if (label === 'gallery') {
+      once(/^M183 styles summary 1 0$/);
+      once(/^M183 styles bytes 4 gallery /);
+      once(/^M183 styles usage 4 gallery /);
+    }
     if (label === 'styles') {
       once(/^M183 styles summary 10 0$/);
       once(/^M183 styles regression [01] 1 [1-9]\d{0,6}$/, 2);
@@ -339,7 +345,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 116 0$/);
+      once(/^M182 coverage gates 117 0$/);
       const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
       assert(Number.isSafeInteger(added) && added >= 70);
       once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));

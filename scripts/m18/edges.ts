@@ -17,16 +17,13 @@ const edges = new Map<string, string[]>([
   ['app/page.tsx', ['../src/compatibility', limit]],
   ['src/assets.d.ts', []],
   ['app/pair/page.tsx', ['../../src/paired']],
-  [
-    'src/paired.tsx',
-    ['react', controls, descriptor, './client', './session', './dashboard', './controls'],
-  ],
+  ['src/paired.tsx', ['react', controls, descriptor, './client', './session', './dashboard']],
   [
     'src/dashboard.tsx',
     ['react', descriptor, controls, './appearance', './controls', './foundation', './session'],
   ],
   ['src/appearance.tsx', ['react', controls, descriptor]],
-  ['src/controls.tsx', ['react', './foundation']],
+  ['src/controls.tsx', ['react', controls, './foundation']],
   ['src/session.ts', [descriptor, './client.ts', './events.ts', './foundation.ts']],
   ['src/foundation.ts', [descriptor, './client.ts']],
   ['src/events.ts', [descriptor]],
@@ -36,17 +33,27 @@ const edges = new Map<string, string[]>([
 ]);
 
 export function browserAllows(owner: 'local-ui' | 'ui', specifier: string) {
-  if (owner === 'ui') return specifier === button;
+  if (owner === 'ui') return specifier === button || specifier === 'react';
   return !specifier.startsWith('.') && [...edges.values()].some((list) => list.includes(specifier));
 }
 
 export function inspectModule(file: string, source: string) {
   if (file === 'packages/ui/index.ts') {
-    if (source.trim() !== "export { Button } from '" + button + "';")
+    if (
+      source.trim() !==
+      "export { Button } from '" +
+        button +
+        "';\nexport { FilterBar, Glyph, Hierarchy, Stepper } from './src/primitives';"
+    )
       throw new Error('Unexpected control export');
-    return [button];
+    return [button, './src/primitives'];
   }
-  const permitted = edges.get(file);
+  const permitted =
+    file === 'packages/ui/src/primitives.tsx'
+      ? ['react']
+      : file === 'dev/gallery/page.tsx'
+        ? ['react', controls]
+        : edges.get(file);
   if (!permitted) throw new Error('Unreviewed browser module');
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
   if (
@@ -149,8 +156,21 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
   const app = project(folder);
   assert.equal(app.options.rootDir, workspace);
   assert(app.fileNames.includes(entry));
-  assert.deepEqual(project(ui).fileNames, [entry]);
+  const primitives = join(ui, 'src/primitives.tsx');
+  assert(app.fileNames.includes(primitives));
+  assert.deepEqual(project(ui).fileNames, [entry, primitives]);
+  assert(lstatSync(join(ui, 'src')).isDirectory() && lstatSync(primitives).isFile());
+  assert.deepEqual(readdirSync(join(ui, 'src')), ['primitives.tsx']);
+  assert.equal(realpathSync(primitives), primitives);
+  assert.equal(
+    ts.resolveModuleName('./src/primitives', entry, app.options, ts.sys).resolvedModule
+      ?.resolvedFileName,
+    primitives,
+  );
+  inspectModule('packages/ui/src/primitives.tsx', readFileSync(primitives, 'utf8'));
+  graph.set(primitives, []);
   const knownUi = [
+    'src',
     'index.ts',
     'package.json',
     'tsconfig.json',
@@ -160,7 +180,7 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
   assert(readdirSync(ui).every((file) => knownUi.includes(file)));
   assert.equal(realpathSync(entry), entry);
   inspectModule('packages/ui/index.ts', readFileSync(entry, 'utf8'));
-  graph.set(entry, []);
+  graph.set(entry, [primitives]);
 
   // Check both resolvers at the consuming app. A root or stale local copy
   // must not satisfy the generated declarations or runtime imports.
@@ -210,8 +230,21 @@ export function inspectShell(folder: string, graph: Map<string, string[]>) {
   }
   for (const file of edges.keys()) assert(graph.has(resolve(folder, file)));
   assert(lstatSync(join(folder, 'app/shell.css')).isFile());
+  const dev = join(folder, 'dev'),
+    gallery = join(dev, 'gallery');
+  assert(lstatSync(dev).isDirectory() && lstatSync(gallery).isDirectory());
+  assert.deepEqual(readdirSync(dev), ['gallery']);
+  assert.deepEqual(readdirSync(gallery).sort(), ['gallery.css', 'page.tsx', 'tsconfig.json']);
+  for (const name of readdirSync(gallery)) assert(lstatSync(join(gallery, name)).isFile());
+  inspectModule('dev/gallery/page.tsx', readFileSync(join(gallery, 'page.tsx'), 'utf8'));
+  assert(
+    !/url\s*\(|https?:|@import|@source|@plugin|@config|\\|\/\*/i.test(
+      readFileSync(join(gallery, 'gallery.css'), 'utf8'),
+    ),
+  );
   const files = readdirSync(folder);
   const known = [
+    'dev',
     'app',
     'src',
     'package.json',

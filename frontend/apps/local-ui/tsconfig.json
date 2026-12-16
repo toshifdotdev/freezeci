@@ -25,6 +25,7 @@
   "include": [
     "next-env.d.ts",
     "../../packages/ui/index.ts",
+    "../../packages/ui/src/primitives.tsx",
     "app/**/*.tsx",
     "src/**/*.tsx",
     "src/**/*.ts",

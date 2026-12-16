@@ -126,6 +126,9 @@ case "$1" in
     [[ "$FREEZECI_M182_TIER" = browser || "$FREEZECI_M182_TIER" = live ]]
     check compatibility pnpm m18:browser
     check paired pnpm m182:browser
+    if [[ "$workflow" = .github/workflows/m1-8-3.yml ]]; then
+      check gallery node ci/m183-styles.mts --gallery
+    fi
     ;;
   live)
     test "$FREEZECI_M182_TIER" = live
