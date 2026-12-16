@@ -32,9 +32,13 @@ assert(
 assert(job.if.includes('github.actor_id == github.repository_owner_id'));
 assert(job.if.includes("github.ref == 'refs/heads/main'"));
 assert(job.if.includes("inputs.tier == 'locks' && !inputs.live"));
+assert(job.if.includes("inputs.tier == 'project' && !inputs.live"));
 const compare = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m183-locks.sh');
 assert.equal(compare.length, 1);
-assert.equal(compare[0].if, "${{ inputs.tier == 'locks' && !inputs.live }}");
+assert.equal(
+  compare[0].if,
+  "${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}",
+);
 for (const step of job.steps) {
   if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))
     assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");

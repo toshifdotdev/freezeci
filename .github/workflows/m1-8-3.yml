@@ -23,7 +23,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, locks, styles]
+        options: [live, locks, styles, project]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -40,7 +40,8 @@ jobs:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
       ((inputs.tier == 'live' && inputs.live) ||
-       (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live)) &&
+       (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live) ||
+       (inputs.tier == 'project' && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -106,7 +107,7 @@ jobs:
           chmod 700 "$tools/package/bin/pnpm.cjs"
           ln -s "$tools/package/bin/pnpm.cjs" "$tools/pnpm"
       - name: Compare disposable lockfiles
-        if: ${{ inputs.tier == 'locks' && !inputs.live }}
+        if: ${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}
         timeout-minutes: 20
         run: bash ci/m183-locks.sh
       - name: Acquire frozen dependencies and check the public inventory

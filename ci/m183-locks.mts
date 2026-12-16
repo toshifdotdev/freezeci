@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { isDeepStrictEqual } from 'node:util';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
@@ -25,6 +26,8 @@ process.on('uncaughtException', (error) => {
   process.exit(1);
 });
 assert.match(process.cwd(), /^\/tmp\/freezeci-182-\d+$/);
+const tier = process.argv[2];
+assert(tier === 'locks' || tier === 'project');
 const { parse } = createRequire(import.meta.url)(resolve('parser'));
 const yaml = (raw: Buffer) => parse(raw.toString(), { maxAliasCount: 0 });
 const hash = (raw: Buffer | string) => createHash('sha256').update(raw).digest('hex');
@@ -109,6 +112,19 @@ function inputs(layout: Layout, mode: string, names: string[]) {
       '@types/node',
       'esbuild',
     ];
+    if (mode === 'toolchain' || mode === 'repeat') {
+      tools.push('@eslint/js', 'eslint', 'typescript-eslint', 'prettier', 'typescript');
+      Object.assign(result.get(contract)!, {
+        type: 'module',
+        exports: {
+          './descriptor': { types: './dist/descriptor.d.ts', default: './dist/descriptor.js' },
+          './limit': { types: './dist/limit.d.ts', default: './dist/limit.js' },
+          './protocol': { types: './dist/protocol.d.ts' },
+        },
+      });
+      Object.assign(result.get(ui)!, { type: 'module' });
+      Object.assign(entry, { name: '@freezeci/frontend', type: 'module' });
+    }
     entry.devDependencies = Object.fromEntries(tools.map((k) => [k, root.devDependencies[k]]));
   }
   if (mode !== 'base' && layout !== 'core') {
@@ -119,6 +135,9 @@ function inputs(layout: Layout, mode: string, names: string[]) {
       version: '0.0.0',
       dependencies: shared,
     });
+    if (layout === 'ui' && (mode === 'toolchain' || mode === 'repeat')) {
+      Object.assign(result.get(controls)!, { type: 'module', exports: { '.': './index.ts' } });
+    }
     if (mode !== 'importer') {
       result.get(controls)!.devDependencies = {
         tailwindcss: app.devDependencies.tailwindcss,
@@ -356,6 +375,23 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
     const raw = readFileSync(path);
     if (frozen) assert(raw.equals(original));
     const current = facts(raw);
+    if (tier === 'project') {
+      assert(current.bytes <= 150000);
+      const doc = yaml(raw);
+      for (const key of current.ids) assert.deepEqual(doc.packages[key], lock.packages[key]);
+      let missing = 0,
+        changed = 0;
+      for (const [key, value] of Object.entries(doc.snapshots)) {
+        if (!Object.hasOwn(lock.snapshots, key)) missing++;
+        else if (!isDeepStrictEqual(value, lock.snapshots[key])) changed++;
+      }
+      console.log('M183 locks contexts', tag, missing, changed, current.digest);
+      assert.equal(missing + changed, 0);
+      if (!frozen) {
+        assert(await resolveOnly(dir, true));
+        assert(readFileSync(path).equals(raw));
+      }
+    }
     assert.deepEqual(Object.keys(current.importers).sort(), [...data.keys()].sort());
     for (const [key, pkg] of data) {
       const importer = current.importers[key];
@@ -403,20 +439,41 @@ try {
   assert(await trial('shared', 'base', [], control));
   const core = await trial('core', 'base', [], control);
   assert(core);
-  for (const layout of ['shared', 'ui'] as const) {
-    const base = layout === 'shared' ? control : await trial(layout, 'base', [], control);
-    assert(base);
-    assert(await trial(layout, 'importer', [], base));
-    const shared = await trial(layout, 'controls', [], base);
-    assert(shared);
-    const all: string[] = [];
-    for (const [id, names] of Object.entries(cohorts)) {
-      const one = await trial(layout, id, names, shared);
-      if (one) assert.notEqual(one.digest, shared.digest);
-      all.push(...names);
-      if (id !== 'icons') await trial(layout, 'all-' + id, all, shared);
+  if (tier === 'project') {
+    assert.equal(core.bytes, 107574);
+    assert.equal(core.digest, '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
+    const a1 = await trial('ui', 'controls', [], control);
+    assert(
+      a1 &&
+        a1.bytes === 73478 &&
+        a1.digest === '93ebb8e139e109a5cfd9773f7bff493cb4d069350fcb5c473b7a90b13aa64f54',
+    );
+    const tools = await trial('ui', 'toolchain', [], a1);
+    const again = await trial('ui', 'repeat', [], a1);
+    assert(tools && again && tools.digest === again.digest);
+    assert.deepEqual(tools.duplicates.slice(2), [1, 1]);
+    const union = Array.from(new Set([...core.ids, ...tools.ids])).sort();
+    assert.deepEqual(union, control.ids);
+    console.log(
+      'M183 locks union',
+      union.length,
+      core.ids.length + tools.ids.length - union.length,
+    );
+  } else
+    for (const layout of ['shared', 'ui'] as const) {
+      const base = layout === 'shared' ? control : await trial(layout, 'base', [], control);
+      assert(base);
+      assert(await trial(layout, 'importer', [], base));
+      const shared = await trial(layout, 'controls', [], base);
+      assert(shared);
+      const all: string[] = [];
+      for (const [id, names] of Object.entries(cohorts)) {
+        const one = await trial(layout, id, names, shared);
+        if (one) assert.notEqual(one.digest, shared.digest);
+        all.push(...names);
+        if (id !== 'icons') await trial(layout, 'all-' + id, all, shared);
+      }
     }
-  }
   assert(retained);
   const unchanged = () => {
     assert(retained);
@@ -429,7 +486,8 @@ try {
   unchanged();
   const repeat = await trial('core', 'repeat', [], core);
   assert(repeat && repeat.digest === core.digest);
-  assert(!denied && connections > 0);
+  // A strictly subtractive projection can resolve entirely from the seed.
+  assert(!denied && (tier === 'project' || connections > 0));
   console.log('M183 locks summary', failed, connections, Number(core.digest === repeat.digest));
   console.log('M183 locks rejected', rejected, overLimit);
   assert.equal(failed, 0);

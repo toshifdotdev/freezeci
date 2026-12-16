@@ -7,7 +7,7 @@ test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.ym
 test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
 test "$RUNNER_ENVIRONMENT" = github-hosted
-test "$FREEZECI_M182_TIER" = locks
+case "$FREEZECI_M182_TIER" in locks|project) ;; *) exit 1 ;; esac
 test "$GITHUB_RUN_ATTEMPT" = 1
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 work="/tmp/freezeci-182-$GITHUB_RUN_ID"
@@ -45,8 +45,8 @@ sudo -n /usr/bin/unshare --net --pid --fork --mount-proc --kill-child -- /bin/ba
   test -z "$routes"
   exec /usr/bin/setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
     /usr/bin/env -i PATH="$3" HOME="$4/home" TMPDIR="$4/tmp" LANG=C.UTF-8 \
-    "$5" "$6/ci/m183-locks.mts"
-' bash "$(id -u)" "$(id -g)" "$base" "$work" "$node_bin" "$GITHUB_WORKSPACE" 2>private || rc=$?
+    "$5" "$6/ci/m183-locks.mts" "$7"
+' bash "$(id -u)" "$(id -g)" "$base" "$work" "$node_bin" "$GITHUB_WORKSPACE" "$FREEZECI_M182_TIER" 2>private || rc=$?
 stop_relay
 trap - EXIT
 echo 'M183 locks relay stopped'
