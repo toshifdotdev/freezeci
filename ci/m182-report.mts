@@ -65,6 +65,13 @@ const allowed = [
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
+  if (
+    (label === 'split' || label === 'rollback' || label === 'live') &&
+    /^M183 split (?:stage|pairs|inventory|client|order|ready|restored|installed|failure|reason)(?: \d{1,9}){1,8}$/.test(
+      line,
+    )
+  )
+    counters.push(line);
   if (label === 'notices' && /^M183 license(?: \d{1,5}){8}$/.test(line)) counters.push(line);
   if (
     label === 'baseline' &&
@@ -191,6 +198,15 @@ try {
       for (const id of [22, 44, 58, 113, 124, 142, 213, 214, 295, 341, 366, 368])
         once(new RegExp('^M183 license ' + id + ' '));
     }
+    if (label === 'split') {
+      once(/^M183 split pairs 2 2$/, 2);
+      once(/^M183 split client /, 2);
+      once(/^M183 split inventory /, 4);
+      once(/^M183 split order 1 12 354$/);
+      once(/^M183 split order 2 12 354$/);
+      once(/^M183 split ready 2 1$/);
+    }
+    if (label === 'rollback') once(/^M183 split restored 458 354$/);
     if (label === 'styles') {
       once(/^M183 styles summary 10 0$/);
       once(/^M183 styles regression [01] 1 [1-9]\d{0,6}$/, 2);
@@ -251,6 +267,7 @@ try {
     if (label === 'paired') once(/^M182 reconnect 3 /);
     if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
     if (label === 'live') {
+      if (process.env.FREEZECI_M183_SPLIT === 'true') once(/^M183 split installed 1 1$/);
       for (const phase of ['before', 'after', 'controlBefore', 'controlAfter'])
         for (const index of [0, 1, 2])
           once(new RegExp('^M182 memory ' + phase + ' ' + index + ' '));

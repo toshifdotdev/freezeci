@@ -23,7 +23,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, locks, styles, project]
+        options: [live, locks, styles, project, split]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -39,7 +39,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      ((inputs.tier == 'live' && inputs.live) ||
+      ((inputs.tier == 'live' && inputs.live) || (inputs.tier == 'split' && inputs.live) ||
        (inputs.tier == 'locks' && !inputs.live) || (inputs.tier == 'styles' && !inputs.live) ||
        (inputs.tier == 'project' && !inputs.live)) &&
       github.ref == 'refs/heads/main' &&
@@ -55,7 +55,8 @@ jobs:
       FREEZECI_APPROVED_SHA: ${{ inputs.revision }}
       FREEZECI_APPROVED_LOCK: ${{ inputs.lock }}
       REVIEW_DIGEST: ${{ inputs.workflow_digest }}
-      FREEZECI_M182_TIER: ${{ inputs.tier }}
+      FREEZECI_M182_TIER: ${{ inputs.tier == 'split' && 'live' || inputs.tier }}
+      FREEZECI_M183_SPLIT: ${{ inputs.tier == 'split' }}
       NEXT_TELEMETRY_DISABLED: '1'
     defaults:
       run:
@@ -110,6 +111,12 @@ jobs:
         if: ${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}
         timeout-minutes: 20
         run: bash ci/m183-locks.sh
+      - name: Regenerate both pinned workspace plans
+        if: ${{ inputs.tier == 'split' && inputs.live }}
+        env:
+          FREEZECI_M182_TIER: split
+        timeout-minutes: 4
+        run: bash ci/m183-locks.sh
       - name: Acquire frozen dependencies and check the public inventory
         if: ${{ inputs.live || inputs.tier == 'styles' }}
         timeout-minutes: 4
@@ -143,6 +150,10 @@ jobs:
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
+      - name: Build both install orders and verify the isolated client offline
+        if: ${{ inputs.tier == 'split' && inputs.live }}
+        timeout-minutes: 14
+        run: bash ci/m182-run.sh split
       - name: Compare full and selective styles offline
         if: ${{ inputs.tier == 'styles' && !inputs.live }}
         timeout-minutes: 26
@@ -157,17 +168,31 @@ jobs:
         if: ${{ success() && inputs.live }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh browser
+      - name: Reserve time for live verification and cleanup
+        if: ${{ inputs.tier == 'split' && inputs.live }}
+        timeout-minutes: 1
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          marker="/tmp/freezeci-182-$GITHUB_RUN_ID/.owned"
+          test "$(cat "$marker")" = "$GITHUB_SHA"
+          age=$(( $(date +%s) - $(stat -c %Y "$marker") ))
+          (( age >= 0 && age <= 1320 ))
       - name: Prepare pinned synthetic services
         id: docker
-        if: ${{ inputs.live && inputs.tier == 'live' }}
+        if: ${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}
         timeout-minutes: 4
         run: bash ci/m182-docker.sh prepare
       - name: Verify both installed live journeys
-        if: ${{ inputs.live && inputs.tier == 'live' }}
+        if: ${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}
         timeout-minutes: 12
         env:
           FREEZECI_M182_LIVE: 'true'
         run: bash ci/m182-run.sh live
+      - name: Retire both projections and verify rollback offline
+        if: ${{ inputs.tier == 'split' && inputs.live }}
+        timeout-minutes: 4
+        run: bash ci/m182-run.sh rollback
       - name: Measure all affected source coverage without network access
         if: ${{ success() && steps.suite.outcome == 'success' }}
         timeout-minutes: 4
@@ -178,7 +203,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
-          for stage in fast suite browser live coverage styles; do
+          for stage in fast suite browser live coverage styles split rollback; do
             unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
             state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
             if [[ -n "$state" ]]; then

@@ -17,10 +17,15 @@ for key in RUNNER_ENVIRONMENT GITHUB_ACTIONS GITHUB_ACTOR GITHUB_ACTOR_ID GITHUB
   GITHUB_REF FREEZECI_APPROVED_SHA FREEZECI_APPROVED_LOCK REVIEW_DIGEST FREEZECI_M182_TIER; do
   vars+=("$key=${!key:?}")
 done
+if [[ "${FREEZECI_M183_SPLIT:-false}" = true ]]; then
+  test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
+  test "$FREEZECI_M182_TIER" = live
+  vars+=(FREEZECI_M183_SPLIT=true)
+fi
 drop=(/usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --no-new-privs)
 case "$stage" in
   acquire) exec /usr/bin/env -i "${vars[@]}" /bin/bash ci/m182.sh acquire ;;
-  fast|browser|suite|coverage|styles)
+  fast|browser|suite|coverage|styles|split|rollback)
     net=(-p PrivateNetwork=yes)
     drop+=(--clear-groups)
     ;;
@@ -41,6 +46,8 @@ case "$stage" in
   live) limit=680 ;;
   coverage) limit=200 ;;
   styles) limit=1500 ;;
+  split) limit=800 ;;
+  rollback) limit=215 ;;
 esac
 unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
 guard=()

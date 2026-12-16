@@ -82,6 +82,24 @@ case "$1" in
     check export pnpm m18:export
     check pack pnpm m182:pack
     ;;
+  split|rollback)
+    test "$workflow" = .github/workflows/m1-8-3.yml
+    test "$FREEZECI_M183_SPLIT" = true
+    test "$FREEZECI_M182_TIER" = live
+    routes=$(/usr/sbin/ip route show default)
+    test -z "$routes"
+    check "$1" node ci/m183-split.mts "$1"
+    if [[ "$1" = split ]]; then
+      candidate() ( cd "$work/second/core" && exec pnpm "$@" )
+      check consumer candidate m182:consumer
+      check companion candidate exec node ci/m182-companion.mts
+      check compatibility candidate m18:browser
+      check paired candidate m182:browser
+    else
+      check consumer pnpm m182:consumer
+      check companion node ci/m182-companion.mts
+    fi
+    ;;
   styles)
     test "$workflow" = .github/workflows/m1-8-3.yml
     test "$FREEZECI_M182_TIER" = styles
@@ -112,7 +130,12 @@ case "$1" in
     test "$FREEZECI_M182_TIER" = live
     test "$FREEZECI_M182_LIVE" = true
     test -S /var/run/docker.sock
-    check live keyring pnpm m182:integration
+    if [[ "${FREEZECI_M183_SPLIT:-false}" = true ]]; then
+      test "$workflow" = .github/workflows/m1-8-3.yml
+      check live keyring node ci/m183-split.mts live
+    else
+      check live keyring pnpm m182:integration
+    fi
     check native keyring node ci/m182-coverage.mts --native
     ;;
   coverage)

@@ -145,6 +145,17 @@ for (const name of ['checkout', 'reservation'] as const) {
             expect(await profile(doc)).toBe(projects[name]);
             expect(Buffer.from(JSON.stringify(doc)).equals(bytes)).toBe(true);
           }
+      // The measured split is a delivery trial only, across both projects and driver sets.
+      for (const candidate of [
+        '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5',
+        'a636b4ffa51dbaaa3901fc5b0c8cfddd2676607a322ffedb262925f040b1183a',
+      ])
+        for (const integration of variants)
+          for (const count of [0, 1, 2]) {
+            const unapproved = await vector(name, candidate, integration, count);
+            expect(await matchesPolicy(unapproved)).toBe(true);
+            expect(await profile(unapproved).then(() => 'accepted', code)).toBe('profile');
+          }
       const swapped = await vector(name, 'f'.repeat(64), variants[0]!, 1);
       const altered = await vector(name, locks[0]!, [...common, '0'.repeat(64)], 1);
       for (const doc of [swapped, altered]) {

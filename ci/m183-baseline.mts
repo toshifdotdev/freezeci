@@ -34,14 +34,28 @@ assert(job.if.includes("github.ref == 'refs/heads/main'"));
 assert(job.if.includes("inputs.tier == 'locks' && !inputs.live"));
 assert(job.if.includes("inputs.tier == 'project' && !inputs.live"));
 const compare = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m183-locks.sh');
-assert.equal(compare.length, 1);
+assert(job.if.includes("inputs.tier == 'split' && inputs.live"));
+assert.equal(compare.length, 2);
+const splitOnly = "${{ inputs.tier == 'split' && inputs.live }}";
+assert.equal(compare[1].if, splitOnly);
+assert.equal(compare[1].env.FREEZECI_M182_TIER, 'split');
+assert.equal(job.env.FREEZECI_M183_SPLIT, "${{ inputs.tier == 'split' }}");
+assert.equal(job.env.FREEZECI_M182_TIER, "${{ inputs.tier == 'split' && 'live' || inputs.tier }}");
+for (const stage of ['split', 'rollback']) {
+  const steps = job.steps.filter((s: { run?: string }) => s.run === 'bash ci/m182-run.sh ' + stage);
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].if, splitOnly);
+}
 assert.equal(
   compare[0].if,
   "${{ (inputs.tier == 'locks' || inputs.tier == 'project') && !inputs.live }}",
 );
 for (const step of job.steps) {
   if (step.run?.includes('docker.sh prepare') || step.run?.includes('m182-run.sh live'))
-    assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");
+    assert.equal(
+      step.if,
+      "${{ inputs.live && (inputs.tier == 'live' || inputs.tier == 'split') }}",
+    );
 }
 assert.equal(workflow.on.workflow_dispatch.inputs.approve.default, false);
 assert.equal(workflow.on.workflow_dispatch.inputs.live.default, false);

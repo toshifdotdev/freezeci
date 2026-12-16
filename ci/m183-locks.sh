@@ -7,7 +7,7 @@ test "$GITHUB_WORKFLOW_REF" = 'toshifdotdev/freezeci/.github/workflows/m1-8-3.ym
 test "$GITHUB_SHA" = "$FREEZECI_APPROVED_SHA"
 test "$GITHUB_SHA" = "$(git rev-parse HEAD)"
 test "$RUNNER_ENVIRONMENT" = github-hosted
-case "$FREEZECI_M182_TIER" in locks|project) ;; *) exit 1 ;; esac
+case "$FREEZECI_M182_TIER" in locks|project|split) ;; *) exit 1 ;; esac
 test "$GITHUB_RUN_ATTEMPT" = 1
 [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
 work="/tmp/freezeci-182-$GITHUB_RUN_ID"

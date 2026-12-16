@@ -1,5 +1,6 @@
 // Hosted lock-only measurements. Never write into the checkout, install a
 // candidate or let a measured digest authorize a build or an evidence origin.
+import { splitPins } from './m183-pins.mts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -27,7 +28,7 @@ process.on('uncaughtException', (error) => {
 });
 assert.match(process.cwd(), /^\/tmp\/freezeci-182-\d+$/);
 const tier = process.argv[2];
-assert(tier === 'locks' || tier === 'project');
+assert(tier === 'locks' || tier === 'project' || tier === 'split');
 const { parse } = createRequire(import.meta.url)(resolve('parser'));
 const yaml = (raw: Buffer) => parse(raw.toString(), { maxAliasCount: 0 });
 const hash = (raw: Buffer | string) => createHash('sha256').update(raw).digest('hex');
@@ -428,6 +429,7 @@ function projectedSnapshots(ids: string[], layout: Layout, importers: Facts['imp
   return { expected, adjusted };
 }
 
+const plans = new Map<'core' | 'ui', Map<string, Buffer>>();
 let failed = 0;
 let overLimit = 0;
 let rejected = 0;
@@ -456,7 +458,7 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
     const raw = readFileSync(path);
     if (frozen) assert(raw.equals(original));
     const current = facts(raw);
-    if (tier === 'project') {
+    if (tier !== 'locks') {
       assert(current.bytes <= 150000);
       const doc = yaml(raw);
       for (const key of current.ids) assert.deepEqual(doc.packages[key], lock.packages[key]);
@@ -508,6 +510,14 @@ async function trial(layout: Layout, mode: string, names: string[], base: Facts)
       assert.equal(current.packages[name + '@' + version]!.resolution.integrity, integrity);
     }
     files.set('pnpm-lock.yaml', raw);
+    if (
+      tier === 'split' &&
+      ((layout === 'core' && mode === 'base') || (layout === 'ui' && mode === 'toolchain'))
+    ) {
+      assert.equal(current.bytes, splitPins[layout].size);
+      assert.equal(current.digest, splitPins[layout].digest);
+      plans.set(layout, new Map(files));
+    }
     const allowed = [...files.keys()];
     for (const entry of readdirSync(dir, { recursive: true, withFileTypes: true })) {
       const file = join(entry.parentPath, entry.name);
@@ -533,7 +543,7 @@ try {
   assert(await trial('shared', 'base', [], control));
   const core = await trial('core', 'base', [], control);
   assert(core);
-  if (tier === 'project') {
+  if (tier !== 'locks') {
     assert.equal(core.bytes, 107574);
     assert.equal(core.digest, '6bfaf2c01df02575fd302462d53256c323c7a1ce4a95fd2e2fd1fffcc6904ae5');
     const a1 = await trial('ui', 'controls', [], control);
@@ -545,6 +555,8 @@ try {
     const tools = await trial('ui', 'toolchain', [], a1);
     const again = await trial('ui', 'repeat', [], a1);
     assert(tools && again && tools.digest === again.digest);
+    assert.equal(tools.bytes, splitPins.ui.size);
+    assert.equal(tools.digest, splitPins.ui.digest);
     assert.deepEqual(tools.duplicates.slice(2), [1, 1]);
     const union = Array.from(new Set([...core.ids, ...tools.ids])).sort();
     assert.deepEqual(union, control.ids);
@@ -581,10 +593,30 @@ try {
   const repeat = await trial('core', 'repeat', [], core);
   assert(repeat && repeat.digest === core.digest);
   // A strictly subtractive projection can resolve entirely from the seed.
-  assert(!denied && (tier === 'project' || connections > 0));
+  assert(!denied && (tier !== 'locks' || connections > 0));
   console.log('M183 locks summary', failed, connections, Number(core.digest === repeat.digest));
   console.log('M183 locks rejected', rejected, overLimit);
   assert.equal(failed, 0);
+  if (tier === 'split') {
+    assert.equal(plans.size, 2);
+    mkdirSync('plan');
+    for (const [side, files] of plans) {
+      const dir = resolve('plan', side);
+      mkdirSync(dir);
+      for (const [name, content] of files) {
+        const path = resolve(dir, name);
+        assert(path.startsWith(dir + '/'));
+        mkdirSync(join(path, '..'), { recursive: true });
+        writeFileSync(
+          path,
+          side === 'core' && name.endsWith('package.json')
+            ? readFileSync(join(source, name))
+            : content,
+          { flag: 'wx', mode: 0o600 },
+        );
+      }
+    }
+  }
 } finally {
   if (retained) rmSync(retained.dir, { recursive: true });
   proxy.close();
