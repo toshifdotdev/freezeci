@@ -38,6 +38,72 @@ export function Glyph({ name }: { name: keyof typeof icons }) {
   return <Icon aria-hidden="true" focusable="false" size={17} strokeWidth={1.75} />;
 }
 
+export function ProductMark({ size = 27 }: { size?: 16 | 24 | 27 | 48 }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M1 6 12 .3 23 6 12 11.7ZM1 8.25 11 13.48V23.7L1 18.38ZM13 13.48 23 8.25V12.3L13 17.5ZM13 19.72 23 14.5V18.35L13 23.7Z" />
+    </svg>
+  );
+}
+
+// Decorative artwork for empty surfaces only. The enclosing notice always
+// supplies the actual reason and a text alternative for the next step.
+function IndexArt({ kind }: { kind: 'empty' | 'filtered' | 'disconnected' }) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      className="index-art"
+      data-art={kind}
+      width="136"
+      height="92"
+      viewBox="0 0 160 108"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.6"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+    >
+      {kind === 'filtered' ? (
+        <>
+          <path
+            fill="var(--surface)"
+            d="M10 63 68 39l61 25-58 25zM10 63v5l61 26 58-25v-5M71 89v5"
+          />
+          <path fill="var(--tint)" d="M16 49 74 25l61 25-58 25zM16 49v5l61 26 58-25v-5M77 75v5" />
+          <path
+            fill="var(--surface)"
+            d="M22 35 80 11l61 25-58 25zM22 35v5l61 26 58-25v-5M83 61v5"
+          />
+          <path d="m48 33 6 2.5m6-7.5 6 2.5m6-7.5 6 2.5M60 38l19 8m-7-13 14 6" />
+          <path strokeWidth="7" d="m123 68 24 25" />
+          <path stroke="var(--accent)" strokeWidth="7" d="m124 69 4 4" />
+          <circle cx="106" cy="51" r="25" fill="var(--surface)" />
+          <circle cx="106" cy="51" r="21" fill="var(--tint)" />
+          <path strokeDasharray="4 4" d="M96 44h20M96 51h20M96 58h20" />
+        </>
+      ) : kind === 'empty' ? (
+        <>
+          <path d="M16 51 80 24l64 27-64 27z" fill="var(--tint)" />
+          <path d="M80 24v22l-35 15m35-15 35 15M16 51v23l64 27 64-27V51M80 78v23" />
+          <path d="M24 29 80 6l56 23-56 23zM24 29v24m112-24v24" strokeDasharray="3 4" />
+          <path d="m37 23-13 6 12 5m88-10 12 5-12 5M48 45l45 19M61 41l44 19M117 70v9m5-11v9m5-11v9" />
+          <path d="m26 66 16 7" stroke="var(--accent)" strokeWidth="2.5" />
+        </>
+      ) : (
+        <>
+          <path d="M8 95Q10 78 36 73M124 35Q149 28 152 10" strokeWidth="7" />
+          <path
+            d="M34 66 61 54l12 6v13L46 85l-12-5zM34 66l12 6v13m0-13 27-12M126 42 99 54l-12-6V35l27-12 12 5zM126 42l-12-6V23m0 13L87 48"
+            fill="var(--tint)"
+          />
+          <path stroke="var(--accent)" d="M74 36v-8m-6 11-5-6m23 39v8m6-11 5 6" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 // Sample one short curve for the selected rail glyph and the incoming pane.
 // Native effects leave no inline styles or timers on completion or interruption.
 export function usePaneMotion(
@@ -81,14 +147,15 @@ export function usePaneMotion(
 
 type NoticeProps = {
   tone: 'info' | 'warning' | 'search' | 'check' | 'clock';
+  art?: 'empty' | 'filtered' | 'disconnected';
   title: string;
   detail: string;
   action?: { label: string; run: () => void };
 };
-export function Notice({ tone, title, detail, action }: NoticeProps) {
+export function Notice({ tone, art, title, detail, action }: NoticeProps) {
   return (
     <div className="fc-notice" data-tone={tone}>
-      <Glyph name={tone} />
+      {art ? <IndexArt kind={art} /> : <Glyph name={tone} />}
       <div>
         <strong>{title}</strong>
         <p>{detail}</p>

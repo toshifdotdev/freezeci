@@ -41,7 +41,25 @@ export async function inspectGallery(page: Page) {
   await page.getByRole('spinbutton').fill('480');
   await expect(page.locator('.g-previews')).toHaveAttribute('data-width', '480');
   await page.getByRole('button', { name: 'Remove reference' }).click();
-  await page.getByRole('searchbox').fill('Saved evidence');
+  const search = page.getByRole('searchbox');
+  for (const [term, illustration] of [
+    ['Machine overview', 'empty'],
+    ['Filtered', 'filtered'],
+    ['Disconnected', 'disconnected'],
+  ] as const) {
+    await search.fill(term);
+    await expect(page.locator('.g-live .index-art')).toHaveAttribute('data-art', illustration);
+  }
+  await search.fill('Product symbols');
+  const key = page.locator('.g-live .g-symbols');
+  await key.getByRole('button', { name: '16 px' }).click();
+  await expect(key.locator('svg[width="16"]')).toHaveCount(6);
+  await key.getByRole('checkbox').check();
+  await expect(key).toHaveAttribute('data-mono', 'true');
+  await key.getByRole('button', { name: '48 px' }).click();
+  await expect(key.locator('svg[width="48"]')).toHaveCount(6);
+  await search.fill('Saved evidence');
+  await expect(key).toHaveCount(0);
   const scene = page.locator('.g-live');
   await expect(scene).toContainText('All three restoration checks passed');
   await scene.getByRole('button', { name: 'Database snapshot' }).click();

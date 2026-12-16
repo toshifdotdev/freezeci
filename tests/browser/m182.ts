@@ -460,6 +460,31 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       const compact = page.getByRole('radio', { name: 'Compact', exact: true });
       await expect(compact).not.toBeChecked();
       await page.getByText('Compact', { exact: true }).click();
+      // Compare computed styles in the actual export. The isolated React
+      // harness exercises the draft and keyboard state without application CSS.
+      const editor = page.locator('.appearance');
+      await editor.getByText('Frost', { exact: true }).click();
+      await action('Compare appearance').click();
+      const comparison = editor.locator('.reading-comparison');
+      const original = comparison.getByLabel('Before editing', { exact: true });
+      const proposed = comparison.getByLabel('Preview', { exact: true });
+      await expect(proposed).toHaveCSS('color-scheme', 'light');
+      const background = await original.evaluate((el) => getComputedStyle(el).backgroundColor);
+      await expect(proposed).not.toHaveCSS('background-color', background);
+      const inset = await original.locator('div').evaluate((el) => getComputedStyle(el).paddingTop);
+      await expect(proposed.locator('div')).not.toHaveCSS('padding-top', inset);
+      assert(!(await metrics(page)).overflow);
+      await action('Undo Density').click();
+      await expect(proposed.locator('div')).toHaveCSS('padding-top', inset);
+      await action('Undo Theme').click();
+      await expect(proposed).toHaveCSS('background-color', background);
+      await expect(
+        editor
+          .locator('[data-setting="theme"]')
+          .getByRole('radio', { name: 'System', exact: true }),
+      ).toBeFocused();
+      await action('Compare appearance').click();
+      await page.getByText('Compact', { exact: true }).click();
       await expect(action('Operations')).toHaveAttribute('aria-disabled', 'true');
       await expect(action('Save appearance')).toBeDisabled();
       await action('Validate changes').click();

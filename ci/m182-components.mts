@@ -288,6 +288,14 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await searchBox.press('Escape');
           await page.getByLabel('Filter by outcome').selectOption('Queued');
           await expect(page.locator('li button')).toHaveCount(0);
+          await expect(page.locator('.activity .index-art')).toHaveAttribute(
+            'data-art',
+            'filtered',
+          );
+          await button('Clear filters').click();
+          await expect(searchBox).toBeFocused();
+          await expect(page.locator('.activity .index-art')).toHaveCount(0);
+          await expect(page.getByLabel('Filter by outcome')).toHaveValue('All outcomes');
           await button('Close filters').click();
           await button('Collapse navigation').click();
           const railHint = page.getByRole('tooltip');
@@ -392,20 +400,13 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(button('Validate changes')).toBeDisabled();
           await editor.getByText('Frost', { exact: true }).click();
           await editor.getByText('Spacious', { exact: true }).click();
-          await page.emulateMedia({ colorScheme: 'dark' });
           await button('Compare appearance').click();
           const comparison = editor.locator('.reading-comparison');
           await expect(comparison.locator('section')).toHaveCount(2);
           const before = comparison.getByLabel('Before editing', { exact: true });
           const proposed = comparison.getByLabel('Preview', { exact: true });
-          await expect(proposed).toHaveCSS('color-scheme', 'light');
+          await expect(before).toHaveAttribute('data-scheme', 'System');
           await expect(proposed).toHaveAttribute('data-density', 'Spacious');
-          const background = await before.evaluate((el) => getComputedStyle(el).backgroundColor);
-          await expect(proposed).not.toHaveCSS('background-color', background);
-          const inset = await before
-            .locator('div')
-            .evaluate((el) => getComputedStyle(el).paddingTop);
-          await expect(proposed.locator('div')).not.toHaveCSS('padding-top', inset);
           await expect(button('Overview')).toHaveAccessibleDescription(
             'Save or discard your display changes.',
           );
@@ -413,8 +414,6 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(editor.getByRole('radio', { name: 'Comfortable' })).toBeFocused();
           await expect(proposed).toHaveAttribute('data-density', 'Comfortable');
           await expect(proposed).toHaveAttribute('data-scheme', 'Frost');
-          await expect(proposed.locator('div')).toHaveCSS('padding-top', inset);
-          await page.emulateMedia({ colorScheme: null });
           await button('Compare appearance').click();
           await expect(comparison).toHaveCount(0);
           await editor.getByText('Spacious', { exact: true }).click();
@@ -549,6 +548,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await input.fill(host.issue());
           await input.press('Enter');
           await expect(page.getByText(/No records on this page/)).toBeVisible();
+          await expect(page.locator('.activity .index-art')).toHaveAttribute('data-art', 'empty');
           await expect(review).toHaveCount(0);
           await expect(outcome).toHaveCount(0);
           await expect(page.locator('.workspace .project')).toHaveText('Reservation / Operations');

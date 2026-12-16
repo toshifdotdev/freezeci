@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Button, FilterBar, Glyph, Notice } from '@freezeci/ui';
+import { Button, FilterBar, Glyph, Notice, ProductMark } from '@freezeci/ui';
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
@@ -390,12 +390,14 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
           {!page.items.length ? (
             <Notice
               tone="info"
+              art="empty"
               title="No records on this page."
               detail="Refresh to check for changes."
             />
           ) : !shown.length ? (
             <Notice
               tone="search"
+              art="filtered"
               title="No matching operations on this page."
               detail="Try a different reference or clear your filters."
               action={{ label: 'Clear filters', run: clearFilters }}
@@ -604,9 +606,7 @@ export function Paired() {
       <div className="frame">
         <header className="topline">
           <div className="brand">
-            <svg aria-hidden="true" width="27" height="27" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M1 6 12 .3 23 6 12 11.7ZM1 8.25 11 13.48V23.7L1 18.38ZM13 13.48 23 8.25V12.3L13 17.5ZM13 19.72 23 14.5V18.35L13 23.7Z" />
-            </svg>
+            <ProductMark />
             FreezeCI
           </div>
           <div className="session-scope">

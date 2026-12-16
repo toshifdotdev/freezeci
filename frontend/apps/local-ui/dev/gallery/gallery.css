@@ -359,3 +359,28 @@
 .g-sample [data-motion='Reduced'] progress:indeterminate {
   visibility: hidden;
 }
+
+.g-symbols > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75em;
+  align-items: center;
+  padding-block: var(--row);
+  border-bottom: 1px solid var(--edge);
+}
+.g-symbols[data-mono='false'] > div svg {
+  color: var(--ice);
+}
+.g-symbols[data-mono='false'] > .g-brand-sample svg {
+  color: var(--brand-ink);
+}
+.g-symbols button[aria-pressed='true'] {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+.g-symbols label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5em;
+  min-height: 2.75rem;
+}

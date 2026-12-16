@@ -2,7 +2,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Button, FilterBar, Glyph, Hierarchy, Notice, Stepper } from '@freezeci/ui';
+import { Button, FilterBar, Glyph, Hierarchy, Notice, ProductMark, Stepper } from '@freezeci/ui';
 
 const stories = [
   ['Pin request', 'Denied', 'The reviewer declined the pin.', 'Retention stayed unchanged.'],
@@ -17,6 +17,19 @@ const stories = [
     'Interrupted',
     'Verification status unknown.',
     'One of three checks confirmed.',
+  ],
+  ['Product symbols', 'Static', 'Event and action icons', 'Examples show independent stages.'],
+  [
+    'Operation history',
+    'Filtered',
+    'No matching operations on this page.',
+    'Try a different reference or clear your filters.',
+  ],
+  [
+    'Local service',
+    'Disconnected',
+    'Connection lost.',
+    'Reconnect to this machine to check the latest capture status.',
   ],
   ['Machine overview', 'Empty', 'No operations yet.', 'Choose another example to see a receipt.'],
   ['Operation history', 'Loading', 'Reading the latest operations…', 'Total unknown.'],
@@ -156,6 +169,69 @@ function Layers({ verified }: { verified: boolean }) {
     </section>
   );
 }
+const symbols = [
+  ['Capturing state', 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5'],
+  ['State saved', 'M12 2 21 7v10l-9 5-9-5V7Z'],
+  ['Review restore', 'M3 8h12v13H3zM7 5V3h13v12h-2m-7-4-4 3 4 3m-4-3h6'],
+  ['Investigate', 'M2 5h6M2 10h3M2 15h6M15 5a5.5 5.5 0 1 0 .01 0M19 15l3 4'],
+  ['Read-only original', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3'],
+] as const;
+
+function SymbolKey() {
+  const [size, resize] = useState<16 | 24 | 48>(24);
+  const [mono, monochrome] = useState(false);
+  return (
+    <div className="g-symbols" data-mono={mono}>
+      <div className="g-inline" role="group" aria-label="Symbol size">
+        {([16, 24, 48] as const).map((n) => (
+          <button
+            key={n}
+            type="button"
+            aria-pressed={size === n}
+            className="quiet-action"
+            onClick={() => resize(n)}
+          >
+            {n} px
+          </button>
+        ))}
+      </div>
+      <label>
+        <input
+          type="checkbox"
+          checked={mono}
+          onChange={(event) => monochrome(event.target.checked)}
+        />{' '}
+        Monochrome
+      </label>
+      <div className="g-brand-sample">
+        <ProductMark size={size} />
+        FreezeCI
+      </div>
+      {symbols.map(([name, outline]) => (
+        <div key={name}>
+          <svg
+            aria-hidden="true"
+            width={size}
+            height={size}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={size === 16 ? 2 : 1.65}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
+            <path d={outline} />
+            {(name === 'Capturing state' || name === 'State saved') && (
+              <path stroke="none" fill="currentColor" d="M3 12l9-4 9 4-9 4z" />
+            )}
+          </svg>
+          {name}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
   const { settings, story } = sample;
   const [title, state, message, ...lines] = story;
@@ -180,7 +256,16 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
         </strong>
         {title === 'Saved evidence' && <Layers verified={state === 'Verified'} />}
         <div lang={title === 'Long labels' ? 'de' : 'en'}>
-          {state === 'Loading' ? (
+          {title === 'Product symbols' ? (
+            <SymbolKey />
+          ) : state === 'Empty' || state === 'Filtered' || state === 'Disconnected' ? (
+            <Notice
+              art={state === 'Empty' ? 'empty' : state === 'Filtered' ? 'filtered' : 'disconnected'}
+              tone={state === 'Filtered' ? 'search' : 'info'}
+              title={message}
+              detail={story[3]}
+            />
+          ) : state === 'Loading' ? (
             <div aria-busy="true">
               <p>{message}</p>
               <progress aria-label="Reading operations" />
@@ -199,7 +284,7 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
           ) : (
             <p>{message}</p>
           )}
-          {!feedback && (
+          {!feedback && !['Empty', 'Filtered', 'Disconnected'].includes(state) && (
             <ol>
               {lines.map((line) => (
                 <li key={line}>{line}</li>
@@ -417,7 +502,10 @@ export default function Gallery() {
       data-fixture="m183-synthetic-only"
     >
       <header className="topline">
-        <div className="brand">FreezeCI</div>
+        <div className="brand">
+          <ProductMark />
+          FreezeCI
+        </div>
         <span>Components · Synthetic only</span>
         <fieldset>
           <legend className="g-hidden">Appearance</legend>

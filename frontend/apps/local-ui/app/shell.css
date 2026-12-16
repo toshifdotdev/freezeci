@@ -420,6 +420,7 @@
 }
 
 .paired[data-palette] {
+  --brand-ink: light-dark(#174f95, #ffd584);
   --paper: light-dark(#f8fafc, #191b1e);
   --nav: light-dark(#eff6fb, #131517);
   --surface: light-dark(#fff, #1e2125);
@@ -451,7 +452,7 @@
   font-weight: 700;
 }
 .paired .brand svg {
-  color: light-dark(#174f95, #ffd584);
+  color: var(--brand-ink);
 }
 .paired .session-scope,
 .paired .session-scope span,
@@ -1041,6 +1042,21 @@
   border-radius: 0.5em;
   overflow-wrap: anywhere;
   text-align: start;
+}
+.paired .fc-notice:has(.index-art) {
+  align-items: center;
+  gap: 1.25em;
+  flex-wrap: wrap;
+}
+.paired .fc-notice .index-art {
+  color: var(--ice);
+  width: min(100%, 8.5rem);
+  height: auto;
+  align-self: center;
+  margin: 0;
+}
+.paired .fc-notice:has(.index-art) > div {
+  flex: 1 1 13rem;
 }
 .paired .fc-notice p {
   margin-block: 0.5em 0;
