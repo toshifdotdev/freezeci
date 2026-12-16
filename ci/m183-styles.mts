@@ -16,6 +16,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, type Browser, type Page } from '@playwright/test';
+import axe from 'axe-core';
 import { gzipSync } from 'node:zlib';
 import { serve } from '../tests/browser/static-host.ts';
 import { build, sample, row } from '../tests/m182/fixture.ts';
@@ -115,7 +116,9 @@ function command(path: string, receipt?: RegExp, count = 0) {
       encoding: 'utf8',
       maxBuffer: 4096000,
     });
-    if (receipt) assert.equal(result.split('\n').filter((s) => receipt.test(s)).length, count);
+    const rows = receipt ? result.split('\n').filter((s) => receipt.test(s)) : [];
+    assert.equal(rows.length, count);
+    return rows;
   } catch (error) {
     const child = error as { stdout?: string; stderr?: string; code?: string };
     const reason = [
@@ -159,30 +162,63 @@ function leaks(bundle: Assets, gallery: boolean) {
   assert.equal(present, gallery);
 }
 
-type Rule = {
+type Container = {
+  name?: string;
+  params?: string;
+  selector?: string;
+  parent?: Container;
+};
+type Rule = Container & {
   selector: string;
-  parent?: { name?: string; params?: string; parent?: Rule['parent'] };
   toString(): string;
 };
 function rules(css: string[]) {
-  const exact = new Set<string>();
+  const counts = new Map<string, number>();
+  const occurrences = new Set<string>();
   const layers = new Set<string>();
-  let total = 0;
   let overrides = 0;
   for (const source of css) {
-    postcss.parse(source).walkRules((rule: Rule) => {
+    const sheet = postcss.parse(source);
+    sheet.walkAtRules('layer', (layer: Container) => {
+      const path = [];
+      for (let outer = layer.parent; outer; outer = outer.parent)
+        if (outer.name === 'layer') path.unshift(outer.params);
+      for (const name of layer.params!.split(',')) {
+        assert(name.trim());
+        layers.add([...path, name.trim()].join('.'));
+      }
+    });
+    sheet.walkRules((rule: Rule) => {
       const ancestors = [];
       for (let parent = rule.parent; parent; parent = parent.parent) {
-        if (parent.name === 'layer') layers.add(parent.params!);
+        if (parent.selector) ancestors.unshift(['selector', parent.selector]);
         if (parent.name) ancestors.unshift([parent.name, parent.params]);
       }
-      exact.add(JSON.stringify([ancestors, rule.selector, rule.toString()]));
+      const id = sha(JSON.stringify([ancestors, rule.selector, rule.toString()]));
+      const position = counts.get(id) ?? 0;
+      occurrences.add(id + '/' + position);
+      counts.set(id, position + 1);
       if (rule.selector.includes('.compat')) overrides += Buffer.byteLength(rule.toString());
-      total++;
     });
   }
-  return [total, total - exact.size, layers.size, overrides];
+  const total = occurrences.size;
+  return { occurrences, layers, metrics: [total, total - counts.size, layers.size, overrides] };
 }
+
+function overlap(a: Set<string>, b: Set<string>) {
+  const left = [...a].filter((item) => b.has(item));
+  const right = [...b].filter((item) => a.has(item));
+  return [left.length, Number(left.every((item, i) => item === right[i]))];
+}
+
+// A repeated matching occurrence contributes once per counterpart. Order still matters.
+const example = rules(['@layer a,b;.a{x:1}.b{x:1}.a{x:1}']);
+const reversed = rules(['@layer b,a;.b{x:1}.a{x:1}']);
+assert.deepEqual(overlap(example.occurrences, reversed.occurrences), [2, 0]);
+assert.deepEqual(overlap(example.layers, reversed.layers), [2, 0]);
+const print = rules(['@media print{.a{x:1}}']);
+assert.deepEqual(overlap(example.occurrences, print.occurrences), [0, 1]);
+assert.deepEqual(overlap(example.occurrences, example.occurrences), [3, 1]);
 
 type Point = {
   pixels: string;
@@ -222,7 +258,11 @@ async function capture(page: Page) {
   // Keep the original comparison. Never select a matching frame or retry a mismatch.
   const pixels = await frame(page);
   const marks = await page.evaluate(() => {
-    const elements = Array.from(document.querySelectorAll('main,button,label,input,dialog,h1,h2'));
+    const elements = Array.from(
+      document.querySelectorAll(
+        'main,button,label,label span,input,dialog,h1,h2,[tabindex],[role=status],[role=alert]',
+      ),
+    );
     const style = elements.map((el) => {
       const s = getComputedStyle(el);
       return [
@@ -243,7 +283,13 @@ async function capture(page: Page) {
       const hit = document.elementFromPoint(x + width / 2, y + height / 2);
       return [x, y, width, height, hit && el.contains(hit)];
     });
-    const focus = [elements.indexOf(document.activeElement!), document.activeElement?.tagName];
+    const active = document.activeElement;
+    const focus = [
+      elements.indexOf(active!),
+      active?.tagName,
+      active?.matches(':focus-visible'),
+      !!active?.querySelector(':scope > .focus-record'),
+    ];
     return { style, geometry, focus };
   });
   // Fixed observation window, longer than the paired 120 ms transitions.
@@ -283,9 +329,12 @@ async function exercise(
   index: number,
 ) {
   const points: Point[] = [];
+  let scripted: Point | undefined;
   const bodies = new Map<string, string>();
+  let order: string[] | undefined;
   const coverage = new Map<string, Range[]>();
   const metrics: number[][] = [];
+  let audits = 0;
   const issues = new Set<string>();
   for (const width of [1440, 768, 390, 320]) {
     const options = {
@@ -366,6 +415,14 @@ async function exercise(
       const css = cold.filter(([name]) => name.endsWith('.css'));
       const js = cold.filter(([name]) => name.endsWith('.js'));
       assert(css.length && js.length);
+      const sheets = await page.evaluate(() =>
+        Array.from(document.styleSheets).flatMap((sheet) =>
+          sheet.href && !sheet.disabled ? [new URL(sheet.href).pathname] : [],
+        ),
+      );
+      assert.deepEqual([...sheets].sort(), css.map(([path]) => path).sort());
+      if (order) assert.deepEqual(sheets, order);
+      order = sheets;
       let compressed = 0;
       for (const [name, , decoded] of css) {
         const { body } = assets.read(name)!;
@@ -406,9 +463,30 @@ async function exercise(
       await page.emulateMedia({ colorScheme: 'dark' });
       points.push(await capture(page));
       const action = page.locator('button.action').first();
-      await page.keyboard.press('Tab');
-      await action.focus();
+      if (kind === 'paired' && width === 320) {
+        // Preserve the exact original focus sequence as a distinct observation.
+        await page.keyboard.press('Tab');
+        await action.focus();
+        await expect(action).toBeFocused();
+        scripted = await capture(page);
+        await page.keyboard.press('Shift+Tab');
+        await expect(page.getByLabel('Pairing code', { exact: true })).toBeFocused();
+      }
+      for (let i = 0; i < 6; i++) {
+        await page.keyboard.press('Tab');
+        if (await action.evaluate((el) => el === document.activeElement)) break;
+      }
       await expect(action).toBeFocused();
+      assert(
+        await action.evaluate((el) => {
+          const s = getComputedStyle(el);
+          return (
+            el.matches(':focus-visible') &&
+            s.outlineStyle !== 'none' &&
+            parseFloat(s.outlineWidth) >= 2
+          );
+        }),
+      );
       points.push(await capture(page));
       await action.hover();
       await page.mouse.down();
@@ -416,18 +494,21 @@ async function exercise(
       await page.mouse.up();
       if (kind === 'compat') {
         await page.getByRole('dialog').waitFor();
+        await expect(page.getByRole('dialog').getByRole('button')).toBeFocused();
         points.push(await capture(page));
         await page.keyboard.press('Escape');
         await expect(action).toBeFocused();
       } else if (kind === 'paired') {
         await expect(page.getByRole('status')).toContainText('32 lowercase');
-        points.push(await capture(page));
         const input = page.getByLabel('Pairing code', { exact: true });
+        await expect(input).toBeFocused();
+        points.push(await capture(page));
         await input.fill(host.issue!());
         await input.press('Enter');
         const button = page.locator('ol li').first().getByRole('button');
         await button.click();
         await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+        await expect(page.locator('div[tabindex="-1"]:has(> .focus-record)')).toBeFocused();
         points.push(await capture(page));
       } else {
         await expect(page.getByRole('status')).toHaveText('Presses 1');
@@ -442,14 +523,37 @@ async function exercise(
       await probe.coverage.startCSSCoverage({ resetOnNavigation: false });
       await probe.goto(host.origin);
       if (kind === 'compat') await probe.getByRole('separator').waitFor();
+      if (kind === 'gallery') await probe.evaluate(axe.source);
       for (const name of ['Carbon', 'Frost', 'System']) {
         await probe.locator('label').filter({ hasText: name }).click();
         await expect(probe.locator('.compat')).toHaveAttribute('data-palette', name);
+        if (kind === 'gallery') {
+          const violations = await probe.evaluate(async () => {
+            const engine = Reflect.get(window, 'axe') as Pick<typeof axe, 'run'>;
+            const result = await engine.run(document, {
+              runOnly: {
+                type: 'tag',
+                values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'],
+              },
+            });
+            return result.violations.length;
+          });
+          assert.equal(violations, 0);
+          audits++;
+        }
       }
       const primary = probe.locator('button.action').first();
       await primary.focus();
       await primary.hover();
       await probe.emulateMedia({ colorScheme: 'dark' });
+      await probe.mouse.down();
+      await painted(probe);
+      await probe.mouse.up();
+      if (kind === 'compat') {
+        await probe.getByRole('dialog').waitFor();
+        await probe.keyboard.press('Escape');
+        await probe.getByRole('dialog').waitFor({ state: 'detached' });
+      }
       await primary.press('Enter');
       if (kind === 'compat') {
         await probe.getByRole('dialog').waitFor();
@@ -503,6 +607,9 @@ async function exercise(
   let used = 0;
   for (const [id, text] of bodies) used += union(text, coverage.get(id) ?? []);
   assert(used > 0);
+  assert(order);
+  assert.equal(audits, kind === 'gallery' ? 12 : 0);
+  const parsed = rules(order.map((path) => assets.read(path)!.body.toString()));
   console.log('M183 styles bytes', index, kind, ...worst);
   console.log(
     'M183 styles usage',
@@ -511,9 +618,10 @@ async function exercise(
     bodies.size,
     coverage.size,
     used,
-    ...rules([...bodies.values()]),
+    ...parsed.metrics,
+    audits,
   );
-  return { points, worst };
+  return { points, worst, parsed, scripted };
 }
 
 type Outcome = Awaited<ReturnType<typeof exercise>>;
@@ -525,8 +633,33 @@ function compare(kind: Kind, index: number, base: Outcome, test: Outcome) {
   const changes = (['pixels', 'geometry', 'style', 'focus'] as const).map(
     (key) => base.points.filter((p, i) => p[key] !== test.points[i]![key]).length,
   );
+  if (kind === 'paired') {
+    const keys = ['pixels', 'settled', 'repeated', 'geometry', 'style', 'focus'] as const;
+    const difference = (a: Point, b: Point) =>
+      keys.reduce((bits, key, i) => bits | (Number(a[key] !== b[key]) << i), 0);
+    assert(base.scripted && test.scripted);
+    const left = base.points[3 * stride + 4]!;
+    const right = test.points[3 * stride + 4]!;
+    console.log(
+      'M183 styles narrow',
+      index,
+      difference(base.scripted, test.scripted),
+      difference(left, right),
+      difference(base.scripted, left),
+      difference(test.scripted, right),
+    );
+  }
   const delta = [1, 2, 3].map((i) => test.worst[i]! - base.worst[i]!);
-  console.log('M183 styles compare', index, kind, base.points.length, ...changes, ...delta);
+  console.log(
+    'M183 styles compare',
+    index,
+    kind,
+    base.points.length,
+    ...changes,
+    ...delta,
+    ...overlap(base.parsed.occurrences, test.parsed.occurrences),
+    ...overlap(base.parsed.layers, test.parsed.layers),
+  );
   // Two 18-bit masks per observation, viewport first then state. No image digests in logs.
   const mask = (diff: (a: Point, b: Point) => boolean) => {
     const bits = [0, 0];
@@ -597,9 +730,11 @@ async function measure(index: number, selective: boolean, gallery: boolean) {
   // Fresh original suites include axe, failure paths, interception and lost replies.
   if (index <= 1) {
     console.log('M183 styles stage', index, 4);
-    command('tests/browser/m18.ts', /^M18 browser /, 4);
+    const rows = command('tests/browser/m18.ts', /^M18 browser /, 4);
+    const lazy = rows.map((row) => Number(/ lazy (\d{1,7})$/.exec(row)?.[1]));
+    assert(lazy.every((value) => value > 0));
     command('tests/browser/m182.ts', /^M182 browser clean 4 axe 32 faults 10$/, 1);
-    console.log('M183 styles regression', index, 1);
+    console.log('M183 styles regression', index, 1, Math.max(...lazy));
   }
 }
 

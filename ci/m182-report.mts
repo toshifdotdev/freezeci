@@ -72,7 +72,7 @@ for (const source of lines) {
     counters.push(line);
   if (
     label === 'styles' &&
-    /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
+    /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|narrow|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
       line,
     )
   )
@@ -191,15 +191,19 @@ try {
     }
     if (label === 'styles') {
       once(/^M183 styles summary 10 0$/);
-      once(/^M183 styles regression [01] 1$/, 2);
+      once(/^M183 styles regression [01] 1 [1-9]\d{0,6}$/, 2);
       once(/^M183 styles bytes /, 10);
       once(/^M183 styles usage /, 10);
       once(/^M183 styles compare /, 9);
       once(/^M183 styles frames /, 9);
+      once(/^M183 styles narrow /, 4);
+      for (const index of [1, 2, 3, 4])
+        once(new RegExp('^M183 styles narrow ' + index + '(?: \\d{1,2}){4}$'));
       for (const kind of ['compat', 'paired', 'gallery']) {
         for (const index of kind === 'gallery' ? [5] : [1, 2, 3, 4]) {
           const scope = index + ' ' + kind + ' ';
-          once(new RegExp('^M183 styles compare ' + scope));
+          const stats = '(?:\\d{1,6} ){5}(?:-?\\d{1,10} ){3}\\d{1,6} [01] \\d{1,6} [01]$';
+          once(new RegExp('^M183 styles compare ' + scope + stats));
           once(new RegExp('^M183 styles frames ' + scope + '(?:\\d{1,6} ){11}\\d{1,6}$'));
         }
       }

@@ -9,7 +9,7 @@ export default function Gallery() {
   const [theme, setTheme] = useState('System');
   return h(
     'main',
-    { className: 'compat', 'data-palette': theme, 'data-fixture': 'm183-synthetic-only' },
+    { className: 'compat paired', 'data-palette': theme, 'data-fixture': 'm183-synthetic-only' },
     h('h1', null, 'Synthetic control gallery'),
     h(
       'fieldset',
@@ -25,7 +25,7 @@ export default function Gallery() {
             checked: theme === name,
             onChange: () => setTheme(name),
           }),
-          name,
+          h('span', null, name),
         ),
       ),
     ),
