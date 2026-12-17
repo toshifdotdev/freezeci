@@ -923,7 +923,7 @@ export function Workbench({
   const runner = section === 'runner';
   const logs = section === 'logs';
   const snapshot = useRef<(() => Arrangement) | null>(null);
-  const [resume, remember] = useState<Arrangement>(initial?.layout);
+  const [resume, remember] = useState<Arrangement | undefined>(initial?.layout);
   const [data, update] = useState<Observation>();
   const [selection, select] = useState(initial?.selection);
   const [failed, fail] = useState(false);
