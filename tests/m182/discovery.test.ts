@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sample } from '../fixtures/library-sample.ts';
-import { library, initialize } from '@freezeci/local';
+import { library, initialize } from '../../packages/storage-local/src/index.ts';
 import { access } from '../../packages/storage-local/src/developer/plans.ts';
 import { find, verifyCapture, signedSummary } from '../../packages/storage-local/src/evidence.ts';
 import { expect, it } from 'vitest';

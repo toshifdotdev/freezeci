@@ -207,8 +207,52 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
     expect(() => browser.decode(raw('0'.padEnd(size + 1)), size)).toThrow('limit');
   }
 });
-it('Q2 validates server DTOs and generated browser rules against identical adversarial vectors', () => {
-  for (const name of Object.keys(vectors) as (keyof Wire)[]) {
+it('Q2 checks populated search filters in the strict browser subset', () => {
+  const search: Wire['InvestigationSearch'] = {
+    repository: '32',
+    branch: 'main',
+    revision: 'b'.repeat(40),
+    pullRequest: 13,
+    run: id,
+    test: 'guest',
+    trust: 'verified',
+    completeness: 'complete',
+    availability: 'original',
+    pinned: false,
+    status: 'failed',
+    retention: 'retained',
+    from: 1,
+    through: 2,
+    limit: 50,
+    cursor: key,
+  };
+  const shape = browser.descriptor.schemas.InvestigationSearch.properties!;
+  expect(browser.accepts(shape.repository!, search.repository)).toBe(true);
+  expect(browser.accepts(shape.branch!, search.branch)).toBe(true);
+  expect(browser.accepts(shape.revision!, search.revision)).toBe(true);
+  expect(browser.accepts(shape.pullRequest!, search.pullRequest)).toBe(true);
+  expect(browser.accepts(shape.run!, search.run)).toBe(true);
+  expect(browser.accepts(shape.test!, search.test)).toBe(true);
+  expect(browser.accepts(shape.trust!, search.trust)).toBe(true);
+  expect(browser.accepts(shape.completeness!, search.completeness)).toBe(true);
+  expect(browser.accepts(shape.availability!, search.availability)).toBe(true);
+  expect(browser.accepts(shape.pinned!, search.pinned)).toBe(true);
+  expect(browser.accepts(shape.status!, search.status)).toBe(true);
+  expect(browser.accepts(shape.retention!, search.retention)).toBe(true);
+  expect(browser.accepts(shape.from!, search.from)).toBe(true);
+  expect(browser.accepts(shape.through!, search.through)).toBe(true);
+  expect(browser.accepts(shape.limit!, search.limit)).toBe(true);
+  expect(browser.accepts(shape.cursor!, search.cursor)).toBe(true);
+  expect(
+    browser.parse(
+      'InvestigationSearch',
+      browser.encode('InvestigationSearch', search, 16384),
+      16384,
+    ),
+  ).toEqual(search);
+});
+for (const name of Object.keys(vectors) as (keyof Wire)[]) {
+  it('Q2 validates ' + name + ' on the server and in the generated browser contract', () => {
     const value = vectors[name],
       schema = descriptor.schemas[name];
     expect(dto[name].parse(value)).toEqual(value);
@@ -230,7 +274,10 @@ it('Q2 validates server DTOs and generated browser rules against identical adver
       ),
     ).toBeNull();
     expect(browser.descriptor.schemas[name]).toEqual(schema);
-    expect(dto[name].parse(decode(browser.encode(name, value, 262144), 262144))).toEqual(value);
+    expect(browser.accepts(browser.descriptor.schemas[name], value)).toBe(true);
+    const encoded = browser.encode(name, value, 262144);
+    const decoded = decode(encoded, 262144);
+    expect(dto[name].parse(decoded)).toEqual(value);
     expect(browser.parse(name, raw(JSON.stringify(dto[name].parse(value))), 262144)).toEqual(value);
     expect(accepts(schema, decode(raw(JSON.stringify(value)), 262144))).toBe(true);
     fc.assert(
@@ -248,7 +295,9 @@ it('Q2 validates server DTOs and generated browser rules against identical adver
       expect(() => browser.parse(name, raw(JSON.stringify(copy)), 262144)).toThrow('invalid');
       expect(() => browser.encode(name, copy as Wire[typeof name], 262144)).toThrow('invalid');
     }
-  }
+  });
+}
+it('Q2 rejects malformed progress frames', () => {
   for (const value of [
     { ...vectors.Frame, stage: 'capture' },
     { ...vectors.Frame, elapsedMs: -1 },
