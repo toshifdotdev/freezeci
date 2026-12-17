@@ -354,6 +354,13 @@ function Workspace({
   );
   const [reading, selectReading] = useState(0);
   const [pane, show] = useState<Section>('activity');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuTrigger = useRef<HTMLButtonElement>(null);
+  function dismissMenu() {
+    if (!menuOpen) return;
+    setMenuOpen(false);
+    menuTrigger.current?.focus({ preventScroll: true });
+  }
   const [arriving, arrive] = useState(entry !== 'activity');
   const [host, report] = useState<Summary>();
   const [saved, baseline] = useState<Display>();
@@ -731,7 +738,43 @@ function Workspace({
       data-layout={values?.layout}
       data-split={values?.split}
     >
-      <div className="rail">
+      <div
+        className="rail"
+        data-disclosure={history}
+        data-open={menuOpen}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' && menuOpen) {
+            event.stopPropagation();
+            event.preventDefault();
+            dismissMenu();
+          }
+        }}
+      >
+        {history && (
+          <button
+            type="button"
+            className="workspace-menu"
+            aria-expanded={menuOpen}
+            aria-controls="destinations"
+            ref={menuTrigger}
+            aria-label={'Workspace menu · ' + labels[pane]}
+            onClick={() => setMenuOpen((open) => !open)}
+          >
+            <svg
+              width="20"
+              height="20"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.6"
+              strokeLinecap="round"
+            >
+              <path d={menuOpen ? 'M5 5l10 10M15 5L5 15' : 'M3 5h14M3 10h14M3 15h14'} />
+            </svg>
+            <span>{labels[pane]}</span>
+          </button>
+        )}
         <div className="rail-title">
           <span>Local</span>
           <RailItem
@@ -748,7 +791,7 @@ function Workspace({
             </button>
           </RailItem>
         </div>
-        <nav aria-label="Local workspace">
+        <nav id="destinations" aria-label="Local workspace">
           {sections
             .filter((id) => api.menu().some((c) => c.id === id))
             .map((id) => (
@@ -759,7 +802,10 @@ function Workspace({
                   aria-label={labels[id]}
                   aria-current={pane === id ? 'page' : undefined}
                   aria-disabled={!!unavailable(id)}
-                  onClick={() => go(id)}
+                  onClick={() => {
+                    if (!unavailable(id)) dismissMenu();
+                    go(id);
+                  }}
                 >
                   <Glyph name={id === 'investigations' ? 'search' : id} />
                   <span>{labels[id]}</span>

@@ -228,7 +228,11 @@ function Tracks({
           )}
         </svg>
         <strong>
-          {!known ? 'Order unknown' : cleanup ? 'Cleanup ' + t.cleanup : 'Removal unconfirmed'}
+          {!known
+            ? 'Order unknown'
+            : cleanup
+              ? 'Cleanup ' + t.cleanup
+              : 'Cleanup not confirmed at this event'}
         </strong>
         <span>DB snapshot</span>
         <svg viewBox="0 0 100 8" aria-hidden="true" preserveAspectRatio="none">
@@ -459,7 +463,7 @@ function RestoreReview({
               <div>
                 Saved state · Read-only
                 <small>
-                  {stamp(record.timing.snapshotAt)} · {statuses[record.status]}
+                  {stamp(record.timing.snapshotAt)} · Test outcome · {statuses[record.status]}
                 </small>
               </div>
             </li>
@@ -1049,15 +1053,27 @@ export function Investigation({
   const opening = record ? label(record.retry) : 'Attempt';
   return (
     <section ref={root} className="investigation" data-focus={focus} aria-label="Investigation">
-      <button
-        type="button"
-        className="jump"
-        onClick={() => {
-          if (locate(backLabel ? destinations.C02 : destinations.C03)) onBack();
-        }}
-      >
-        ← {backLabel ?? 'Investigations'}
-      </button>
+      <div className="case-actions">
+        <button
+          type="button"
+          className="jump"
+          onClick={() => {
+            if (locate(backLabel ? destinations.C02 : destinations.C03)) onBack();
+          }}
+        >
+          ← {backLabel ?? 'Investigations'}
+        </button>{' '}
+        {tab === 'Overview' && (
+          <button
+            type="button"
+            className="jump"
+            aria-pressed={focus}
+            onClick={() => toggle(!focus)}
+          >
+            {focus ? 'Exit focus' : 'Focus'}
+          </button>
+        )}
+      </div>
       <div className="record-line">
         <h1 tabIndex={-1}>{record?.test ?? keys?.test ?? 'Investigation'}</h1>
         {record && (
@@ -1118,16 +1134,6 @@ export function Investigation({
             </button>
           ))}
         </div>
-        {tab === 'Overview' && (
-          <button
-            type="button"
-            className="jump"
-            aria-pressed={focus}
-            onClick={() => toggle(!focus)}
-          >
-            {focus ? 'Exit focus' : 'Focus'}
-          </button>
-        )}
       </div>
       {marks.length > 0 && data && (
         <details className="source-marks">
@@ -1249,14 +1255,19 @@ export function Investigation({
             {!focus && <Tracks data={data} selected={selected} pick={pick} />}
             <div className="case-columns" data-tab={tab}>
               <div>
-                <h2>{record.assertion === 'mismatch' ? 'Assertion mismatch' : 'Test outcome'}</h2>
+                <h2>Test outcome</h2>
                 <dl className="assertion">
                   <dt>Expected</dt>
                   <dd>{statuses[record.expected]}</dd>
                   <dt>Observed</dt>
                   <dd data-result={record.status}>{statuses[record.status]}</dd>
                 </dl>
-                <p>Test status from the signed manifest. Assertion values were not recorded.</p>
+                <p>
+                  {record.status !== record.expected
+                    ? 'The recorded status differs from the expected status.'
+                    : 'Status from the signed manifest.'}{' '}
+                  Assertion values were not recorded.
+                </p>
                 <Events record={record} selected={selected} pick={pick} />
                 <button
                   className="jump"

@@ -1322,6 +1322,11 @@ async function historyRoute(browser: Browser) {
     await expect(read.locator('h2')).toBeFocused();
     await click('Next →');
     await expect(read.locator('h2')).toHaveText('Assertion');
+    await expect(read.locator('.reader-limit')).toContainText('Assertion values were not retained');
+    await expect(read.locator('.field-values [data-observed]')).toHaveAttribute(
+      'data-observed',
+      'failed',
+    );
     await expect(read.locator('h2')).toBeFocused();
     await click('Next →');
     await expect(read.locator('h2')).toHaveText('Manifest summary');
@@ -1425,7 +1430,24 @@ async function historyRoute(browser: Browser) {
     await field.press('Enter');
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
     running = true;
-    await click('Environments');
+    const workspaceMenu = page.getByRole('button', { name: /^Workspace menu ·/ });
+    const navigate = async (name: string) => {
+      await expect(workspaceMenu).toHaveAttribute('aria-expanded', 'false');
+      await workspaceMenu.click();
+      await page
+        .getByRole('navigation', { name: 'Local workspace' })
+        .getByRole('button', { name, exact: true })
+        .click();
+      await expect(workspaceMenu).toHaveAttribute('aria-expanded', 'false');
+    };
+    await workspaceMenu.press('Enter');
+    await expect(workspaceMenu).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.getByRole('navigation', { name: 'Local workspace' })).toBeVisible();
+    assert(!(await metrics(page)).overflow);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Escape');
+    await expect(workspaceMenu).toBeFocused();
+    await navigate('Environments');
     await page.getByRole('button', { name: /^Checkpoints .*Copy 01/ }).click();
     await click('Reset selected copy');
     const review = page.locator('.checkpoint-review');
@@ -1506,7 +1528,7 @@ async function historyRoute(browser: Browser) {
     await expect(page.locator('.bench-tool').first()).toContainText('Database');
     await click('Reset layout');
     await expect(page.locator('.bench-tool').first()).toContainText('Test outcome');
-    await click('Storage');
+    await navigate('Storage');
     await click('Usage history');
     const slider = page.getByRole('slider', { name: 'Storage check' });
     await expect(slider).toBeDisabled();
@@ -1530,7 +1552,7 @@ async function historyRoute(browser: Browser) {
     await click('Reset draft');
     await expect(percent).toHaveValue('80');
     await expect(page.locator('.usage-policy code')).toHaveCount(0);
-    await click('Settings');
+    await navigate('Settings');
     await click('Notifications');
     await expect(page.locator('.settings-index')).toContainText('Generic status only');
     await expect(
@@ -1540,7 +1562,7 @@ async function historyRoute(browser: Browser) {
     await click('Check current access');
     await expect(page.locator('.settings-index')).toContainText('1 of 4');
     await expect(page.locator('.settings-index')).not.toContainText(anchor);
-    await click('Diagnostics');
+    await navigate('Diagnostics');
     await click('Recovery');
     await click('Find affected operations');
     await expect(page.getByRole('region', { name: 'Affected operations' })).toContainText(
@@ -1556,7 +1578,7 @@ async function historyRoute(browser: Browser) {
     await click('Check history');
     await expect(fields).toHaveCount(0);
     assert.equal(fixture.requests.length, 0);
-    await click('Investigations');
+    await navigate('Investigations');
     await page.locator('.discovery .attempt-row').click();
     await click('Open investigation');
     await click('Review restore');

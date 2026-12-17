@@ -573,7 +573,8 @@ export function Investigations({
               <input
                 type="search"
                 aria-label="Search investigations"
-                placeholder="Find by test, PR, branch, run or commit"
+                aria-description="Find by test, PR, branch, run or commit"
+                placeholder="Test, PR or run"
                 maxLength={96}
                 value={values.term}
                 onChange={(e) => update('term', e.currentTarget.value)}

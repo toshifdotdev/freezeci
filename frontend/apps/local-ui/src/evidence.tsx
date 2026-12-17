@@ -42,8 +42,8 @@ function describe(
   if (id === 'assertion')
     return {
       test: r.test,
-      expectedStatus: r.expected,
       recordedStatus: r.status,
+      expectedStatus: r.expected,
       assertion: r.assertion,
       detected: time(r.timing.detectedAt),
     };
@@ -448,12 +448,22 @@ export function Inspector({
                 <h2 ref={heading} tabIndex={-1}>
                   {title}
                 </h2>
+                {source === 'assertion' && (
+                  <span className="attempt-badge" data-result={record.status}>
+                    {record.retry === 0 ? 'Original' : 'Retry ' + record.retry} · {record.status}
+                  </span>
+                )}
                 {verified && (
                   <button className="jump" type="button" aria-pressed={marked} onClick={toggleMark}>
                     {marked ? 'Remove bookmark' : 'Bookmark component'}
                   </button>
                 )}
               </div>
+              {source === 'assertion' && (
+                <p className="reader-limit">
+                  Only the test outcome was saved. Assertion values were not retained.
+                </p>
+              )}
               <div className="reader-tabs" role="group" aria-label="Preview format">
                 {formats.map((mode) =>
                   mode === 'Properties' && showProps ? null : (
@@ -481,6 +491,7 @@ export function Inspector({
                           type="button"
                           key={key}
                           aria-pressed={field === key}
+                          data-observed={key === 'recordedStatus' ? record.status : undefined}
                           onClick={() => selectField(field === key ? '' : key)}
                         >
                           <span>{readable(key)}</span>
@@ -510,15 +521,15 @@ export function Inspector({
                       File size differs from the signed record. Do not use this component.
                     </p>
                   )}
-                  <p>
-                    {source === 'assertion'
-                      ? 'Only the recorded test outcome is available. Assertion values were not retained.'
-                      : source === 'manifest'
+                  {source !== 'assertion' && (
+                    <p>
+                      {source === 'manifest'
                         ? 'Signed summary only. Paths and credential references are excluded.'
                         : verified?.state === 'present'
                           ? 'Metadata only. File contents and database rows stay private. Size alone cannot confirm integrity.'
                           : 'This is the signed inventory entry. No file contents are available in this view.'}
-                  </p>
+                    </p>
+                  )}
                   {verified && verified.state !== 'present' && (
                     <button type="button" className="jump" onClick={() => choose('manifest')}>
                       View manifest summary →

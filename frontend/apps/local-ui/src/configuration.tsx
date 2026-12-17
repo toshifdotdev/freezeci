@@ -508,8 +508,16 @@ export function Configuration({
           </dl>
           <h3>Review eligibility</h3>
           <p className="policy-days">
-            {base.days} days <span>→</span> {Number.isSafeInteger(draft.days) ? draft.days : '—'}{' '}
-            days
+            {draft.days === base.days ? (
+              <>
+                {base.days} days <span>Unchanged</span>
+              </>
+            ) : (
+              <>
+                {base.days} days <span>→</span>{' '}
+                {Number.isSafeInteger(draft.days) ? draft.days : '—'} days
+              </>
+            )}
           </p>
           {!valid && (
             <p role="status">

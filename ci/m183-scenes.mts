@@ -46,6 +46,9 @@ export async function startView(page: Page, surface: Surface) {
   }
   const nav = page.getByRole('navigation', { name: 'Local workspace' });
   const open = async (name: string) => nav.getByRole('button', { name, exact: true }).click();
+  await page.locator('.workspace').waitFor();
+  const menu = page.getByRole('button', { name: /^Workspace menu ·/ });
+  if (await menu.isVisible()) await menu.click();
   await nav.waitFor();
   if (['history', 'detail', 'evidence', 'restore'].includes(surface)) {
     await open('Investigations');

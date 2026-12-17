@@ -284,7 +284,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
             Pair this tab
           </li>
           <li aria-current={!entry ? 'step' : undefined}>2 · Choose a source</li>
-          <li aria-current={entry ? 'step' : undefined}>3 · Review</li>
+          <li aria-current={entry ? 'step' : undefined}>3 · {editing ? 'Configure' : 'Review'}</li>
         </ol>
         <button
           type="button"
@@ -356,7 +356,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
           <p>Choose a source to review. Nothing runs when you select it.</p>
           {option('workspace')}
           <Adoption />
-          <h2>Explore a sample</h2>
+          <h2>Explore a synthetic sample</h2>
           {option('checkout')}
           {option('reservation')}
         </>

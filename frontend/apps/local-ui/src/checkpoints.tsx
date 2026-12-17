@@ -450,7 +450,8 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
         </Button>
       </div>
       <p>
-        {copy ? source(copy) : 'Paired capture'} · History as of {stamp(history.checkedAt)}
+        {copy ? 'Current · ' + source(copy) : 'Paired capture'} · History as of{' '}
+        {stamp(history.checkedAt)}
       </p>
       {running ? (
         <div className="action-rail">
@@ -469,7 +470,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
             Duplicate copy
           </Button>
           <Button
-            className="quiet-action"
+            className="quiet-action reset-copy"
             isDisabled={blocked}
             onPress={() => start('env reset', true)}
           >
@@ -521,7 +522,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
               <div className="checkpoint-columns">
                 <dl className="copy-facts">
                   <div>
-                    <dt>Source</dt>
+                    <dt>When saved</dt>
                     <dd>
                       Generation {item.generation} · Revision {item.revision}
                     </dd>
