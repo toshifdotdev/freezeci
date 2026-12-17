@@ -980,6 +980,9 @@ async function historyRoute(browser: Browser) {
     views: [],
     collections: [{ name: 'Checkout review', size: 1 }],
   });
+  const anchor = randomUUID();
+  let showAnchor = false;
+  fixture.api.pairedCapture = (capture) => capture === anchor;
   const filters: string[] = [];
   fixture.api.search = async (_gate, _epoch, _revision, query) => {
     if (query.collection) filters.push(query.collection.name);
@@ -988,32 +991,35 @@ async function historyRoute(browser: Browser) {
     return {
       revision: current.revision,
       observedAt: Date.now(),
-      items: [
-        {
-          id: native,
-          project,
-          manifest: 'c'.repeat(64),
-          investigation,
-          created: new Date(1).toISOString(),
-          reviewAt: Date.now() + 60000,
-          saved: 1,
-          relationship: 'none',
-          related: null,
-          comparisonOf: null,
-          repository: '718',
-          branch: null,
-          revision: 'b'.repeat(40),
-          pullRequest: 184,
-          run: null,
-          test: 'checkout-confirms',
-          pinned: true,
-          status: 'failed',
-          completeness: 'complete',
-          availability: 'database-only',
-          trust: 'verified',
-          retry: 0,
-        },
-      ],
+      items:
+        query.pinned === true
+          ? []
+          : [
+              {
+                id: showAnchor ? anchor : native,
+                project,
+                manifest: (showAnchor ? 'e' : 'c').repeat(64),
+                investigation,
+                created: new Date(1).toISOString(),
+                reviewAt: Date.now() + 60000,
+                saved: 2,
+                relationship: 'none',
+                related: null,
+                comparisonOf: null,
+                repository: showAnchor ? null : '718',
+                branch: null,
+                revision: 'b'.repeat(40),
+                pullRequest: showAnchor ? null : 184,
+                run: null,
+                test: 'checkout-confirms',
+                pinned: false,
+                status: 'failed',
+                completeness: 'complete',
+                availability: showAnchor ? 'original' : 'database-only',
+                trust: 'verified',
+                retry: 0,
+              },
+            ],
       next: null,
     };
   };
@@ -1046,7 +1052,7 @@ async function historyRoute(browser: Browser) {
       },
       status: 'failed',
       test: 'checkout-confirms',
-      origin: 'local',
+      origin: 'github-actions',
       selection: 'database-only',
       retry: 0,
       expected: 'passed',
@@ -1055,7 +1061,7 @@ async function historyRoute(browser: Browser) {
       finalized: 2,
       reviewAt: 3,
       completeness: 'complete',
-      pinned: true,
+      pinned: false,
       manifest: 'c'.repeat(64),
       signer: 'd'.repeat(64),
       components: [
@@ -1159,6 +1165,9 @@ async function historyRoute(browser: Browser) {
     await actions.click();
     await menu.getByRole('button', { name: 'Preview attempt' }).click();
     await expect(preview).toBeVisible();
+    await expect(preview.getByRole('button', { name: 'Review pin in terminal →' })).toHaveCount(0);
+    await expect(preview).toContainText('Only an eligible local capture');
+    expect(fixture.requests).toHaveLength(0);
     await expect(page.locator('.discovery form')).toHaveAttribute('autocomplete', 'off');
     await expect(page.locator('.discovery form[action]')).toHaveCount(0);
     await click('All results for PR 184 →');
@@ -1200,6 +1209,9 @@ async function historyRoute(browser: Browser) {
     assert.equal(page.url(), host.origin + '/investigations/');
     await expect(field).toHaveValue('');
     await expect(page.locator('.workspace')).toHaveCount(0);
+    // After revocation, present only the enrolled local original on the
+    // fresh tab. The imported PR was never a valid launch target.
+    showAnchor = true;
     const fresh = await page.reload();
     assert(
       fresh &&
@@ -1213,6 +1225,13 @@ async function historyRoute(browser: Browser) {
     await field.fill(host.issue());
     await field.press('Enter');
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+    await page.locator('.discovery .attempt-row').click();
+    await click('Review pin in terminal →');
+    await expect(page.getByLabel('Terminal decision')).toContainText('0123456789ab');
+    fixture.approve();
+    await expect(page.getByRole('button', { name: 'Submit approved pin' })).toBeVisible();
+    assert.equal(fixture.requests.length, 0);
+    assert.equal(fixture.tally().changes, 0);
     await click('End session');
     await unpaired(page);
     assert.equal(host.ids().length, 0);

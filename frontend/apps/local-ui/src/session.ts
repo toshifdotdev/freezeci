@@ -494,7 +494,7 @@ export function session(
         display({ selected: row });
         observe(row);
       }),
-    plan: (row: Status | null, change?: Wire['Change']) =>
+    plan: (row: Status | null, change?: Wire['Change'] | { kind: 'pin'; attempt: string }) =>
       run(async (cap) => {
         if (
           model?.unresolved ||
@@ -504,24 +504,28 @@ export function session(
           return;
         const id = !row ? 'pin' : row.cancellable ? 'cancel' : 'reconcile';
         if (change) {
+          if (change.kind === 'pin' && !cap.canPin) throw new Refused(409);
           if (row || !cap.history || !['ready', 'pinned'].includes(cap.reason) || !api.canSubmit())
             throw new Refused(429);
         } else if (!commands(cap, row ?? undefined).find((item) => item.id === id)?.enabled) return;
         const target = cap.target,
           epoch = cap.epoch;
-        const next = change
-          ? await api.preview({ target, epoch, action: 'organize', change })
-          : !row
-            ? await api.preview({ target, epoch, action: 'pin' })
-            : row.cancellable
-              ? await api.cancel(row.operation, { target, epoch, sequence: row.sequence })
-              : await api.preview({
-                  target,
-                  epoch,
-                  operation: row.operation,
-                  sequence: row.sequence,
-                  action: 'reconcile',
-                });
+        const next =
+          change?.kind === 'pin'
+            ? await api.preview({ target, epoch, action: 'pin', attempt: change.attempt })
+            : change
+              ? await api.preview({ target, epoch, action: 'organize', change })
+              : !row
+                ? await api.preview({ target, epoch, action: 'pin' })
+                : row.cancellable
+                  ? await api.cancel(row.operation, { target, epoch, sequence: row.sequence })
+                  : await api.preview({
+                      target,
+                      epoch,
+                      operation: row.operation,
+                      sequence: row.sequence,
+                      action: 'reconcile',
+                    });
         reviewing.abort();
         reviewing = new AbortController();
         const { signal } = reviewing;

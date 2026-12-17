@@ -99,7 +99,7 @@ function parse(fields: Draft, limit: number) {
 }
 
 type Organizer = { mode: 'views' | 'collections'; row?: Page['items'][number] };
-type Propose = (change: Wire['Change']) => void;
+type Propose = (change: Wire['Change'] | { kind: 'pin'; attempt: string }) => void;
 
 function ProjectItems({
   menu,
@@ -729,6 +729,11 @@ export function Investigations({ api, request }: { api: Session; request: Propos
                   <Attempts
                     items={page.items}
                     grouped={grouped}
+                    pin={
+                      api.menu().some((c) => c.id === 'pin' && c.enabled)
+                        ? (attempt) => request({ kind: 'pin', attempt })
+                        : undefined
+                    }
                     organize={(row) => present({ mode: 'collections', row })}
                     onOpen={onOpen}
                     filterBy={(fields) => {

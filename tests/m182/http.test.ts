@@ -1010,6 +1010,36 @@ it('scopes investigation search, denies implicit history and burns each proof on
   });
   expect(inspect).toHaveBeenCalledTimes(3);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
+  const pin = async (handle: string) => {
+    const cap = await capabilities();
+    return call(
+      key.message(prefix + 'plans', {
+        tab,
+        method: 'POST',
+        nonce: cap.nonces[0]!,
+        content: JSON.stringify({
+          action: 'pin',
+          attempt: handle,
+          target: cap.target,
+          epoch: cap.epoch,
+        }),
+      }),
+    );
+  };
+  const preview = vi.spyOn(fixture.api, 'preview');
+  expect((await pin(attempt)).status).toBe(404);
+  fixture.api.pairedCapture = (id) => id === native;
+  expect((await pin(native)).status).toBe(404);
+  expect((await pin(component)).status).toBe(404);
+  expect(preview).not.toHaveBeenCalled();
+  const pending = await pin(attempt);
+  expect(dto.Plan.parse(JSON.parse(pending.raw))).toMatchObject({
+    action: 'pin',
+    decision: 'waiting',
+    subject: null,
+  });
+  expect(preview).toHaveBeenCalledOnce();
+  expect(fixture.requests).toEqual([]);
 });
 
 it('scopes discovery to a paired setup tab and never accepts a browser path', async () => {

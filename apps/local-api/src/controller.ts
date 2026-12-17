@@ -317,6 +317,7 @@ export async function handle(
         const attempt = handleFor(row.id);
         return {
           attempt,
+          pairedCapture: api.pairedCapture(row.id),
           saved: row.saved,
           relationship: row.relationship,
           related: row.related
@@ -396,6 +397,10 @@ export async function handle(
           ? payload(m, 'Intent')
           : { ...payload(m, 'Cancellation'), action: 'cancel' as const };
       if (intent.epoch !== t.epoch || intent.target !== t.target) deny(409, 'target');
+      if (intent.action === 'pin' && 'attempt' in intent) {
+        const capture = t.attempts?.get(intent.attempt);
+        if (!capture || !api.pairedCapture(capture)) deny(404, 'metadata');
+      }
       let change = intent.action === 'organize' ? intent.change : undefined;
       if (change && 'attempt' in change) {
         const capture = t.attempts?.get(change.attempt);

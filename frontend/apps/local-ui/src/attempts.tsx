@@ -5,6 +5,7 @@ import { Glyph } from '@freezeci/ui';
 type Items = Wire['Investigations']['items'];
 type Item = Items[number];
 type Props = {
+  pin?: ((attempt: string) => void) | undefined;
   organize?: (row: Item) => void;
   filterBy?: (fields: Pick<Item, 'repository' | 'pullRequest' | 'revision'>) => void;
   onPreview?: (id: string | undefined) => void;
@@ -93,6 +94,7 @@ export function Attempts({
   components,
   filterBy,
   organize,
+  pin,
 }: Props) {
   const [menu, present] = useState<string>();
   const actions = items.find((item) => item.attempt === menu);
@@ -434,6 +436,22 @@ export function Attempts({
               {fact('Retention', current.pinned ? 'Pinned' : 'Not pinned')}
               {fact('Review date', stamp(current.reviewAt))}
             </dl>
+            {organize &&
+              !current.pinned &&
+              (current.pairedCapture &&
+              current.trust === 'verified' &&
+              current.availability === 'original' &&
+              pin ? (
+                <button type="button" className="jump" onClick={() => pin(current.attempt)}>
+                  Review pin in terminal →
+                </button>
+              ) : (
+                <p>
+                  {current.pairedCapture
+                    ? 'Pin review is unavailable. Check trust and the paired terminal.'
+                    : 'Only an eligible local capture selected at launch can be pinned from this tab.'}
+                </p>
+              ))}
             <button type="button" className="action" onClick={() => onOpen(current.attempt)}>
               Open investigation
             </button>

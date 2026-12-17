@@ -23,7 +23,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function harness(answer: Terminal = async () => true) {
+async function harness(answer: Terminal = async () => true, history = false) {
   const op = randomUUID();
   const request = {
     operation: op,
@@ -59,7 +59,9 @@ async function harness(answer: Terminal = async () => true) {
     withdraw,
   };
   const port: Port = {
-    history: undefined,
+    history: history
+      ? { search: vi.fn(), inspect: vi.fn(), revoke: vi.fn(), close: vi.fn() }
+      : undefined,
     saved: vi.fn<Port['saved']>(),
     preferences: vi.fn<Port['preferences']>(async (_, valid) => {
       if (!valid()) throw new StorageError('revoked');
@@ -72,7 +74,11 @@ async function harness(answer: Terminal = async () => true) {
     prepare: vi.fn(async () => ticket),
   };
   vi.mocked(openDispatch).mockResolvedValueOnce(port);
-  const api = await openDashboard(selection, answer, () => trusted);
+  const api = await openDashboard(
+    history ? { ...selection, history: true } : selection,
+    answer,
+    () => trusted,
+  );
   const plan = () => api.preview(gate, 'pin', null, 0);
   const submit = () => api.submit(gate, request);
   return {
@@ -95,6 +101,15 @@ async function harness(answer: Terminal = async () => true) {
 }
 
 it('Q5 holds browser requests while waiting and prevents a second terminal decision or changed submit', async () => {
+  const enrolled = await harness(undefined, true);
+  expect(enrolled.api.pairedCapture(selection.capture)).toBe(true);
+  expect(enrolled.api.pairedCapture(randomUUID())).toBe(false);
+  enrolled.trusted(false);
+  expect(enrolled.api.pairedCapture(selection.capture)).toBe(false);
+  enrolled.trusted(true);
+  await enrolled.api.close();
+  expect(enrolled.api.pairedCapture(selection.capture)).toBe(false);
+  expect(enrolled.port.prepare).not.toHaveBeenCalled();
   let release!: (ok: boolean) => void;
   const h = await harness(
     async () =>
@@ -102,6 +117,7 @@ it('Q5 holds browser requests while waiting and prevents a second terminal decis
         release = resolve;
       }),
   );
+  expect(h.api.pairedCapture(selection.capture)).toBe(false);
   const preview = await h.plan();
   expect(preview.decision).toBe('waiting');
   await expect(h.plan()).rejects.toMatchObject({ status: 429 });

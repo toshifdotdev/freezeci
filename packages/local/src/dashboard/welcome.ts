@@ -213,6 +213,7 @@ export async function openSetup(root: string | undefined, foreground: () => bool
       protect();
       return { items: [], snapshot: state.revision };
     },
+    pairedCapture: () => false,
     inspect: refuse,
     saved: refuse,
     search: refuse,

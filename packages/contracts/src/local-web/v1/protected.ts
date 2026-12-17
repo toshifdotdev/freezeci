@@ -214,6 +214,7 @@ const Saved = Projects.extend({
 const Intent = z.union([
   z.strictObject({ action: z.literal('organize'), target: token, epoch: token, change: Change }),
   z.strictObject({ action: z.literal('pin'), target: token, epoch: token }),
+  z.strictObject({ action: z.literal('pin'), target: token, epoch: token, attempt: id }),
   z.strictObject({
     action: z.literal('reconcile'),
     target: token,
@@ -236,6 +237,7 @@ const Investigations = Projects.extend({
         ...historyFields,
         ...historyStates,
         attempt: id,
+        pairedCapture: z.boolean(),
         saved: z.int().min(0).max(32).nullable(),
         relationship: z.enum(['unknown', 'none', 'linked']),
         related: z

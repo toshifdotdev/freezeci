@@ -119,7 +119,22 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it('reconciles a superseded collection decision by its expired receipt and allows a new review', async () => {
+it('binds pin review to an attempt and reconciles superseded collection decisions', async () => {
+  const review = create();
+  review.caps.history = true;
+  const attempt = randomUUID();
+  await review.ui.pair('synthetic');
+  await review.ui.plan(null, { kind: 'pin', attempt });
+  expect(review.port.preview).toHaveBeenCalledExactlyOnceWith({
+    action: 'pin',
+    attempt,
+    epoch: review.caps.epoch,
+    target: review.caps.target,
+  });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(review.last().plan?.decision).toBe('approved');
+  expect(review.port.submit).not.toHaveBeenCalled();
+  review.ui.stop();
   const { caps, port, ui, plan, item, last } = create();
   caps.history = true;
   const change = { name: 'Retry', kind: 'delete-collection' as const, revision: 'f'.repeat(64) };

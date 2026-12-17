@@ -135,6 +135,7 @@ export function sample(items: Wire['Status'][] = [row()]) {
   let owner = '';
   let saved = appearance();
   const api: Dashboard = {
+    pairedCapture: () => false,
     async inspect() {
       throw new Refusal(404);
     },

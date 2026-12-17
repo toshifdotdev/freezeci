@@ -74,7 +74,8 @@ export async function openDashboard(
   terminal: Terminal,
   foreground: () => boolean,
 ) {
-  const native = await openDispatch({ home: input.home, provider: 'secret-service' }, input, {
+  const enrolled = { ...input };
+  const native = await openDispatch({ home: enrolled.home, provider: 'secret-service' }, enrolled, {
     success: (id, data) => outcomeOf('pin', id, data),
     failure: (id, error) => failure('pin', id, error, true),
   });
@@ -169,6 +170,9 @@ export async function openDashboard(
   }
   return {
     check: snapshot,
+    // A history selection can confirm the immutable terminal target, never change it.
+    pairedCapture: (capture: string) =>
+      !closed && foreground() && !!native.history && capture === enrolled.capture,
     inspect(gate: Gate, revision: string, capture: string, connected: () => boolean) {
       return guarded(async () => {
         requireGate(gate);
@@ -260,7 +264,7 @@ export async function openDashboard(
         if (closed || hold) throw new Refusal(503);
         asking = true;
         try {
-          if (action === 'organize' && !input.organize) throw new Refusal(404);
+          if (action === 'organize' && !enrolled.organize) throw new Refusal(404);
           revoke(gate.session);
           const start = performance.now();
           const record = await native.prepare({

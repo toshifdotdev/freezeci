@@ -28,7 +28,7 @@ The service reads only bounded package, Compose and FreezeCI declarations on req
 
 With project history enabled, Overview also shows up to four recently failed attempts and up to three pinned attempts from that project. Choose a failure to preview its related result and capture layers. Escape returns to the row. Open the investigation to inspect the component list. Select a layer to focus its metadata. The diagram distinguishes a component present by size from one missing, excluded by policy, omitted from transfer or unavailable after a failed capture. It never verifies contents, downloads an item or starts a restore.
 
-Overview with project history and Investigations both limit the command drawer to navigation. Return to Operations for a terminal-reviewed pin of the original paired capture. Selecting a different attempt cannot retarget a pin.
+Overview with project history and Investigations both limit the command drawer to navigation. In Investigations, **Review pin in terminal** appears only on an eligible unpinned attempt matching the capture selected at launch. The request includes a tab-specific attempt handle. The host checks that it maps to the same immutable target before asking for terminal approval. Only eligible verified local originals can be selected at launch. Imported and unverified attempts cannot become pin targets. A different eligible local attempt requires a new terminal session. Selecting a different attempt cannot retarget a pin.
 
 ## Machine summary
 
