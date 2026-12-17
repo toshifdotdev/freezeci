@@ -101,9 +101,10 @@ for (const source of lines) {
     if (line.includes('Next changed project settings')) notes.add('export settings');
   }
   if (
-    label === 'coverage' &&
+    (label === 'coverage' || label === 'controls') &&
     rc !== '0' &&
-    gaps.length < 512 &&
+    // Leave room for all 35 aggregate file-count rows on failure.
+    gaps.length < (label === 'coverage' ? 477 : 512) &&
     /^M182 gaps (?:[1-9]\d?|10\d|11\d|12[0-9]|13[0-9]|140)(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
@@ -139,7 +140,13 @@ for (const source of lines) {
   if (line.startsWith('M182 native ') && label !== 'native') continue;
   if (line.startsWith('M182 memory ') && label !== 'live') continue;
   if (/^M182 (?:focus|coverage) /.test(line) && label !== 'coverage') continue;
-  if (line.length <= 180 && allowed.some((r) => r.test(line))) counters.push(line);
+  if (line.length <= 180 && allowed.some((r) => r.test(line))) {
+    // Failed qualification can add 35 count rows. Keep all of them inside
+    // the bounded diagnostics channel without truncating required receipts.
+    if (line.startsWith('M182 coverage rows ')) {
+      if (label === 'coverage' && rc !== '0' && gaps.length < 512) gaps.push(line);
+    } else counters.push(line);
+  }
   if (
     /^M182 (?:contrast (?:Frost|Carbon|System) (?:quiet-action|action|activity|decision|feedback|focus-record|topline|intro|other)|phase (?:status-(?:untrusted|corrupt|conflict|revoked|denied|busy|unavailable|locked|backup-stale|other)|drop-[0-6]|browser-(?:pair|review|mask|recheck|restore)|live-(?:scope|tty|cancel|kill|lost|cuts)|cut-(?:journal|queue|start|authorized|claim|commit|receipt|space|display)|fault-(?:revoke|hidden|offline|freeze|history|delayed|lost|absent|trust|disconnect))|issue (?:reply|script|page|network|worker|socket|policy)|mutant \d+ (?:survived|unrelated|killed)|mutation-stage [0-9] (?:worker|transform|report|selection|assertion))$/.test(
       line,

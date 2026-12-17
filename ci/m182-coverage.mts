@@ -318,6 +318,22 @@ assert.equal(
   process.env.GITHUB_SHA,
 );
 execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...files, sdk]);
+// Emit only one-based file ordinals and original line numbers. The last digit
+// is 0 for a clause, 1 for false/nullish or 2 for true/present.
+function reportBranches(scope: string[], hits: Set<number>) {
+  assert.equal(files.length, 140);
+  for (const file of scope) {
+    const ordinal = files.indexOf(file) + 1;
+    assert(ordinal > 0);
+    const missed = probes.flatMap((p, j) =>
+      p.file === file && p.kind === 'branch' && !hits.has(j) ? [p.line * 10 + p.side] : [],
+    );
+    assert(missed.every((v) => v >= 10 && v < 100000));
+    for (let k = 0; k < missed.length; k += 24)
+      console.log('M182 gaps', ordinal, ...missed.slice(k, k + 24));
+  }
+}
+
 // The screen tier has no native inputs. Exercise only the real component bundle
 // and report its own two branch floors, never an aggregate qualification.
 if (controls) {
@@ -336,7 +352,10 @@ if (controls) {
     );
     const covered = sites.filter((id) => hits.has(id)).length;
     console.log('M183 controls', group, covered, sites.length);
-    if (!sites.length || covered * 100 < minimum * sites.length) failed++;
+    if (!sites.length || covered * 100 < minimum * sites.length) {
+      reportBranches(input[group]!, hits);
+      failed++;
+    }
   }
   assert.equal(failed, 0);
   process.exit(0);
@@ -634,18 +653,7 @@ function aggregate() {
   console.log('M182 coverage components', ...tally(files, browserHits));
   if (shortfalls) {
     // Return only bounded counts grouped by one-based ordinal in the approved inventory.
-    // Four files per row keeps all 140 entries within the existing reporter budget.
-    assert.equal(files.length, 140);
-    // One-based file ordinal. Each code is the original line times ten plus
-    // 0 for a clause, 1 for false/nullish or 2 for true/present.
-    for (const [i, file] of files.entries()) {
-      const missed = probes.flatMap((p, j) =>
-        p.file === file && p.kind === 'branch' && !hits.has(j) ? [p.line * 10 + p.side] : [],
-      );
-      assert(missed.every((v) => v >= 10 && v < 100000));
-      for (let k = 0; k < missed.length; k += 24)
-        console.log('M182 gaps', i + 1, ...missed.slice(k, k + 24));
-    }
+    reportBranches(files, hits);
     for (let i = 0; i < files.length; i += 4) {
       const values = files.slice(i, i + 4).flatMap((file) => tally([file], hits));
       assert(values.every((value) => Number.isSafeInteger(value) && value >= 0 && value <= 999999));

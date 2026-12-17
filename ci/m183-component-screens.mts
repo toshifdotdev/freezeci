@@ -6,6 +6,8 @@ import { type Browser, expect } from '@playwright/test';
 import { servePreview } from './m183-owner-assets.mts';
 import { entry, expectedRoute, startView, interact } from './m183-scenes.mts';
 import { discovery, tools } from './m183-product-plan.mts';
+import { exerciseDiscovery } from './m183-component-discovery.mts';
+import { exerciseTools } from './m183-component-tools.mts';
 
 export async function exerciseScreens(
   browser: Browser,
@@ -36,6 +38,8 @@ export async function exerciseScreens(
   const host = await servePreview({ files, csp });
   const observed = new Set<number>();
   const completed = new Set<string>();
+  const failures: Error[] = [];
+  const started = performance.now();
   try {
     for (const surface of [...discovery, ...tools]) {
       for (const primary of [true, false]) {
@@ -47,10 +51,10 @@ export async function exerciseScreens(
           permissions: [],
           acceptDownloads: false,
         });
+        let clean = true;
         try {
           const page = await tab.newPage();
           page.setDefaultTimeout(5000);
-          let clean = true;
           const refuse = () => {
             clean = false;
           };
@@ -59,7 +63,11 @@ export async function exerciseScreens(
             .on('popup', refuse)
             .on('websocket', refuse)
             .on('download', refuse)
-            .on('dialog', refuse);
+            .on('dialog', (dialog) => {
+              refuse();
+              // A registered listener must unblock the browser even on failure.
+              void dialog.dismiss().catch(refuse);
+            });
           const start = entry(surface);
           await tab.route('**/*', async (route) => {
             const request = route.request(),
@@ -85,6 +93,12 @@ export async function exerciseScreens(
           await expect(page).toHaveURL(host.origin + expectedRoute(surface));
           await interact(page, surface, primary);
           await expect(page).toHaveURL(host.origin + expectedRoute(surface));
+          if (discovery.some((item) => item === surface))
+            await exerciseDiscovery(page, surface, primary);
+          else await exerciseTools(page, surface, primary);
+          await expect(page).toHaveURL(
+            host.origin + (surface === 'config' ? '/start/' : expectedRoute(surface)),
+          );
           await page.evaluate(() => document.fonts.ready.then(() => true));
           const hits: number[] = await page.evaluate(() =>
             Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),
@@ -100,7 +114,16 @@ export async function exerciseScreens(
           completed.add(surface + '-' + Number(primary));
         } catch (error) {
           console.log('M182 phase screen-' + surface + '-' + Number(primary));
-          throw error;
+          // One stale selector must not hide failures in other fresh contexts.
+          // Stop immediately on isolation faults or a depleted time reserve.
+          if (
+            !clean ||
+            !(error instanceof Error) ||
+            (error.name !== 'TimeoutError' && !('matcherResult' in error)) ||
+            performance.now() - started > 45000
+          )
+            throw error;
+          failures.push(error);
         } finally {
           await tab.close();
         }
@@ -109,6 +132,7 @@ export async function exerciseScreens(
   } finally {
     await host.close();
   }
+  if (failures.length) throw new AggregateError(failures, 'Screen interactions failed');
   assert.equal(completed.size, 30);
   console.log(
     'M183 measured screens',

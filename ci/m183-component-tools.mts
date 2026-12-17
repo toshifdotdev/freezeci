@@ -1,0 +1,356 @@
+// Extend the instrumented synthetic scenes after their first gesture. The
+// two receipt readers consume existing fixture results. No plan is submitted.
+import { expect, type Locator, type Page } from '@playwright/test';
+import type { Surface } from './m183-product-plan.mts';
+
+function button(root: Page | Locator, name: string) {
+  return root.getByRole('button', { name, exact: true });
+}
+function workspace(page: Page) {
+  return page.getByRole('navigation', { name: 'Local workspace' });
+}
+function copyPicker(page: Page) {
+  return page.getByRole('combobox', { name: 'Working copy', exact: true });
+}
+
+async function copies(page: Page, primary: boolean) {
+  const detail = page.getByRole('region', { name: 'Selected working copy' });
+  const cards = page.getByRole('group', { name: 'Working copies' });
+  if (primary) {
+    await expect(button(detail, 'Review database read')).toBeEnabled();
+    await detail.getByRole('tab', { name: 'Overview' }).press('ArrowRight');
+    const services = detail.getByRole('tabpanel', { name: 'Services' });
+    await expect(services).toContainText('Copy only · No published port');
+    await services.press('Escape');
+    const first = cards.getByRole('button', { name: /Copy 01/ });
+    await expect(first).toBeFocused();
+    await first.press('ArrowDown');
+    await expect(cards.getByRole('button', { name: /Copy 02/ })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(detail).toContainText('Copy revision 1');
+    await expect(detail).toContainText('Reading requires a running, verified copy');
+    await expect(button(detail, 'Review database read')).toHaveCount(0);
+  } else {
+    await cards.getByRole('button', { name: /Copy 03/ }).press('Enter');
+    const manage = detail.getByRole('region', { name: 'Manage working copy' });
+    const remove = manage.getByRole('button', { name: /^Remove/ });
+    await remove.press('Enter');
+    await expect(manage).toContainText('Copy 03 · Generation 1 · Revision 0');
+    await expect(button(manage, 'Request terminal approval')).toBeDisabled();
+    await manage.getByRole('heading', { name: 'Review remove' }).press('Escape');
+    await expect(remove).toBeFocused();
+    await remove.press('Escape');
+    await expect(button(page, 'Cards')).toHaveAttribute('aria-pressed', 'true');
+  }
+}
+
+async function workbench(page: Page, primary: boolean) {
+  const bench = page.locator('.workbench');
+  if (primary) {
+    await expect(copyPicker(page)).toBeDisabled();
+    await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Application');
+    const app = bench.getByRole('region', { name: 'Application', exact: true });
+    const replace = app.getByRole('button', { name: /^Replace build/ });
+    await replace.press('Enter');
+    await expect(app).toContainText('Generation 2 · Retry build');
+    await expect(button(app, 'Request terminal approval')).toBeDisabled();
+    await button(app, 'Back to runtime').click();
+    await expect(replace).toBeFocused();
+    await button(bench, 'Unlock copy').press('Enter');
+    await copyPicker(page).selectOption({ label: 'Copy 03 · Generation 1 · stopped' });
+    await expect(app).toContainText('Database-only copy');
+    await expect(replace).toHaveCount(0);
+  } else {
+    const arrange = bench.locator('.bench-arrange');
+    await arrange.getByLabel('First panel').selectOption('events');
+    await arrange.locator('summary').press('Enter');
+    const template = bench.locator('.bench-saved');
+    await template.locator('summary').press('Enter');
+    await button(template, 'Save template').press('Enter');
+    await expect(template).toContainText('Timeline / Working copy');
+    await button(bench, 'Reset layout').press('Enter');
+    const panels = bench.locator('.bench-tool');
+    await expect(panels).toHaveAttribute('aria-label', 'Test outcome');
+    await button(template, 'Apply template').press('Enter');
+    await expect(panels).toHaveAttribute('aria-label', 'Timeline');
+    await expect(panels).toContainText('Snapshot recorded');
+    await button(template, 'Forget template').press('Enter');
+    await expect(button(template, 'Apply template')).toBeDisabled();
+  }
+}
+
+async function database(page: Page, primary: boolean) {
+  const db = page.locator('.db-query');
+  if (!primary) {
+    await page.locator('.bench-arrange summary').press('Enter');
+    const edit = button(db, 'Temporary edit');
+    await edit.press('Enter');
+    await expect(copyPicker(page)).toBeDisabled();
+    await db.getByLabel('Expected value').fill('2400');
+    const next = db.getByLabel('New value');
+    const confirm = db.getByRole('checkbox');
+    await next.fill('2400');
+    await expect(confirm).toBeDisabled();
+    await next.fill('2402');
+    await expect(db.locator('.edit-diff ins')).toHaveText('2402');
+    await confirm.check();
+    const approval = button(db, 'Request update approval');
+    await expect(approval).toBeEnabled();
+    await next.fill('2403');
+    await expect(confirm).not.toBeChecked();
+    await expect(approval).toBeDisabled();
+    await button(db, 'Discard draft and return to read').press('Enter');
+    await expect(edit).toBeFocused();
+    await expect(copyPicker(page)).toBeEnabled();
+    return;
+  }
+
+  const read = button(db, 'Review read');
+  await db.getByLabel('Filter field').selectOption('status');
+  await expect(read).toBeDisabled();
+  await db.getByLabel('Match exactly').fill('pending');
+  await button(db, 'Read-only SQL').press('Enter');
+  const sql = db.getByRole('textbox', { name: 'Read-only SQL' });
+  await expect(sql).toHaveValue(/WHERE status = 'pending'/);
+  await sql.fill('SELECT status FROM payments ORDER BY stable_key DESC LIMIT 21');
+  await expect(read).toBeDisabled();
+  await sql.fill('SELECT status FROM payments ORDER BY stable_key DESC LIMIT 1');
+  await button(db, 'Visual builder').press('Enter');
+  const table = db.getByRole('combobox', { name: 'Table', exact: true });
+  await expect(table).toHaveValue('payments');
+  await expect(db.getByLabel('Page size')).toHaveValue('1');
+  await button(page, 'Unlock copy').press('Enter');
+  await copyPicker(page).selectOption({ label: 'Copy 02 · Generation 1 · running' });
+  await expect(db).toContainText('Latest update · committed · Revision 1');
+  await expect(table).toHaveValue('orders');
+  await expect(read).toBeEnabled();
+
+  // A previous read is tied to its own revision, even after switching copies.
+  await button(workspace(page), 'Operations').press('Enter');
+  await page
+    .locator('.activity')
+    .getByRole('button', { name: /Browse database page/ })
+    .filter({ hasText: '10:41:00 UTC' })
+    .press('Enter');
+  const receipt = page.getByRole('region', { name: 'Approved database record' });
+  await button(receipt, 'View approved page').click();
+  await expect(receipt).toContainText('Generation 1 · Revision 0');
+  await button(receipt, 'Pin amount_cents').press('Enter');
+  await expect(receipt.getByRole('cell')).toHaveText(['2400', 'pending']);
+  await button(receipt, 'JSON').press('Enter');
+  expect(JSON.parse(await receipt.locator('pre').innerText())).toEqual({
+    status: 'pending',
+    amount_cents: 2400,
+  });
+  await button(receipt, 'Clear page').click();
+  await expect(receipt).toContainText('Record cleared');
+  await expect(receipt.locator('.db-page')).toHaveCount(0);
+  await button(page, 'Open Database').press('Enter');
+  await expect(copyPicker(page)).toHaveValue('');
+}
+
+async function logs(page: Page, primary: boolean) {
+  const viewer = page.getByRole('region', { name: 'Event viewer' });
+  const details = viewer.locator('aside');
+  if (primary) {
+    await button(viewer, 'Compare events').press('Enter');
+    const events = viewer.getByRole('group', { name: 'Events', exact: true });
+    await events.getByRole('button', { name: /checkout-confirms/ }).press('ArrowDown');
+    await expect(details).toContainText('Export started');
+    await expect(details).toContainText('Time difference · 60 ms');
+    await button(viewer, 'Bookmark').press('Enter');
+    await viewer.getByLabel('Event service').selectOption('database');
+    await expect(viewer).toContainText('Selected event is outside this view');
+    await button(viewer, 'Show matching events').press('Enter');
+    await expect(details).toContainText('Snapshot recorded');
+    await viewer.getByRole('searchbox').fill('no such event');
+    await button(viewer, 'Clear filters').press('Enter');
+    await button(viewer, 'Bookmarks').press('Enter');
+    await expect(events.getByRole('button')).toHaveCount(1);
+    await expect(details).toContainText('Export started');
+  } else {
+    await expect(details).toContainText('Reason · policy');
+    await button(viewer, 'Live').press('Enter');
+    await button(viewer, 'Pause follow').press('Enter');
+    await expect(viewer).toContainText('Selection paused');
+    await button(viewer, 'End view').press('Enter');
+    await expect(details).toHaveCount(0);
+    await button(viewer, 'Reopen latest records').press('Enter');
+    await expect(details).toContainText('Last recorded activity');
+    await copyPicker(page).selectOption({ label: 'Copy 02 · Generation 1 · running' });
+    await viewer.getByRole('searchbox').fill('temporary update');
+    await expect(details).toContainText('Revision 1');
+  }
+}
+
+async function runner(page: Page, primary: boolean) {
+  const desk = page.getByRole('region', { name: 'Test runner' });
+  if (primary) {
+    await button(desk, 'Monitor').press('Enter');
+    await desk.getByRole('button', { name: /Read history/ }).press('Enter');
+    const receipt = page.getByRole('region', { name: 'Approved run history' });
+    await button(receipt, 'View history and compare').click();
+    await button(receipt, 'Revisit comparison').press('Enter');
+    await receipt.getByLabel('Only differences').check();
+    const compared = receipt.locator('.run-compare');
+    await expect(compared).toContainText('Matching failure');
+    await expect(compared).toContainText('Passed');
+    await expect(compared).not.toContainText('Application build');
+    await receipt.getByLabel('Against').selectOption({ label: 'Run 03' });
+    await expect(receipt).toContainText('No differences in the displayed inputs or results.');
+    await button(receipt, 'Clear this view').click();
+    await expect(receipt).toContainText('Record cleared');
+    await expect(compared).toHaveCount(0);
+    await button(page, '← Resume Test runner').press('Enter');
+    await expect(desk).toContainText('Original image · Generation 1 · Revision 0');
+  } else {
+    await expect(button(desk, 'Review history access')).toBeEnabled();
+    await button(desk, 'Setup').press('Enter');
+    await desk.getByRole('radio', { name: /Clean profile seed/ }).check();
+    await expect(desk.locator('aside')).toContainText('Clean profile seed');
+    await copyPicker(page).selectOption({ label: 'Copy 03 · Generation 1 · stopped' });
+    await expect(desk).toContainText('This copy has no application');
+    await expect(button(desk, 'Review rerun')).toBeDisabled();
+    await expect(desk.getByRole('radio', { name: /Captured snapshot/ })).toBeChecked();
+    await button(desk, 'Compare').press('Enter');
+    await expect(button(desk, 'Review history access')).toBeDisabled();
+  }
+}
+
+async function storage(page: Page, primary: boolean) {
+  const desk = page.locator('.storage-desk');
+  const detail = desk.locator('aside');
+  if (primary) {
+    const slider = desk.getByRole('slider', { name: 'Storage check' });
+    await expect(slider).toBeDisabled();
+    await button(desk, 'Refresh usage').press('Enter');
+    await expect(slider).toBeEnabled();
+    await slider.press('End');
+    await expect(detail).toContainText('Unchanged');
+    await slider.press('Home');
+    await expect(detail).toContainText('First check');
+    await button(desk, 'Table').press('Enter');
+    await expect(
+      desk.getByRole('group', { name: 'Select an observation' }).getByRole('button'),
+    ).toHaveCount(2);
+    await button(desk, 'Cleanup').press('Enter');
+    await button(desk, 'Check paired capture').click();
+    await expect(detail).toContainText('Protected or not yet due');
+    await expect(detail.locator('.usage-figure')).toHaveText('0 B');
+    await expect(desk).toContainText('Shared · keep');
+    await expect(detail).not.toContainText('review cleanup');
+  } else {
+    await desk.getByRole('button', { name: /^Database snapshots/ }).press('Enter');
+    await expect(detail.locator('.usage-figure')).toHaveText('9,437,184 B');
+    await button(desk, 'Limits and location').press('Enter');
+    const preview = desk.locator('.usage-policy');
+    await preview.locator('summary').press('Enter');
+    const capacity = preview.getByLabel('Capacity (bytes)');
+    await capacity.fill('1');
+    await expect(preview.getByRole('alert')).toContainText('below the measured commitments');
+    await expect(preview.locator('code')).toHaveCount(0);
+    await capacity.fill('650000000');
+    await expect(preview.getByRole('status')).toContainText('Critical threshold reached');
+    await button(preview, 'Reset draft').press('Enter');
+    await expect(capacity).toHaveValue('1073741824');
+    await expect(preview.getByRole('status')).toHaveCount(0);
+  }
+}
+
+async function diagnostic(page: Page, primary: boolean) {
+  const desk = page.locator('.diagnostic-desk');
+  if (primary) {
+    await button(desk, 'Find affected operations').click();
+    const issues = desk.getByRole('region', { name: 'Affected operations' });
+    await expect(issues.locator('summary')).toContainText('restore-full · failed');
+    await issues.locator('summary').press('Enter');
+    await expect(issues.getByText(/Check the exact generation/)).toBeVisible();
+    await button(desk, 'Report').press('Enter');
+    const preview = button(desk, 'Preview selected fields');
+    await desk.getByLabel('Library state').uncheck();
+    await expect(preview).toBeDisabled();
+    await desk.getByLabel('Available disk space').check();
+    await preview.click();
+    const report = desk.locator('aside pre');
+    expect(JSON.parse(await report.innerText())).toEqual({
+      health: null,
+      operations: null,
+      availableMiB: 12384,
+      copiesNeedingAttention: null,
+    });
+    await desk.getByLabel('Operation counts').check();
+    await expect(report).toHaveCount(0);
+  } else {
+    await button(desk, 'Refresh quick checks').press('Enter');
+    await expect(desk.locator('.run-row')).toHaveCount(2);
+    await button(desk, 'Clear check history').press('Enter');
+    await expect(desk).toContainText('Check history cleared');
+    await button(desk, 'Health').press('Enter');
+    await desk.getByRole('button', { name: /Library disk/ }).press('Enter');
+    await expect(desk.locator('aside')).toContainText('12,384 MiB free');
+    await button(desk, 'Compatibility').press('Enter');
+    await expect(desk).toContainText('PostgreSQL 17');
+  }
+}
+
+async function settings(page: Page, primary: boolean) {
+  const index = page.locator('.settings-index');
+  const sections = index.getByRole('navigation', { name: 'Settings sections' });
+  if (primary) {
+    await button(index, 'Check current access').press('Enter');
+    await expect(index).toContainText('Selected capture');
+    await expect(index).toContainText('1 of 4');
+    await button(sections, 'Privacy').press('Enter');
+    await button(sections, 'Security').press('Enter');
+    await expect(index).not.toContainText('Selected capture');
+    await button(sections, 'Appearance').press('Enter');
+    await button(index, 'Edit appearance →').press('Enter');
+    await page.getByRole('radio', { name: 'Compact', exact: true }).press('Space');
+    const save = button(page, 'Save appearance');
+    await expect(save).toBeDisabled();
+    await expect(button(workspace(page), 'Settings')).toBeDisabled();
+    await button(page, 'Validate changes').click();
+    await expect(save).toBeEnabled();
+    await save.click();
+    await expect(page.locator('.settings-scope')).toContainText('Saved on this machine');
+    await button(workspace(page), 'Settings').press('Enter');
+    await button(sections, 'Appearance').press('Enter');
+    await expect(index.locator('dl')).toContainText('Compact');
+  } else {
+    const search = index.getByRole('searchbox', { name: 'Search settings' });
+    await search.fill('missing setting');
+    await expect(index.getByRole('status')).toHaveText('No matching settings.');
+    await button(index, 'Clear search').press('Enter');
+    await search.fill('minimize decorative');
+    await expect(sections.getByRole('button')).toHaveText(['Performance']);
+    await button(sections, 'Performance').press('Enter');
+    await expect(search).toHaveValue('');
+    await index.getByLabel('Minimize motion in this tab').check();
+    await expect(page.locator('.workspace')).toHaveAttribute('data-motion', 'Reduced');
+    await button(sections, 'Accessibility').press('Enter');
+    await expect(index).toContainText('Reduced for this tab');
+  }
+}
+
+export async function exerciseTools(page: Page, surface: Surface, primary: boolean) {
+  switch (surface) {
+    case 'copies':
+      return copies(page, primary);
+    case 'workbench':
+      return workbench(page, primary);
+    case 'database':
+      return database(page, primary);
+    case 'logs':
+      return logs(page, primary);
+    case 'runner':
+      return runner(page, primary);
+    case 'storage':
+      return storage(page, primary);
+    case 'diagnostic':
+      return diagnostic(page, primary);
+    case 'settings':
+      return settings(page, primary);
+    default:
+      throw Error('Unsupported tool surface');
+  }
+}
