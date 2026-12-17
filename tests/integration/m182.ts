@@ -559,11 +559,16 @@ async function cross() {
   }
   assert.deepEqual(await lib.list(), baseline);
 }
-const instance = await chromium.launch({ headless: true });
+let instance = await chromium.launch({ headless: true });
 let pty: Pty | undefined;
 const started = performance.now();
 async function exerciseInstalled() {
-  const open = async (probe?: Probe, selection = id, history = false) => {
+  const open = async (
+    probe?: Probe,
+    selection = id,
+    history = false,
+    entry: '/' | '/overview/' = '/',
+  ) => {
     pty = await terminal(probe, selection, history);
     const t = pty;
     const context = await instance.newContext({ bypassCSP: false, serviceWorkers: 'block' });
@@ -583,7 +588,11 @@ async function exerciseInstalled() {
       page.setDefaultTimeout(12000);
       page.on('pageerror', () => foreign.push('script'));
       page.on('websocket', () => foreign.push('socket'));
-      await page.goto(t.origin);
+      const measure =
+        history && activeCopy
+          ? (await import('./m183-cold.ts')).coldEntry(page, t.origin, entry)
+          : undefined;
+      const documentResponse = await page.goto(t.origin + entry);
       await page.getByText('Frost', { exact: true }).click();
       await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
       const begin = performance.now();
@@ -594,11 +603,17 @@ async function exerciseInstalled() {
         await page.locator('.host').waitFor();
       } else await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
       if (!probe) pairTime.push(Math.ceil(performance.now() - begin));
+      let finishMeasurement: (() => void) | undefined;
+      if (measure) {
+        assert(documentResponse);
+        finishMeasurement = await measure(documentResponse, profile);
+      }
       assert(!foreign.length);
       opened = true;
       return {
         t,
         page,
+        finishMeasurement,
         close: async (kill = false) => {
           try {
             await t.finish(kill);
@@ -632,18 +647,24 @@ async function exerciseInstalled() {
     try {
       const { inspectActiveCopy } = await import('./m183-active.ts');
       await inspectActiveCopy(host.page, profile, id, activeCopy);
+      assert(host.finishMeasurement);
+      host.finishMeasurement();
     } finally {
       await host.close();
     }
     // Use a separate unmodified CLI process so the measurements never
     // interfere with the preceding walkthrough or the idle RSS gate.
-    const measured = await open(undefined, id, true);
+    await instance.close();
+    instance = await chromium.launch({ headless: true });
+    const measured = await open(undefined, id, true, '/overview/');
     try {
       const { warmVisits } = await import('./m183-visits.ts');
       await expect(measured.page.locator('.recent .attempt-row').first()).toBeVisible();
       await warmVisits(measured.page, profile);
       await button(measured.page, 'End session').click();
       await expect(measured.page.getByRole('status')).toHaveText('This tab was revoked.');
+      assert(measured.finishMeasurement);
+      measured.finishMeasurement();
     } finally {
       await measured.close();
     }

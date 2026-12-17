@@ -130,6 +130,11 @@ for (const source of lines) {
     counters.push(line);
   if (
     label === 'live' &&
+    /^M183 cold (?:checkout|reservation) (?:root|overview)(?: \d{1,9}){6} lazy 0$/.test(line)
+  )
+    counters.push(line);
+  if (
+    label === 'live' &&
     /^M183 visits (?:checkout|reservation) (?:(?:roundtrip|useful) 30 \d{1,5} \d{1,5}(?:\.5)? \d{1,5} \d{1,5} \d{1,2} \d{1,5}|incomplete \d{1,2})$/.test(
       line,
     )
@@ -383,6 +388,16 @@ try {
         {
           once(new RegExp('^M182 live ' + project + ' '));
           once(new RegExp('^M183 active ' + project + ' '));
+          for (const entry of ['root', 'overview']) {
+            const prefix = 'M183 cold ' + project + ' ' + entry + ' ';
+            const values = counters.filter((line) => line.startsWith(prefix));
+            assert.equal(values.length, 1);
+            const counts = values[0]!
+              .slice(prefix.length, -' lazy 0'.length)
+              .split(' ')
+              .map(Number);
+            assert(counts.every((v) => v > 0) && counts[2]! <= 350 * 1024);
+          }
           for (const task of ['roundtrip', 'useful']) {
             const prefix = 'M183 visits ' + project + ' ' + task + ' ';
             const rows = counters.filter((line) => line.startsWith(prefix));

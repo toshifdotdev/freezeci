@@ -31,7 +31,7 @@ function reject(): never {
   throw new Error('Unsafe static export');
 }
 
-function inlinePolicy(html: Buffer, assets?: Set<string>) {
+export function inlinePolicy(html: Buffer, assets?: Set<string>) {
   const scripts = new Set<string>();
   const styles = new Set<string>();
   const code: string[] = [];

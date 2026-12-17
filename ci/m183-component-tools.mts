@@ -127,16 +127,28 @@ async function database(page: Page, primary: boolean) {
 
   // A previous read is tied to its own revision, even after switching copies.
   await button(workspace(page), 'Operations').press('Enter');
-  await page
+  const query = page
     .locator('.activity')
     .getByRole('button', { name: /Browse database page/ })
-    .filter({ hasText: '10:41:00 UTC' })
-    .press('Enter');
+    .filter({ has: page.locator('time[datetime="2026-12-17T10:41:00.000Z"]') });
+  await query.click();
+  await expect(query).toHaveAttribute('aria-current', 'true');
   const receipt = page.getByRole('region', { name: 'Approved database record' });
   await button(receipt, 'View approved page').click();
   await expect(receipt).toContainText('Generation 1 · Revision 0');
-  await button(receipt, 'Pin amount_cents').press('Enter');
-  await expect(receipt.getByRole('cell')).toHaveText(['2400', 'pending']);
+  // A compact receipt presents fields instead of a scrollable table.
+  // Expand the receipt before interacting with its column headings.
+  await expect(receipt.locator('.receipt-fields')).toContainText('pending');
+  await button(page, 'Focus on details').click();
+  await expect(button(page, 'Show operation list')).toHaveAttribute('aria-pressed', 'true');
+  const grid = receipt.getByRole('region', { name: 'Selected columns' });
+  await expect(grid).toBeVisible();
+  await expect(grid.getByRole('cell')).toHaveText(['pending', '2400']);
+  const amount = grid.locator('thead button').filter({ hasText: 'amount_cents' });
+  await expect(amount).toHaveAccessibleName('Pin amount_cents');
+  await amount.press('Enter');
+  await expect(amount).toHaveAttribute('aria-pressed', 'true');
+  await expect(grid.getByRole('cell')).toHaveText(['2400', 'pending']);
   await button(receipt, 'JSON').press('Enter');
   expect(JSON.parse(await receipt.locator('pre').innerText())).toEqual({
     status: 'pending',
