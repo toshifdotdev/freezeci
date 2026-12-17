@@ -80,6 +80,18 @@ const vectors: Wire = {
     supported: true,
     config: 'aligned',
     policy: {
+      sources: {
+        ci: 'project',
+        trace: 'default',
+        days: 'default',
+        retry: 'project',
+        limit: 'project',
+        timeout: 'default',
+        boundary: 'default',
+        mocks: 'default',
+      },
+      boundary: 30000,
+      mocks: 0,
       days: 7,
       ci: 'disabled',
       trace: 'excluded',

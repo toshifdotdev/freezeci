@@ -53,6 +53,16 @@ async function project(root: string, expected: string) {
     parsed && parsed.kind !== 'legacy' ? await resolvePolicy(parsed.value, parsed.locations) : null;
   const { pair } = candidate;
   const policy = config?.policy;
+  function source(path: string): 'project' | 'default' {
+    const field = config?.fields.find((f) => f.path === path);
+    if (
+      !field ||
+      field.overrides.length ||
+      (field.source !== 'project' && field.source !== 'default')
+    )
+      throw unsafe();
+    return field.source;
+  }
   const aligned = !!(
     policy &&
     candidate.supported &&
@@ -75,6 +85,18 @@ async function project(root: string, expected: string) {
     supported: candidate.supported,
     policy: policy
       ? {
+          sources: {
+            days: source('storage.unpinnedDays'),
+            ci: source('capture.ci'),
+            trace: source('capture.trace'),
+            retry: source('capture.retryComparison'),
+            limit: source('limits.captureBytes'),
+            timeout: source('limits.exportMs'),
+            boundary: source('limits.boundaryMs'),
+            mocks: source('application.mocks'),
+          },
+          boundary: policy.limits.boundaryMs,
+          mocks: policy.application.mocks.length,
           days: policy.storage.unpinnedDays,
           ci: policy.capture.ci,
           trace: policy.capture.trace,

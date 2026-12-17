@@ -89,16 +89,36 @@ it('reads only bounded static declarations, rejects substitution and never expos
     });
     const details = await host.discover!(tab, { source: 'workspace' });
     expect(details.config).toBe('aligned');
-    expect(details.policy?.days).toBe(7);
+    expect(details.policy).toMatchObject({
+      days: 7,
+      boundary: 30000,
+      mocks: 0,
+      sources: { days: 'project', trace: 'project', mocks: 'project' },
+    });
     expect(JSON.stringify(details)).not.toMatch(
       /credential|never-run|test-db-reader|freezeci\.yaml/,
     );
     expect(await host.discover!(tab, { handle: details.handle })).toEqual(details);
     expect(readFileSync(cfg, 'utf8')).toBe(original);
+    writeFileSync(
+      cfg,
+      original
+        .replace('  trace: excluded\n', '')
+        .replace('  unpinnedDays: 7\n', '')
+        .replace('  mocks: []', '  mocks: [mailer]'),
+    );
+    const defaults = await host.discover!(tab, { source: 'workspace' });
+    expect(defaults.policy).toMatchObject({
+      days: 7,
+      trace: 'excluded',
+      mocks: 1,
+      sources: { days: 'default', trace: 'default', mocks: 'project', ci: 'project' },
+    });
+    expect(JSON.stringify(defaults)).not.toContain('mailer');
     const replacement = join(root, 'new.json');
     writeFileSync(replacement, readFileSync(pkg));
     renameSync(replacement, pkg);
-    await expect(host.discover!(tab, { handle: details.handle })).rejects.toMatchObject({
+    await expect(host.discover!(tab, { handle: defaults.handle })).rejects.toMatchObject({
       status: 409,
     });
     const fresh = await host.discover!(tab, { source: 'workspace' });

@@ -41,6 +41,9 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
   }, [confirmed]);
   const sample = entry.source !== 'workspace';
   const policy = entry.policy;
+  function origin(key: keyof NonNullable<Candidate['policy']>['sources']) {
+    return policy?.sources[key] === 'project' ? 'freezeci.yaml' : 'Built-in default';
+  }
   const library = sample ? 'Built-in profile' : 'package.json';
   const services = sample ? 'Built-in profile' : 'Compose';
   const found = sample ? 'Included' : 'Declared';
@@ -74,22 +77,55 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
         Static inspection only. No tests, service connections or writes. Raw configuration and
         credential references stay out of this view.
       </p>
-      {policy && (
-        <dl>
-          <Item label="Capture policy" source="Effective settings">
-            {policy.ci === 'disabled' ? 'Manual only' : 'Unexpected CI failures'} ·{' '}
-            {policy.retry ? 'Retry comparison requested' : 'No retry comparison'}
-          </Item>
-          <Item label="Browser trace" source="Policy">
-            {policy.trace === 'excluded' ? 'Excluded' : 'Requested · eligibility unverified'}
-          </Item>
-          <Item label="Capture limit" source="Effective settings">
-            {policy.limit.toLocaleString()} bytes · {policy.timeout / 1000} s export
-          </Item>
-          <Item label="Local retention" source="Review only">
-            {policy.days} {policy.days === 1 ? 'day' : 'days'} · no automatic deletion
-          </Item>
-        </dl>
+      {policy ? (
+        <>
+          <p>
+            These settings describe synthetic data in a disposable environment. The resolved policy
+            requires local storage and denies outbound application traffic. Runtime enforcement
+            still needs separate checks.
+          </p>
+          {entry.config === 'conflict' && (
+            <p role="alert">
+              Service or project declarations conflict with this policy. Resolve them before
+              proceeding.
+            </p>
+          )}
+          <dl>
+            <Item label="CI capture" source={origin('ci')}>
+              {policy.ci === 'disabled' ? 'Disabled' : 'Unexpected failures'}
+            </Item>
+            <Item label="Retry comparison" source={origin('retry')}>
+              {policy.retry ? 'Requested' : 'Off'}
+            </Item>
+            <Item label="Browser trace" source={origin('trace')}>
+              {policy.trace === 'excluded' ? 'Excluded' : 'Requested · eligibility unverified'}
+            </Item>
+            <Item label="Mock services" source={origin('mocks')}>
+              {policy.mocks ? `${policy.mocks} declared` : 'None'}
+            </Item>
+            <Item label="Capture limit" source={origin('limit')}>
+              {policy.limit.toLocaleString()} bytes
+            </Item>
+            <Item label="Database export" source={origin('timeout')}>
+              {policy.timeout / 1000} s
+            </Item>
+            <Item label="Capture window" source={origin('boundary')}>
+              {policy.boundary / 1000} s
+            </Item>
+            <Item label="Unpinned retention" source={origin('days')}>
+              {policy.days} {policy.days === 1 ? 'day' : 'days'} · review only
+            </Item>
+          </dl>
+          <p>
+            Local capture always requires approval. Retention never deletes a capture automatically.
+          </p>
+        </>
+      ) : (
+        <p>
+          {sample
+            ? 'A capture can retain a database snapshot and an application image in your private local library. No attachments or additional services are selected here.'
+            : 'No current capture policy to display. Check exclusions and service access before approving any configuration.'}
+        </p>
       )}
       {confirmed && (
         <div className="next-source" role="status" tabIndex={-1} ref={result}>
@@ -98,7 +134,7 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
           </strong>
           <p>
             {sample
-              ? 'Run the selected synthetic profile from the terminal with a reviewed revision and a separate capture approval.'
+              ? 'From a clean toolkit checkout, preview this sample with an enrolled private library. Replace SHA with the full reviewed commit ID. If you enrolled a custom library, use the same --home directory for capture, list and ui.'
               : !entry.supported
                 ? 'Resolve missing declarations in the selected project before starting setup.'
                 : entry.config === 'legacy'
@@ -109,7 +145,28 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
                       ? 'Resolve the mismatch between the project, service declarations and configuration.'
                       : 'Run freezeci doctor from the selected directory to check host prerequisites. Static checks grant no runtime permission.'}
           </p>
+          {sample && (
+            <>
+              <code>freezeci capture run --profile {entry.source} --revision SHA</code>
+              <p>
+                Execution requires separate approval. After capture, use the original failure ID
+                from <code>freezeci list</code> to open its history. A retry has its own ID.
+              </p>
+              <code>freezeci ui --project {entry.source} --capture ID --project-history</code>
+              <p>All paired tabs on that listener can read the selected project’s history.</p>
+            </>
+          )}
         </div>
+      )}
+      {!sample && (
+        <details>
+          <summary>Interrupted a configuration change?</summary>
+          <p>
+            Keep the private journal. Preview <code>freezeci config recover ID</code> with your
+            original root and config options. Compare both hashes before approving a rollback.
+            Recovery never resumes the write.
+          </p>
+        </details>
       )}
     </section>
   );

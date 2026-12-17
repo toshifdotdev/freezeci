@@ -50,7 +50,7 @@ const allowed = [
   /^M182 native verified 2 3 [1-9]\d{0,5}$/,
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
-  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 482 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|setup samples 2 recent 1 layers 2 axe 5|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
+  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 482 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|setup samples 2 workspace 1 recent 1 layers 2 axe 6|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
@@ -324,7 +324,7 @@ try {
     if (label === 'paired') once(/^M182 reconnect 3 /);
     if (label === 'paired') {
       once(/^M182 browser clean 4 axe 32 faults 10$/);
-      once(/^M182 setup samples 2 recent 1 layers 2 axe 5$/);
+      once(/^M182 setup samples 2 workspace 1 recent 1 layers 2 axe 6$/);
     }
     if (label === 'live') {
       for (const phase of ['before', 'after', 'controlBefore', 'controlAfter'])

@@ -302,6 +302,7 @@ const Components = Projects.extend({
 const Component = Projects.extend({ attempt: id, manifest: token, ...componentFields });
 const Discovery = z.strictObject({ source: z.enum(['workspace', 'checkout', 'reservation']) });
 const alias = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const setting = z.enum(['project', 'default']);
 const Candidate = z.strictObject({
   scope: token,
   epoch: token,
@@ -317,6 +318,18 @@ const Candidate = z.strictObject({
   config: z.enum(['absent', 'aligned', 'legacy', 'conflict', 'sample']),
   policy: z
     .strictObject({
+      sources: z.strictObject({
+        ci: setting,
+        retry: setting,
+        trace: setting,
+        days: setting,
+        limit: setting,
+        timeout: setting,
+        boundary: setting,
+        mocks: setting,
+      }),
+      boundary: z.int().min(1).max(30000),
+      mocks: z.int().min(0).max(12),
       days: z.int().min(1).max(36500),
       ci: z.enum(['unexpected-failures', 'disabled']),
       trace: z.enum(['excluded', 'approved']),

@@ -1,5 +1,5 @@
 import { accepts, descriptor, type Wire } from '@freezeci/contracts/descriptor';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Glyph } from '@freezeci/ui';
 import { Investigation } from './investigation';
 import { Attempts } from './attempts';
@@ -122,10 +122,22 @@ function ProjectItems({
   const [label, type] = useState('');
   const views = menu.mode === 'views',
     row = menu.row;
-  useEffect(() => {
+  const trigger = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
     const current = dialog.current!;
-    let live = true;
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     current.showModal();
+    return () => current.close();
+  }, []);
+  function close() {
+    // Close while still connected so the browser can restore the opener
+    // before React removes the dialog and the result list refreshes.
+    dialog.current?.close();
+    if (trigger.current?.isConnected) trigger.current.focus();
+    dismiss();
+  }
+  useEffect(() => {
+    let live = true;
     void Promise.resolve()
       .then(() => api.access().saved())
       .then(
@@ -143,7 +155,6 @@ function ProjectItems({
       );
     return () => {
       live = false;
-      current.close();
     };
   }, [api]);
   const caption = views ? 'Saved views' : 'Collections';
@@ -155,10 +166,18 @@ function ProjectItems({
     request(change);
   }
   return (
-    <dialog className="saved-project" ref={dialog} aria-labelledby="saved-title" onCancel={dismiss}>
+    <dialog
+      className="saved-project"
+      ref={dialog}
+      aria-labelledby="saved-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
       <div className="record-line">
         <h2 id="saved-title">{caption}</h2>
-        <button type="button" aria-label={'Close ' + caption} className="jump" onClick={dismiss}>
+        <button type="button" aria-label={'Close ' + caption} className="jump" onClick={close}>
           <Glyph name="cancel" />
         </button>
       </div>

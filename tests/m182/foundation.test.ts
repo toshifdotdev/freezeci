@@ -163,6 +163,18 @@ it('keeps project history behind explicit scope and a current history or overvie
   await expect(enrolled.search(query)).rejects.toMatchObject({ status: 429 });
   expect(client.search).toHaveBeenCalledTimes(2);
   expect(client.investigation).not.toHaveBeenCalled();
+  const setup = workspace(context, { ...cap, reason: 'setup', canPin: false });
+  await expect(setup.discover({ source: 'checkout' })).rejects.toMatchObject({ status: 429 });
+  expect(client.discover).not.toHaveBeenCalled();
+  client.canSubmit.mockReturnValue(true).mockReturnValueOnce(false);
+  context.pause.mockClear();
+  client.discover.mockRejectedValue(new Refused(404));
+  await expect(setup.discover({ source: 'checkout' })).rejects.toMatchObject(denied);
+  expect(context.pause).toHaveBeenCalledWith(200, expect.any(AbortSignal));
+  expect(client.discover).toHaveBeenCalledTimes(1);
+  client.canSubmit.mockReturnValue(false);
+  await expect(setup.discover({ handle: 'unavailable' })).rejects.toMatchObject(denied);
+  expect(client.discover).toHaveBeenCalledTimes(2);
   enrolled.select('preferences');
   await expect(enrolled.search(query)).rejects.toMatchObject(denied);
 });

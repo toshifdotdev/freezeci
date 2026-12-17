@@ -310,6 +310,16 @@ export function workspace(context: Context, cap: Cap) {
       }
     }
   }
+  async function waitForReadNonce(s: AbortSignal) {
+    // Discovery and search are reads, but each POST consumes a nonce. Wait locally for
+    // the scheduled renewal. Never borrow the last nonce reserved for close.
+    for (let n = 0; !client.canSubmit() && n < 10; n++) {
+      if (clock() + 200 >= client.deadline()) throw new Refused(429);
+      await context.pause(200, s);
+      check(s);
+    }
+    if (!client.canSubmit()) throw new Refused(429);
+  }
   function preview(values: Values) {
     check();
     if (!base || pending || unknown || stale) throw new Refused(409);
@@ -354,8 +364,12 @@ export function workspace(context: Context, cap: Cap) {
       stale = true;
     },
     discover: (request: Wire['Discovery'] | { handle: string }) =>
-      read((s) => {
+      read(async (s) => {
         if (cap.reason !== 'setup') throw new Refused(404);
+        if ('source' in request) {
+          await waitForReadNonce(s);
+          check(s);
+        }
         return client.discover(cap.target, request, s);
       }, 'projects'),
     saved: () =>
@@ -366,14 +380,8 @@ export function workspace(context: Context, cap: Cap) {
     search: (query: Wire['InvestigationSearch']) =>
       read(async (s) => {
         if (!cap.history || !browsing) throw new Refused(404);
-        // Search is read-only, but each POST consumes a nonce. Wait locally for
-        // the scheduled renewal. Never borrow the last nonce reserved for close.
-        for (let n = 0; !client.canSubmit() && n < 10; n++) {
-          if (clock() + 200 >= client.deadline()) throw new Refused(429);
-          await context.pause(200, s);
-          check(s);
-        }
-        if (!client.canSubmit()) throw new Refused(429);
+        await waitForReadNonce(s);
+        check(s);
         return client.search(cap.target, query, s).then(assertProject);
       }, 'page'),
     inspect: (id: string) =>

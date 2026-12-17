@@ -2,7 +2,7 @@ import { pairedWorkflow } from '../../ci/paired-workflow.mts';
 import { randomUUID } from 'node:crypto';
 import { openWelcome } from '@freezeci/local/dashboard';
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { gzipSync } from 'node:zlib';
 import { chromium, expect, type Page, type Browser, type BrowserContext } from '@playwright/test';
@@ -877,9 +877,9 @@ async function interruptions(browser: Browser) {
 }
 
 // Exercise the real setup service on the same protected loopback and exported
-// browser bundle as the activity flow. No workspace or library is opened.
-async function firstRun(browser: Browser) {
-  const session = await openWelcome(undefined, () => true);
+// browser bundle as the activity flow. Only the optional disposable synthetic workspace is opened.
+async function firstRun(browser: Browser, root?: string) {
+  const session = await openWelcome(root, () => true);
   const host = await start(session, assets, 0);
   let context: BrowserContext | undefined;
   const issues: string[] = [];
@@ -892,26 +892,55 @@ async function firstRun(browser: Browser) {
     const input = page.getByLabel('Pairing code', { exact: true });
     await input.fill(host.issue());
     await input.press('Enter');
-    await expect(page.getByRole('button', { name: /Review a local project/ })).toBeDisabled();
-    await page.evaluate(axe.source);
-    await checkAxe(page);
-    await clean(page);
-    for (const [name, width, palette] of [
-      ['Checkout', 320, 'Carbon'],
-      ['Inventory reservation', 1440, 'Frost'],
-    ] as const) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.getByText(palette, { exact: true }).click();
-      const option = page.getByRole('button', { name: new RegExp(name) });
-      await option.click();
-      await expect(page.getByRole('heading', { name, exact: true })).toBeFocused();
+    const local = page.getByRole('button', { name: /Review a local project/ });
+    if (root) {
+      await local.click();
+      await expect(page.getByRole('heading', { name: 'checkout', exact: true })).toBeFocused();
+      const trace = page.locator('dl > div').filter({ hasText: 'Browser trace' });
+      await expect(trace).toContainText('Built-in default');
+      await expect(trace).toContainText('Excluded');
+      await expect(page.locator('dl > div').filter({ hasText: 'CI capture' })).toContainText(
+        'freezeci.yaml',
+      );
+      await expect(page.locator('.welcome')).not.toContainText('test-db-reader');
       await page.getByRole('button', { name: 'Verify declarations' }).click();
-      await expect(page.locator('.next-source')).toBeFocused();
-      await expect(page.locator('.next-source')).toContainText('Sample definition checked');
-      assert(!(await metrics(page)).overflow);
+      await expect(page.locator('.next-source')).toContainText('Declarations unchanged');
+      await page.evaluate(axe.source);
       await checkAxe(page);
+      await clean(page);
       await page.getByRole('button', { name: /Choose a source/ }).click();
-      await expect(option).toBeFocused();
+      await local.click();
+      await expect(trace).toBeVisible();
+      writeFileSync(root + '/package.json', '{}');
+      await page.getByRole('button', { name: 'Verify declarations' }).click();
+      await expect(page.locator('.welcome [role="alert"]')).toContainText('Selection changed');
+      await expect(page.locator('.welcome dl')).toHaveCount(0);
+      await expect(local).toBeFocused();
+    } else {
+      await expect(local).toBeDisabled();
+      await page.evaluate(axe.source);
+      await checkAxe(page);
+      await clean(page);
+      for (const [name, width, palette] of [
+        ['Checkout', 320, 'Carbon'],
+        ['Inventory reservation', 1440, 'Frost'],
+      ] as const) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.getByText(palette, { exact: true }).click();
+        const option = page.getByRole('button', { name: new RegExp(name) });
+        await option.click();
+        await expect(page.getByRole('heading', { name, exact: true })).toBeFocused();
+        await page.getByRole('button', { name: 'Verify declarations' }).click();
+        await expect(page.locator('.next-source')).toBeFocused();
+        await expect(page.locator('.next-source')).toContainText('Sample definition checked');
+        await expect(page.locator('.next-source')).toContainText(
+          'capture run --profile ' + (width === 320 ? 'checkout' : 'reservation'),
+        );
+        assert(!(await metrics(page)).overflow);
+        await checkAxe(page);
+        await page.getByRole('button', { name: /Choose a source/ }).click();
+        await expect(option).toBeFocused();
+      }
     }
     await page.getByRole('button', { name: 'End session' }).click();
     await unpaired(page);
@@ -1120,6 +1149,9 @@ async function historyRoute(browser: Browser) {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'Saved views', exact: true })).toBeFocused();
     await click('Collections');
+    await click('Close Collections');
+    await expect(page.getByRole('button', { name: 'Collections', exact: true })).toBeFocused();
+    await click('Collections');
     await click('Checkout review · 1');
     await expect.poll(() => filters.at(-1)).toBe('Checkout review');
     await expect(page.getByRole('button', { name: 'Remove collection filter' })).toBeVisible();
@@ -1151,8 +1183,34 @@ try {
   for (const [w, h] of views) await exercise(browser, w, h, false);
   for (const [w, h] of views) await exercise(browser, w, h, true);
   await firstRun(browser);
+  const root = 'review-' + randomUUID().slice(0, 16);
+  const input = {
+    'package.json': JSON.stringify({
+      name: 'checkout',
+      devDependencies: { pg: '1', '@playwright/test': '1' },
+    }),
+    'compose.yaml': 'services:\n  orders:\n    image: postgres:17\n  store:\n    build: .\n',
+    'freezeci.yaml': readFileSync('docs/examples/checkout.yaml', 'utf8').replace(
+      '  trace: excluded\n',
+      '',
+    ),
+  };
+  mkdirSync(root, { mode: 0o700 });
+  const created: string[] = [];
+  try {
+    for (const [file, contents] of Object.entries(input)) {
+      const path = root + '/' + file;
+      writeFileSync(path, contents, { flag: 'wx', mode: 0o600 });
+      created.push(path);
+    }
+    await firstRun(browser, root);
+    assert.equal(readFileSync(root + '/freezeci.yaml', 'utf8'), input['freezeci.yaml']);
+  } finally {
+    for (const file of created) unlinkSync(file);
+    rmdirSync(root);
+  }
   await historyRoute(browser);
-  console.log('M182 setup samples 2 recent 1 layers 2 axe 5');
+  console.log('M182 setup samples 2 workspace 1 recent 1 layers 2 axe 6');
   await interruptions(browser);
   console.log('M182 browser clean 4 axe 32 faults 10');
 } finally {
