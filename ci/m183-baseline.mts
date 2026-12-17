@@ -1,5 +1,5 @@
 // Verify the paired workflow, the frozen registry union and per-lock capacity.
-import { scenes } from './m183-frame.mts';
+import { productPlan } from './m183-product-plan.mts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -86,13 +86,27 @@ assert.equal(
 );
 assert.equal(workflow.on.workflow_dispatch.inputs.delivery.default, 'off');
 assert.equal(workflow.on.workflow_dispatch.inputs.scene.default, 'start');
-assert.deepEqual(workflow.on.workflow_dispatch.inputs.scene.options, scenes);
+assert.equal(workflow.on.workflow_dispatch.inputs.scene.type, 'string');
+assert.deepEqual(workflow.on.workflow_dispatch.inputs.delivery.options, [
+  'off',
+  'PUBLIC-SYNTHETIC-UI',
+]);
+for (const scene of [
+  'start',
+  'review-0000001',
+  'review-1111113',
+  'review-1111111/',
+  'REVIEW-0000000',
+])
+  assert.throws(() => productPlan(scene));
+for (const scene of ['review-0000000', 'review-1122112'])
+  assert.equal(productPlan(scene).length, 56);
 assert.equal(
   send.if,
-  "${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}",
+  "${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}",
 );
 assert.deepEqual(send.with, {
-  path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip',
+  path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-ui.zip',
   archive: false,
   'if-no-files-found': 'error',
   'include-hidden-files': false,
@@ -100,7 +114,7 @@ assert.deepEqual(send.with, {
   overwrite: false,
 });
 assert(steps.slice(-7, -4).every((step: { if: string }) => step.if.includes('always()')));
-assert.equal(steps.at(-1).if, "${{ always() && inputs.tier == 'rehearse' }}");
+assert.equal(steps.at(-1).if, "${{ always() && inputs.tier == 'review' }}");
 assert.doesNotMatch(source, /download-artifact|actions\/cache|secrets\.|id-token/);
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex');

@@ -79,11 +79,6 @@ case "$1" in
     if [[ "$workflow" = .github/workflows/m1-8-3.yml ]]; then
       check baseline node ci/m183-baseline.mts
     fi
-    if [[ "$FREEZECI_M182_TIER" = rehearse ]]; then
-      test "$workflow" = .github/workflows/m1-8-3.yml
-      git diff --quiet HEAD
-      exit 0
-    fi
     check build pnpm build
     failed=0
     check types pnpm typecheck || failed=1

@@ -27,7 +27,7 @@ on:
       tier:
         description: Explicit qualification scope
         type: choice
-        options: [live, styles, verify, build, screen, rehearse]
+        options: [live, styles, verify, build, screen, review]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -35,32 +35,16 @@ on:
         type: boolean
         default: false
       delivery:
-        description: Public delivery of the synthetic rehearsal frame
+        description: Deliver only approved synthetic application views
         required: true
         type: choice
         default: 'off'
-        options: ['off', PUBLIC-SHAPES-640x360]
+        options: ['off', PUBLIC-SYNTHETIC-UI]
       scene:
-        description: Bounded rehearsal state
+        description: Fixed review choices or start
         required: true
-        type: choice
+        type: string
         default: start
-        options:
-          - start
-          - start.click-square
-          - start.click-circle
-          - start.tab
-          - start.click-square.click-circle
-          - start.click-square.click-square
-          - start.click-square.enter
-          - start.click-circle.click-circle
-          - start.click-circle.click-square
-          - start.click-circle.tab
-          - start.click-circle.enter
-          - start.tab.click-circle
-          - start.tab.click-square
-          - start.tab.tab
-          - start.tab.enter
 permissions:
   contents: read
 concurrency:
@@ -70,7 +54,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'rehearse' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SHAPES-640x360'))) &&
+      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI'))) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -105,9 +89,9 @@ jobs:
         run: |
           set -euo pipefail
           case "$TIER" in
-            rehearse)
-              [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SHAPES-640x360 ]]
-              [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
+            review)
+              [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SYNTHETIC-UI ]]
+              [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]]
               ;;
             build|screen|verify|styles|live)
               test "$DELIVERY" = off
@@ -180,13 +164,13 @@ jobs:
           sudo -n unlink "$config"
           trap - EXIT
           test ! -e "$config"
-      - name: Verify the offline inventory and rehearsal policy
-        if: ${{ inputs.tier == 'rehearse' }}
-        timeout-minutes: 2
+      - name: Verify the candidate and offline delivery policy
+        if: ${{ inputs.tier == 'review' }}
+        timeout-minutes: 6
         run: bash ci/m182-run.sh fast
       - name: Reserve a private synthetic output directory
         id: reserve
-        if: ${{ inputs.tier == 'rehearse' }}
+        if: ${{ inputs.tier == 'review' }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -195,10 +179,10 @@ jobs:
           identity=$(stat -c '%d:%i' "$stage")
           [[ "$identity" =~ ^[0-9]+:[0-9]+$ ]]
           echo "identity=$identity" >> "$GITHUB_OUTPUT"
-      - name: Render the bounded synthetic rehearsal offline
+      - name: Render only the fixed synthetic application views offline
         id: seal
-        if: ${{ inputs.tier == 'rehearse' }}
-        timeout-minutes: 3
+        if: ${{ inputs.tier == 'review' }}
+        timeout-minutes: 12
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
           SCENE: ${{ inputs.scene }}
@@ -207,37 +191,37 @@ jobs:
         run: |
           set -euo pipefail
           exec 2>/dev/null
-          test "$TIER" = rehearse
+          test "$TIER" = review
           case "$DELIVERY" in
             off) CHECK=all ;;
-            PUBLIC-SHAPES-640x360) CHECK=chosen ;;
+            PUBLIC-SYNTHETIC-UI) CHECK=chosen ;;
             *) exit 1 ;;
           esac
           work="/tmp/freezeci-182-$GITHUB_RUN_ID"
           test "$(cat "$work/.owned")" = "$GITHUB_SHA"
           test "$RUNNER_TEMP" = /home/runner/work/_temp
-          [[ "$SCENE" =~ ^start(\.(click-square|click-circle|tab|enter)){0,2}$ ]]
-          unit="freezeci-m182-$GITHUB_RUN_ID-rehearse.service"
+          [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]]
+          unit="freezeci-m182-$GITHUB_RUN_ID-review.service"
           if ! result=$(sudo -n systemd-run --expand-environment=no --quiet --pipe --wait --collect --unit="$unit" \
-            --working-directory="$work" -p PrivateNetwork=yes -p KillMode=control-group -p TimeoutStopSec=10s \
-            -p RuntimeMaxSec=120s -p UMask=0077 \
+            --working-directory="$GITHUB_WORKSPACE" -p PrivateNetwork=yes -p KillMode=control-group -p TimeoutStopSec=10s \
+            -p RuntimeMaxSec=650s -p UMask=0077 \
             /usr/bin/setpriv --reuid="$(id -u)" --regid="$(id -g)" --clear-groups --no-new-privs \
             /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$work/home" TMPDIR="$work/tmp" \
-            PLAYWRIGHT_BROWSERS_PATH="$work/browsers" \
-            "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-rehearse.mts" \
+            PLAYWRIGHT_BROWSERS_PATH="$work/browsers" RUNNER_ENVIRONMENT=github-hosted GITHUB_SHA="$GITHUB_SHA" \
+            "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-product.mts" \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK"); then
-            if [[ "$result" =~ ^reject\ (identity|reservation|actions|plan|launch|context|document|page|markup|focus|viewport|scroll|animation|cascade|size|horizontal|vertical|hit|outline|events|input|snapshot|close|boundary|png|packet|negatives|partial|complete)$ ]]; then
+            if [[ "$result" =~ ^reject\ (identity|reservation|export|browser|policy|packet|complete|view-[a-z]{4,10}-[0-9]{1,4}-[012]-[0-9]{1,4})$ ]]; then
               echo "M183 frames rejected ${BASH_REMATCH[1]}"
             else
               echo 'M183 frames rejected launcher'
             fi
             exit 1
           fi
-          [[ "$result" =~ ^([a-f0-9]{64})\ ([1-9][0-9]{1,4})\ ([a-f0-9]{64})$ ]]
+          [[ "$result" =~ ^([a-f0-9]{64})\ ([1-9][0-9]{1,7})\ ([a-f0-9]{64})$ ]]
           echo "digest=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
           echo "M183 frames screened $result"
       - name: Offline build, contracts, graph, export and verified package
-        if: ${{ inputs.tier != 'rehearse' }}
+        if: ${{ inputs.tier != 'review' }}
         id: fast
         timeout-minutes: 6
         run: bash ci/m182-run.sh fast
@@ -290,7 +274,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
-          for stage in fast suite browser live coverage styles nested rehearse; do
+          for stage in fast suite browser live coverage styles nested review; do
             unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
             state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
             if [[ -n "$state" ]]; then
@@ -308,9 +292,9 @@ jobs:
         if: always()
         timeout-minutes: 1
         run: bash ci/m182-clean.sh
-      - name: Verify public main and single-frame inventory
+      - name: Verify public main and review archive inventory
         id: gate
-        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.seal.outcome == 'success' }}
+        if: ${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.seal.outcome == 'success' }}
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
           ARCHIVE_DIGEST: ${{ steps.seal.outputs.digest }}
@@ -320,8 +304,8 @@ jobs:
         run: |
           set -euo pipefail
           exec 2>/dev/null
-          test "$TIER" = rehearse
-          test "$DELIVERY" = PUBLIC-SHAPES-640x360
+          test "$TIER" = review
+          test "$DELIVERY" = PUBLIC-SYNTHETIC-UI
           api=https://api.github.com/repos/toshifdotdev/freezeci
           metadata() {
             /usr/bin/curl -q --silent --fail --proto '=https' --max-time 18 \
@@ -337,30 +321,30 @@ jobs:
           shopt -s nullglob dotglob
           files=("$stage"/*)
           test "${#files[@]}" = 1
-          file="$stage/synthetic-frame.zip"
+          file="$stage/synthetic-ui.zip"
           test "${files[0]}" = "$file"
           test -f "$file" && test ! -L "$file" || exit 1
           test "$(stat -c '%u:%a:%h' "$file")" = "$(id -u):400:1"
           size=$(stat -c %s "$file")
-          (( size > 0 && size <= 67584 ))
+          (( size > 0 && size <= 16000000 ))
           [[ "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$(sha256sum "$file" | cut -d' ' -f1)" = "$ARCHIVE_DIGEST"
           chmod 500 "$stage"
-          echo 'M183 frames outbound files 1 entries 2'
-      - name: Send the verified public synthetic crop
-        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}
+          echo 'M183 frames outbound files 1 entries 57'
+      - name: Send the verified synthetic UI views
+        if: ${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}
         id: send
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          path: ${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip
+          path: ${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-ui.zip
           archive: false
           if-no-files-found: error
           include-hidden-files: false
           retention-days: 1
           overwrite: false
       - name: Bind the synthetic delivery receipt
-        if: ${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.send.outcome == 'success' }}
+        if: ${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.send.outcome == 'success' }}
         timeout-minutes: 1
         env:
           ARTIFACT_ID: ${{ steps.send.outputs.artifact-id }}
@@ -374,7 +358,7 @@ jobs:
       - name: Verify synthetic stage removal
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
-        if: ${{ always() && inputs.tier == 'rehearse' }}
+        if: ${{ always() && inputs.tier == 'review' }}
         timeout-minutes: 1
         run: |
           set -euo pipefail
@@ -387,7 +371,7 @@ jobs:
             test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
             test "$(stat -c %u "$stage")" = "$(id -u)"
             chmod 700 "$stage"
-            file="$stage/synthetic-frame.zip"
+            file="$stage/synthetic-ui.zip"
             if [[ -f "$file" && ! -L "$file" ]]; then
               test "$(stat -c '%u:%h' "$file")" = "$(id -u):1"
               unlink "$file"

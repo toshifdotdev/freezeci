@@ -77,7 +77,7 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   const fields = current.on.workflow_dispatch.inputs;
   expect(active).not.toMatch(/download-artifact|actions\/cache|secrets\.|id-token/);
   expect(fields.delivery.default).toBe('off');
-  expect(fields.tier.options).toEqual(['live', 'styles', 'verify', 'build', 'screen', 'rehearse']);
+  expect(fields.tier.options).toEqual(['live', 'styles', 'verify', 'build', 'screen', 'review']);
   expect(suite.if).toContain(
     "((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start'",
   );
@@ -89,13 +89,13 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   );
   expect(suite.steps.filter((s: Step) => s.uses?.includes('upload-artifact'))).toEqual([
     {
-      name: 'Send the verified public synthetic crop',
+      name: 'Send the verified synthetic UI views',
       id: 'send',
-      if: "${{ success() && inputs.tier == 'rehearse' && inputs.delivery == 'PUBLIC-SHAPES-640x360' && steps.gate.outcome == 'success' }}",
+      if: "${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}",
       'timeout-minutes': 2,
       uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
       with: {
-        path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-frame.zip',
+        path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-ui.zip',
         archive: false,
         'if-no-files-found': 'error',
         'include-hidden-files': false,
@@ -111,8 +111,8 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
     .map((s) => [s.run?.split(' ').at(-1), s.if]);
   expect(stages).toEqual([
     ['acquire', undefined],
-    ['fast', "${{ inputs.tier == 'rehearse' }}"],
-    ['fast', "${{ inputs.tier != 'rehearse' }}"],
+    ['fast', "${{ inputs.tier == 'review' }}"],
+    ['fast', "${{ inputs.tier != 'review' }}"],
     ['nested', "${{ inputs.live || inputs.tier == 'verify' }}"],
     ['styles', "${{ inputs.tier == 'styles' && !inputs.live }}"],
     ['suite', "${{ inputs.live || inputs.tier == 'verify' }}"],
