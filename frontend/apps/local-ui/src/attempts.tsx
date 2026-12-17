@@ -4,7 +4,13 @@ import { Glyph } from '@freezeci/ui';
 
 type Items = Wire['Investigations']['items'];
 type Item = Items[number];
-type Props = { items: Items; grouped: boolean; onOpen: (attempt: string, source?: string) => void };
+type Props = {
+  onPreview?: (id: string | undefined) => void;
+  components?: Wire['Components'] | undefined;
+  items: Items;
+  grouped: boolean;
+  onOpen: (attempt: string, source?: string) => void;
+};
 
 const outcomes = {
   failed: 'Failed',
@@ -77,7 +83,7 @@ function fact(label: string, value: ReactNode) {
   );
 }
 
-export function Attempts({ items, grouped, onOpen }: Props) {
+export function Attempts({ items, grouped, onOpen, onPreview, components }: Props) {
   const [selection, select] = useState<string>();
   const [origin, remember] = useState<string>();
   const current = items.find((item) => item.attempt === selection);
@@ -85,6 +91,9 @@ export function Attempts({ items, grouped, onOpen }: Props) {
   const heading = useRef<HTMLHeadingElement>(null);
   const anchor = useRef<HTMLButtonElement>(null);
   const active = current?.attempt;
+  useLayoutEffect(() => {
+    onPreview?.(active);
+  }, [active, onPreview]);
   useLayoutEffect(() => {
     if (active) heading.current?.focus();
     else if (origin) {
@@ -196,6 +205,17 @@ export function Attempts({ items, grouped, onOpen }: Props) {
                 {current.retry === null ? 'unknown' : current.retry + 1} · {stamp(current.created)}
               </span>
             </h2>
+            {onPreview &&
+              (current.trust !== 'verified' ? (
+                <p>Components unavailable without a trusted manifest.</p>
+              ) : components?.attempt === current.attempt ? (
+                <>
+                  <Layers items={components.items} />
+                  <p>Presence and size only · contents unchecked</p>
+                </>
+              ) : (
+                <p role="status">Checking evidence…</p>
+              ))}
             <dl>
               <div className="attempt-current">
                 <dt>This attempt</dt>
@@ -239,5 +259,130 @@ export function Attempts({ items, grouped, onOpen }: Props) {
         )}
       </div>
     </section>
+  );
+}
+
+type Piece = Wire['Components']['items'][number];
+const plateLabels = {
+  image: 'App image',
+  database: 'Database',
+  screenshot: 'Screenshot',
+  trace: 'Browser trace',
+  log: 'Log',
+};
+const plateStates = {
+  present: 'Present by size',
+  missing: 'Missing',
+  omitted: 'Not transferred',
+  corrupt: 'Size mismatch',
+  failed: 'Capture failed',
+  excluded: 'Excluded',
+};
+function Plate({ item }: { item: Piece }) {
+  const solid = item.state === 'present';
+  return (
+    <svg
+      className="plate"
+      aria-hidden="true"
+      viewBox="0 0 176 64"
+      stroke="currentColor"
+      strokeWidth="1.1"
+      strokeLinejoin="round"
+      fill="none"
+    >
+      <path
+        d="M9 39 88 20 167 39 88 58Z"
+        className="plane"
+        strokeDasharray={solid ? undefined : '4 4'}
+      />
+      {solid && (
+        <>
+          <path d="M9 39v4l79 19 79-19v-4M88 58v4" />
+          <path
+            opacity=".38"
+            d="M29 34l79 19M49 29l79 19M69 24l79 19M29 44l79-19M49 49l79-19M69 54l79-19"
+          />
+          {item.role === 'database' ? (
+            <g className="ink">
+              <path d="M64 14V36a24 7 0 0 0 48 0V14" />
+              <ellipse cx="88" cy="14" rx="24" ry="7" />
+              <path d="M64 21a24 7 0 0 0 48 0M64 28a24 7 0 0 0 48 0" />
+              <path strokeWidth="2.5" d="M104 25h2m-2 7h2m-2 7h2" />
+            </g>
+          ) : item.role === 'image' ? (
+            <g className="ink">
+              <path d="M44 16l36-9 33 8v17l-36 9-33-8Z" />
+              <path d="M44 16l33 8 36-9M77 24v17" />
+              <path d="M77 32l32-8 24 6v12l-32 8-24-6Z" />
+              <path d="M77 32l24 6 32-8m-32 8v12m7-12v8m5-9v8m5-9v8m5-10v8" />
+            </g>
+          ) : item.role === 'trace' ? (
+            <path strokeWidth="2" d="M45 39h21l6-6 7 13 8-20 7 17 5-6h28" />
+          ) : item.role === 'log' ? (
+            <path d="M52 36l31-8m-22 12 39-10M75 43l39-10M88 46l38-10" />
+          ) : (
+            <g className="ink">
+              <path d="M65 14h46v28H65Z" />
+              <path d="M67 39l14-12 8 6 6-5 14 11" />
+              <circle cx="98" cy="21" r="3" />
+            </g>
+          )}
+        </>
+      )}
+      <path d="M167 39h9" />
+    </svg>
+  );
+}
+export function Layers({
+  items,
+  index,
+  choose,
+}: {
+  items: Piece[];
+  index?: number;
+  choose?: (i: number) => void;
+}) {
+  const layers = (['image', 'database', 'trace', 'log', 'screenshot'] as const).flatMap((role) => {
+    const first = items.findIndex((item) => item.role === role);
+    if (first < 0) return [];
+    return [index !== undefined && items[index]?.role === role ? index : first];
+  });
+  return (
+    <div className="layer-stack">
+      {layers.map((i) => {
+        const item = items[i]!;
+        const count = items.filter((v) => v.role === item.role).length;
+        const label = (
+          <>
+            <Plate item={item} />
+            <span>
+              {plateLabels[item.role]}
+              {count > 1
+                ? ' ' +
+                  (items.slice(0, i).filter((v) => v.role === item.role).length + 1) +
+                  ' of ' +
+                  count
+                : ''}
+              <small>{plateStates[item.state]}</small>
+            </span>
+          </>
+        );
+        return choose ? (
+          <button
+            key={item.role}
+            type="button"
+            data-presence={item.state}
+            aria-pressed={index === i}
+            onClick={() => choose(i)}
+          >
+            {label}
+          </button>
+        ) : (
+          <div key={item.role} data-presence={item.state}>
+            {label}
+          </div>
+        );
+      })}
+    </div>
   );
 }

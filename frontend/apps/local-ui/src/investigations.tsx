@@ -438,3 +438,199 @@ export function Investigations({ api }: { api: Session }) {
     </>
   );
 }
+
+type Highlights = {
+  failures: Page['items'];
+  pins: Page['items'];
+  observed: number;
+  components?: Wire['Components'];
+};
+
+export function Recent({ api, all, project }: { api: Session; all: () => void; project: string }) {
+  const [feed, report] = useState<Highlights>();
+  const [error, explain] = useState('');
+  const [version, retry] = useState(0);
+  const [selected, select] = useState<string>();
+  const [detail, open] = useState<string>();
+  const until = useRef(0);
+  const origin = useRef<HTMLElement | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const via = useRef<string | undefined>(undefined);
+  // One owner for the scheduled reads. A new selection, navigation or session
+  // change retires previous results. The preview never fetches payload bytes.
+  useEffect(() => {
+    if (detail) return;
+    let live = true,
+      expiry: ReturnType<typeof setTimeout>,
+      next: ReturnType<typeof setTimeout>;
+    function stop() {
+      if (!live) return;
+      live = false;
+      clearTimeout(next);
+      clearTimeout(expiry);
+      until.current = 0;
+      report(undefined);
+      explain('These observations expired or changed. Check the project again.');
+    }
+    if (until.current) expiry = setTimeout(stop, Math.max(0, until.current - performance.now()));
+    async function read() {
+      if (!live) return;
+      const started = performance.now();
+      try {
+        const host = api.access();
+        const failures = await host.search({ ...initial, limit: 4 });
+        if (!live) return;
+        const pins = await host.search({ ...initial, status: null, pinned: true, limit: 3 });
+        if (!live) return;
+        const current = failures.items.find((row) => row.attempt === selected);
+        const details =
+          current?.trust === 'verified' ? await host.inspect(current.attempt) : undefined;
+        if (!live) return;
+        const age = performance.now() - started;
+        if (
+          age >= 14500 ||
+          (details &&
+            (details.record.status !== current?.status ||
+              details.record.created !== current?.created))
+        )
+          return stop();
+        clearTimeout(expiry);
+        until.current = started + 14500;
+        expiry = setTimeout(stop, 14500 - age);
+        next = setTimeout(() => void read(), Math.max(0, 10000 - age));
+        report({
+          failures: failures.items,
+          pins: pins.items,
+          observed: failures.observedAt,
+          ...(details ? { components: details.parts } : {}),
+        });
+      } catch {
+        stop();
+      }
+    }
+    void Promise.resolve().then(read);
+    return () => {
+      live = false;
+      clearTimeout(next);
+      clearTimeout(expiry);
+    };
+  }, [api, selected, version, detail]);
+  function jump(id: string, source?: string) {
+    via.current = source;
+    if (detail) {
+      open(id);
+      return;
+    }
+    if (!feed || until.current <= performance.now()) return;
+    origin.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+
+    open(id);
+  }
+  function back() {
+    open(undefined);
+
+    if (until.current <= performance.now()) {
+      until.current = 0;
+      report(undefined);
+      select(undefined);
+    }
+    requestAnimationFrame(() => {
+      if (origin.current?.isConnected) origin.current.focus();
+      else heading.current?.focus();
+      origin.current = null;
+    });
+  }
+  return (
+    <>
+      {detail && (
+        <Investigation
+          key={detail}
+          attempt={detail}
+          api={api}
+          items={feed ? [...feed.failures, ...feed.pins] : []}
+          source={via.current}
+          onBack={back}
+          onOpen={jump}
+          backLabel="Recent failures"
+        />
+      )}
+      <section className="recent" hidden={!!detail}>
+        <p className="selected-project">
+          <Glyph name="overview" />
+          <strong>{project}</strong>
+          <span>Local project</span>
+        </p>
+        <div className="record-line">
+          <h2 ref={heading} tabIndex={-1}>
+            Recent failures
+          </h2>
+          <button type="button" className="jump" onClick={all}>
+            All investigations →
+          </button>
+        </div>
+        {error ? (
+          <div role="alert">
+            <p>{error}</p>
+            <button
+              type="button"
+              className="jump"
+              onClick={() => {
+                explain('');
+                select(undefined);
+                retry(version + 1);
+              }}
+            >
+              Check project
+            </button>
+          </div>
+        ) : !feed ? (
+          <p role="status">Checking local records…</p>
+        ) : (
+          <>
+            {feed.failures.length ? (
+              <Attempts
+                items={feed.failures}
+                grouped={false}
+                onOpen={jump}
+                onPreview={select}
+                components={feed.components}
+              />
+            ) : (
+              <p className="quiet-project">
+                No recorded failures. Open all investigations and clear the outcome filter to see
+                other attempts.
+              </p>
+            )}
+            <p className="observation">
+              Failed attempts · observed{' '}
+              {new Date(feed.observed).toISOString().replace('T', ' ').slice(0, 19)} UTC
+            </p>
+            <section className="pinned-attempts">
+              <h2>
+                <Glyph name="pin" /> Pinned
+              </h2>
+              {feed.pins.length ? (
+                <ul>
+                  {feed.pins.map((pin) => (
+                    <li key={pin.attempt}>
+                      <button type="button" onClick={() => jump(pin.attempt)}>
+                        <strong>{pin.test ?? 'Unknown test'}</strong>
+                        <span>
+                          PR {pin.pullRequest ?? 'unknown'} · Attempt{' '}
+                          {pin.retry === null ? 'unknown' : pin.retry + 1}
+                        </span>
+                        <span className="jump">Open →</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p>No pinned attempts in this project.</p>
+              )}
+            </section>
+          </>
+        )}
+      </section>
+    </>
+  );
+}

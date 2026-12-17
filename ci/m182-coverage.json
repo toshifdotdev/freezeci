@@ -21,6 +21,7 @@
     "packages/contracts/src/v1/identity.ts",
     "packages/contracts/src/v1/operation.ts",
     "packages/contracts/src/v1/policy.ts",
+    "packages/local/src/dashboard/gate.ts",
     "packages/local/src/dashboard/operations.ts",
     "packages/local/src/dashboard/welcome.ts",
     "packages/local/src/journal.ts",

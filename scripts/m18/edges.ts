@@ -42,7 +42,7 @@ const edges = new Map<string, string[]>([
     'src/investigations.tsx',
     ['react', controls, descriptor, './attempts', './investigation', './client', './session'],
   ],
-  ['src/investigation.tsx', ['react', controls, descriptor, './session']],
+  ['src/investigation.tsx', ['react', controls, descriptor, './session', './attempts']],
   ['src/attempts.tsx', ['react', controls, descriptor]],
   ['src/appearance.tsx', ['react', controls, descriptor]],
   ['src/controls.tsx', ['react', controls, './foundation']],

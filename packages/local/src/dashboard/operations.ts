@@ -9,18 +9,14 @@ import {
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { outcomeOf, failure } from '../outcomes.js';
 
+import { Refusal, type Gate } from './gate.js';
+import { openSetup } from './welcome.js';
+export { Refusal, type Gate };
+
 type Native = Awaited<ReturnType<typeof openDispatch>>;
 type Prepared = Awaited<ReturnType<Native['prepare']>>;
 export type Review = Prepared['challenge'];
 export type Terminal = (review: Review, signal: AbortSignal) => Promise<boolean>;
-export type Gate = { session: string; signal: AbortSignal; valid: () => boolean };
-export class Refusal extends Error {
-  readonly status: 401 | 404 | 409 | 422 | 429 | 503;
-  constructor(status: Refusal['status']) {
-    super('Local decision unavailable');
-    this.status = status;
-  }
-}
 function requireGate(gate: Gate) {
   if (gate.signal.aborted || !gate.valid()) throw new Refusal(401);
 }
@@ -317,4 +313,9 @@ export type Dashboard = Omit<PairedDashboard, 'check'> & {
   >;
   discover?: (gate: Gate, request: Wire['Discovery'] | { handle: string }) => Promise<Preparation>;
 };
-export { openWelcome } from './welcome.js';
+export function openWelcome(
+  root: string | undefined,
+  foreground: () => boolean,
+): Promise<Dashboard> {
+  return openSetup(root, foreground);
+}

@@ -241,6 +241,7 @@ export function workspace(context: Context, cap: Cap) {
     pending = false,
     stale = false;
   let page: Page = 'C02';
+  let browsing = false;
   let base: Wire['Preferences'] | undefined,
     draft: Values | undefined,
     diff: Wire['Diff'] | undefined;
@@ -337,6 +338,7 @@ export function workspace(context: Context, cap: Cap) {
       if (pending || unknown || draft) throw new Refused(409);
       interrupt();
       page = command.page;
+      browsing = id === 'investigations' || id === 'overview';
       // Selection is a description only. Review uses the same session.plan path.
       return command;
     },
@@ -356,12 +358,12 @@ export function workspace(context: Context, cap: Cap) {
       }, 'projects'),
     search: (query: Wire['InvestigationSearch']) =>
       read((s) => {
-        if (!cap.history || page !== 'C03') throw new Refused(404);
+        if (!cap.history || !browsing) throw new Refused(404);
         return client.search(cap.target, query, s).then(assertProject);
       }, 'page'),
     inspect: (id: string) =>
       read(async (s) => {
-        if (!cap.history || page !== 'C03') throw new Refused(404);
+        if (!cap.history || !browsing) throw new Refused(404);
         const record = assertProject(await client.investigation(cap.target, id, s));
         check(s);
         const parts = assertProject(await client.components(cap.target, id, s));
@@ -371,7 +373,7 @@ export function workspace(context: Context, cap: Cap) {
       }, 'page'),
     component: (attempt: string, manifest: string, id: string) =>
       read(async (s) => {
-        if (!cap.history || page !== 'C03') throw new Refused(404);
+        if (!cap.history || !browsing) throw new Refused(404);
         const entry = assertProject(await client.component(cap.target, id, s));
         if (entry.manifest !== manifest || entry.attempt !== attempt) throw new Refused(409);
         return entry;

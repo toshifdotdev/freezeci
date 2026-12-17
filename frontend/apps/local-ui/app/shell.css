@@ -3069,7 +3069,7 @@
   pointer-events: none;
 }
 .workspace .history-events button,
-.workspace .component-list button:not(.jump) {
+.workspace .component-list > button:not(.jump) {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3093,21 +3093,21 @@
   flex: 1 1 10em;
 }
 .workspace .history-events time,
-.workspace .component-list button:not(.jump) span + span {
+.workspace .component-list > button:not(.jump) span + span {
   color: var(--secondary);
   font-size: 0.9em;
   font-variant-numeric: tabular-nums;
 }
 .workspace .history-events button:hover,
-.workspace .component-list button:not(.jump):hover {
+.workspace .component-list > button:not(.jump):hover {
   background: var(--nav);
 }
 .workspace .history-events button[aria-pressed='true'],
-.workspace .component-list button:not(.jump)[aria-pressed='true'] {
+.workspace .component-list > button:not(.jump)[aria-pressed='true'] {
   background: var(--tint);
   box-shadow: inset 0.2em 0 var(--accent);
 }
-.workspace .component-list button:not(.jump) {
+.workspace .component-list > button:not(.jump) {
   border-bottom: 1px solid var(--edge);
   border-radius: 0;
 }
@@ -3292,4 +3292,176 @@
   .paired .welcome dl > div {
     flex-wrap: wrap;
   }
+}
+
+.workspace .with-history .host {
+  margin-block: 0 1em;
+}
+.with-history > .host > .record-line,
+.with-history > .host + p {
+  display: none;
+}
+.workspace .with-history .host dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  margin: 0;
+  gap: 0.8em;
+  padding-block: 0.9em;
+}
+.workspace .with-history .host dl div {
+  display: block;
+  padding: 0;
+  border: none;
+  font-size: 0.9em;
+}
+.workspace .with-history .host dd {
+  display: block;
+  padding: 0;
+  margin-top: 0.25em;
+}
+.workspace .with-history .host dd > span {
+  display: none;
+}
+.workspace .with-history .host dt {
+  color: var(--quiet);
+}
+.workspace .recent .selected-project,
+.workspace .pinned-attempts h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.65em;
+  flex-wrap: wrap;
+}
+.workspace .selected-project span {
+  border-inline-start: 1px solid var(--edge);
+  padding-inline-start: 0.9em;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+.workspace .recent > .record-line {
+  margin: 1.25em 0 0.4em;
+}
+.workspace .recent h2 {
+  font-weight: 575;
+  letter-spacing: -0.02em;
+  font-size: 1.15em;
+}
+.workspace .recent .observation {
+  font-size: 0.83em;
+  color: var(--quiet);
+  margin: 0.8em 0 1.8em;
+}
+.workspace .recent .quiet-project {
+  border-block: 1px solid var(--edge);
+  padding: 2em 0;
+}
+.workspace .pinned-attempts h2 {
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 0.72em;
+}
+.workspace .pinned-attempts p {
+  padding-block: 1.25em;
+  color: var(--secondary);
+}
+.workspace .pinned-attempts button {
+  display: flex;
+  align-items: center;
+  gap: 0.5em 1.25em;
+  flex-wrap: wrap;
+  text-align: start;
+  width: 100%;
+  padding: 0.6em 0.4em;
+  border-bottom: 1px solid var(--edge);
+  min-height: 3rem;
+}
+.workspace .pinned-attempts button strong {
+  font-weight: 560;
+  overflow-wrap: anywhere;
+}
+.workspace .pinned-attempts button:hover {
+  background: var(--nav);
+}
+.workspace .pinned-attempts button span {
+  color: var(--quiet);
+  font-size: 0.92em;
+}
+.workspace .pinned-attempts button .jump {
+  color: var(--ice);
+  margin-inline-start: auto;
+}
+.workspace .layer-stack {
+  border: 1px solid var(--edge);
+  background-color: var(--nav);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--ice) 18%, transparent) 0.7px,
+    transparent 0.9px
+  );
+  background-size: 0.8em 0.8em;
+  border-radius: 0.5em;
+  margin-block: 1em;
+  padding: 0.25em;
+}
+.workspace .layer-stack > div,
+.workspace .component-list .layer-stack button:not(.jump) {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 0.65em;
+  align-items: center;
+  border: 0;
+  min-block-size: 3.3rem;
+  padding: 0.125em 0.5em;
+  text-align: start;
+  border-radius: 0.25em;
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.paired .workspace .layer-stack svg {
+  width: 100%;
+  max-height: 4.75em;
+  color: var(--ice);
+}
+.layer-stack .plane {
+  fill: color-mix(in srgb, var(--ice) 14%, var(--nav));
+}
+.layer-stack .ink {
+  fill: color-mix(in srgb, var(--ice) 22%, var(--surface));
+}
+.layer-stack [aria-pressed='true'] .plane {
+  fill: color-mix(in srgb, var(--ice) 30%, var(--surface));
+}
+.paired .workspace .layer-stack [data-presence]:not([data-presence='present']) svg {
+  color: var(--quiet);
+}
+.layer-stack [data-presence]:not([data-presence='present']) .plane {
+  fill: none;
+}
+.layer-stack small {
+  display: block;
+  font-size: 0.9em;
+  color: var(--quiet);
+}
+.workspace .layer-stack button:hover {
+  background: var(--surface);
+}
+.workspace .layer-stack [aria-pressed='true'] {
+  font-weight: 580;
+  background: var(--tint);
+  box-shadow: inset 0.2em 0 var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .workspace:not([data-motion='Reduced']) .layer-stack :is(button, .plane) {
+    transition:
+      background-color 0.12s,
+      fill 0.12s;
+  }
+}
+@container (max-width:32em) {
+  .workspace .investigation .layer-stack {
+    display: none;
+  }
+}
+.workspace .view:has(.with-history .investigation) > .record-line,
+.with-history:has(.investigation) > :is(.host-check, .host) {
+  display: none;
 }

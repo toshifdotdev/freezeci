@@ -50,13 +50,13 @@ const allowed = [
   /^M182 native verified 2 3 [1-9]\d{0,5}$/,
   /^M182 consumer ports verified$/,
   /^M18 (?:dependency inventory [0-9a-f]{64}|installed \d+ licensed \d+ notices \d+|verified (?:checkout|reservation)|browser \d+ \d+ gzip \d+ raw \d+ transfer \d+ css \d+ fonts \d+ lazy \d+)$/,
-  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 482 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
+  /^M182 (?:app inventory (?:checkout|reservation) restored|advisory index \d+ \d+ (?:low|moderate|high|critical)|advisory packages 482 hits \d+|pack packages \d+ files 4 host \d+ assets \d+|isolated principals 2 projects 1 foreign reads 0|consumer (?:bare|pair) verified|mutation killed \d+ total \d+|browser clean 4 axe 32 faults 10|setup samples 2 recent 1 layers 2 axe 5|lost post 1 accepted 1 dropped 1 read 1|recovery cuts 9 writers 2 races 2 cleanup 1)$/,
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
-  /^M182 coverage sources 125 \d{1,3} \d{1,3}$/,
+  /^M182 coverage sources 126 \d{1,3} \d{1,3}$/,
   /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105|109|113|117|121)(?: \d{1,6}){16}$/,
-  /^M182 coverage rows 125(?: \d{1,6}){4}$/,
+  /^M182 coverage rows 125(?: \d{1,6}){8}$/,
   /^M183 inventory (?:core 354 302 293 4|ui 320 216 208 3)$/,
   /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
@@ -99,7 +99,7 @@ for (const source of lines) {
     label === 'coverage' &&
     rc !== '0' &&
     gaps.length < 512 &&
-    /^M182 gaps (?:[1-9]\d?|10\d|11\d|12[0-5])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
+    /^M182 gaps (?:[1-9]\d?|10\d|11\d|12[0-6])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
   if (
@@ -320,7 +320,10 @@ try {
     if (label === 'paired' || label === 'live')
       once(/^M182 lost post 1 accepted 1 dropped 1 read 1$/, label === 'live' ? 2 : 1);
     if (label === 'paired') once(/^M182 reconnect 3 /);
-    if (label === 'paired') once(/^M182 browser clean 4 axe 32 faults 10$/);
+    if (label === 'paired') {
+      once(/^M182 browser clean 4 axe 32 faults 10$/);
+      once(/^M182 setup samples 2 recent 1 layers 2 axe 5$/);
+    }
     if (label === 'live') {
       for (const phase of ['before', 'after', 'controlBefore', 'controlAfter'])
         for (const index of [0, 1, 2])
@@ -412,7 +415,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 125 0$/);
+      once(/^M182 coverage gates 126 0$/);
       const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
       assert(Number.isSafeInteger(added) && added >= 70);
       once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));

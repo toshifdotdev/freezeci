@@ -117,6 +117,45 @@ it('E0 keeps all reserved routes inert and never grants a write through navigati
   ])
     expect(ui.matches({ ...cap, ...change })).toBe(false);
 });
+it('keeps project history behind explicit scope and a current history or overview selection', async () => {
+  const { context, ui, cap, client, project } = fixture();
+  const query: Wire['InvestigationSearch'] = {
+    branch: null,
+    test: null,
+    term: null,
+    pullRequest: null,
+    revision: null,
+    repository: null,
+    run: null,
+    trust: null,
+    status: 'failed',
+    pinned: null,
+    availability: null,
+    completeness: null,
+    retention: null,
+    from: null,
+    through: null,
+    limit: 4,
+    cursor: null,
+  };
+  const denied = { status: 404 };
+  ui.select('overview');
+  await expect(ui.search(query)).rejects.toMatchObject(denied);
+  const enrolled = workspace(context, { ...cap, history: true });
+  await expect(enrolled.search(query)).rejects.toMatchObject(denied);
+  expect(client.search).not.toHaveBeenCalled();
+  client.search.mockResolvedValue({ ...project, items: [], next: null, observedAt: 1 });
+  for (const item of ['overview', 'investigations'] as const) {
+    enrolled.select(item);
+    expect((await enrolled.search(query)).items).toEqual([]);
+    enrolled.select('activity');
+    await expect(enrolled.inspect('unavailable')).rejects.toMatchObject(denied);
+  }
+  expect(client.search).toHaveBeenCalledTimes(2);
+  expect(client.investigation).not.toHaveBeenCalled();
+  enrolled.select('preferences');
+  await expect(enrolled.search(query)).rejects.toMatchObject(denied);
+});
 it('E0 suppresses shortcuts in editors, composition and competing chords', () => {
   const key = {
     key: 'K',

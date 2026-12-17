@@ -1,4 +1,6 @@
 import { pairedWorkflow } from '../../ci/paired-workflow.mts';
+import { randomUUID } from 'node:crypto';
+import { openWelcome } from '@freezeci/local/dashboard';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -873,6 +875,216 @@ async function interruptions(browser: Browser) {
     assert.equal(host.ids().length, 0);
   }
 }
+
+// Exercise the real setup service on the same protected loopback and exported
+// browser bundle as the activity flow. No workspace or library is opened.
+async function firstRun(browser: Browser) {
+  const session = await openWelcome(undefined, () => true);
+  const host = await start(session, assets, 0);
+  let context: BrowserContext | undefined;
+  const issues: string[] = [];
+  try {
+    context = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      reducedMotion: 'reduce',
+    });
+    const page = await opened(context, host.origin, issues, new Set());
+    const input = page.getByLabel('Pairing code', { exact: true });
+    await input.fill(host.issue());
+    await input.press('Enter');
+    await expect(page.getByRole('button', { name: /Review a local project/ })).toBeDisabled();
+    await page.evaluate(axe.source);
+    await checkAxe(page);
+    await clean(page);
+    for (const [name, width, palette] of [
+      ['Checkout', 320, 'Carbon'],
+      ['Inventory reservation', 1440, 'Frost'],
+    ] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.getByText(palette, { exact: true }).click();
+      const option = page.getByRole('button', { name: new RegExp(name) });
+      await option.click();
+      await expect(page.getByRole('heading', { name, exact: true })).toBeFocused();
+      await page.getByRole('button', { name: 'Verify declarations' }).click();
+      await expect(page.locator('.next-source')).toBeFocused();
+      await expect(page.locator('.next-source')).toContainText('Sample definition checked');
+      assert(!(await metrics(page)).overflow);
+      await checkAxe(page);
+      await page.getByRole('button', { name: /Choose a source/ }).click();
+      await expect(option).toBeFocused();
+    }
+    await page.getByRole('button', { name: 'End session' }).click();
+    await unpaired(page);
+    await expect(page.locator('.welcome')).toHaveCount(0);
+    assert.equal(host.ids().length, 0);
+    assert.deepEqual(issues, []);
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await host.close();
+    }
+  }
+}
+
+// Only the native source is simulated. Requests still use the protected
+// companion, real tab authority, opaque handles and the shipped application.
+async function historyRoute(browser: Browser) {
+  const fixture = sample();
+  const current = await fixture.api.check();
+  fixture.api.check = async () => ({ ...current, history: true });
+  const native = randomUUID(),
+    project = randomUUID(),
+    investigation = randomUUID(),
+    imageId = randomUUID();
+  fixture.api.search = async () => ({
+    revision: current.revision,
+    observedAt: Date.now(),
+    items: [
+      {
+        id: native,
+        project,
+        manifest: 'c'.repeat(64),
+        investigation,
+        created: new Date(1).toISOString(),
+        reviewAt: Date.now() + 60000,
+        saved: 1,
+        relationship: 'none',
+        related: null,
+        comparisonOf: null,
+        repository: null,
+        branch: null,
+        revision: null,
+        pullRequest: 184,
+        run: null,
+        test: 'checkout-confirms',
+        pinned: true,
+        status: 'failed',
+        completeness: 'complete',
+        availability: 'database-only',
+        trust: 'verified',
+        retry: 0,
+      },
+    ],
+    next: null,
+  });
+
+  const source = randomUUID();
+  const entry = {
+    id: source,
+    role: 'database',
+    requiredFor: 'both',
+    state: 'present',
+    reason: null,
+    bytes: 12,
+    sha256: 'f'.repeat(64),
+  } as const;
+  fixture.api.inspect = async (_gate, _revision, id) => {
+    assert.equal(id, native);
+    return {
+      timing: {
+        detectedAt: 1,
+        exportStart: null,
+        snapshotAt: null,
+        exportEnd: null,
+        cleanupStart: null,
+        cleanupEnd: null,
+        before: null,
+        after: null,
+        cleanup: 'unknown',
+        writes: 'unknown',
+        order: 'unproved',
+      },
+      status: 'failed',
+      test: 'checkout-confirms',
+      origin: 'local',
+      selection: 'database-only',
+      retry: 0,
+      expected: 'passed',
+      assertion: 'mismatch',
+      created: 1,
+      finalized: 2,
+      reviewAt: 3,
+      completeness: 'complete',
+      pinned: true,
+      manifest: 'c'.repeat(64),
+      signer: 'd'.repeat(64),
+      components: [
+        entry,
+        { ...entry, id: imageId, role: 'image', requiredFor: 'full', state: 'omitted' },
+      ],
+    };
+  };
+  const host = await start(fixture.api, assets, 0);
+  const issues: string[] = [];
+  let context: BrowserContext | undefined;
+  try {
+    context = await browser.newContext({
+      viewport: { width: 1440, height: 900 },
+      reducedMotion: 'reduce',
+    });
+    const page = await opened(context, host.origin, issues, new Set());
+    await pair(page, host.issue());
+    await page.evaluate(axe.source);
+    const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+    await click('Overview');
+    const first = page.locator('.recent .attempt-row').first();
+    await expect(first).toContainText('checkout-confirms');
+    await first.click();
+    const preview = page.locator('.attempt-preview');
+    await expect(preview.locator('.layer-stack')).toContainText('Not transferred');
+    await checkAxe(page);
+    await page.keyboard.press('Escape');
+    await expect(first).toBeFocused();
+    await first.click();
+    await click('Open investigation');
+    await expect(page.locator('.investigation .component-list')).toContainText(
+      'Signature verified',
+    );
+    await page.locator('.open-commands').click();
+    const commands = page.getByRole('dialog', { name: 'Commands' });
+    await expect(commands).toBeVisible();
+    await expect(commands.getByRole('group', { name: 'Go to' })).toBeVisible();
+    await expect(commands.getByRole('group', { name: 'Review requests' })).toHaveCount(0);
+    await expect(commands.locator('#cmd-pin')).toHaveCount(0);
+    await click('Close commands');
+    const layer = page.locator('.layer-stack button').filter({ hasText: 'App image' });
+    await layer.click();
+    await expect(layer).toHaveAttribute('aria-pressed', 'true');
+    await page.getByRole('tab', { name: 'Evidence' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Application image', exact: true }),
+    ).toBeVisible();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert(!(await metrics(page)).overflow);
+    await checkAxe(page);
+    await clean(page);
+    await click('← Recent failures');
+    await page
+      .locator('.recent')
+      .getByRole('button', { name: /All investigations/ })
+      .click();
+    await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+    await page.locator('.discovery .attempt-row').click();
+    await expect(preview).toBeVisible();
+    await expect(page.locator('.discovery form')).toHaveAttribute('autocomplete', 'off');
+    await expect(page.locator('.discovery form[action]')).toHaveCount(0);
+    assert.equal(page.url(), host.origin + '/');
+    assert(!(await metrics(page)).overflow);
+    await click('End session');
+    await unpaired(page);
+    await expect(page.locator('.recent,.discovery,.investigation')).toHaveCount(0);
+    assert.equal(host.ids().length, 0);
+    assert.deepEqual(issues, []);
+  } finally {
+    try {
+      await context?.close();
+    } finally {
+      await host.close();
+    }
+  }
+}
+
 const browser = await chromium.launch({ headless: true });
 try {
   const views = [
@@ -883,6 +1095,9 @@ try {
   ] as const;
   for (const [w, h] of views) await exercise(browser, w, h, false);
   for (const [w, h] of views) await exercise(browser, w, h, true);
+  await firstRun(browser);
+  await historyRoute(browser);
+  console.log('M182 setup samples 2 recent 1 layers 2 axe 5');
   await interruptions(browser);
   console.log('M182 browser clean 4 axe 32 faults 10');
 } finally {

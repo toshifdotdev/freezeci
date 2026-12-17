@@ -11,7 +11,7 @@ import { QueryClient } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
 import { createStore, useStore } from 'zustand';
 import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
-import { Investigations } from './investigations';
+import { Investigations, Recent } from './investigations';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
 import { connection, problem } from './foundation';
@@ -260,6 +260,8 @@ export function Dashboard({
   const initial = useRef(true);
   const mounted = useRef(false);
   const active = useRef(false);
+  const history = api.menu().some((c) => c.id === 'investigations');
+  const historyView = pane === 'investigations' || (pane === 'overview' && history);
   const project = view.project === 'checkout' ? 'Checkout' : 'Reservation';
   const dirty =
     !!values &&
@@ -409,6 +411,8 @@ export function Dashboard({
   }
   function go(id: Destination) {
     if (unavailable(id) || active.current || !current()) return;
+    if (historyView && !api.menu().some((item) => item.id === id && item.purpose === 'read'))
+      return;
     if (id === 'investigations' && pane === id) {
       content.current?.querySelector('h1')?.focus();
       return;
@@ -519,9 +523,7 @@ export function Dashboard({
               Minimize motion
             </button>
             <CommandDrawer
-              entries={api
-                .menu()
-                .filter((entry) => pane !== 'investigations' || entry.purpose === 'read')}
+              entries={api.menu().filter((entry) => !historyView || entry.purpose === 'read')}
               go={go}
               blocked={blocked}
               project={project}
@@ -561,15 +563,18 @@ export function Dashboard({
           ) : pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (
-            <Overview
-              project={project}
-              summary={host}
-              blocked={!!blocked}
-              refresh={() => {
-                content.current?.querySelector('h1')?.focus();
-                go('overview');
-              }}
-            />
+            <div className={history ? 'with-history' : undefined}>
+              <Overview
+                project={project}
+                summary={host}
+                blocked={!!blocked}
+                refresh={() => {
+                  content.current?.querySelector('h1')?.focus();
+                  go('overview');
+                }}
+              />
+              {history && <Recent api={api} project={project} all={() => go('investigations')} />}
+            </div>
           ) : (
             <>
               {pane === 'preferences' && <h1 tabIndex={-1}>Appearance</h1>}

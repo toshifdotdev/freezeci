@@ -1,6 +1,7 @@
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Session } from './session';
+import { Layers } from './attempts';
 import { Glyph } from '@freezeci/ui';
 
 type Row = Wire['Investigations']['items'][number];
@@ -12,6 +13,7 @@ type Props = {
   source: string | undefined;
   onOpen: (attempt: string, source: string) => void;
   onBack: () => void;
+  backLabel?: string;
 };
 type Part = Wire['Component'];
 const roles = {
@@ -117,7 +119,7 @@ function Events({ record }: { record: Detail['record'] }) {
     </section>
   );
 }
-export function Investigation({ api, attempt, items, source, onBack, onOpen }: Props) {
+export function Investigation({ api, attempt, items, source, onBack, onOpen, backLabel }: Props) {
   const [data, display] = useState<Detail>();
   const [tab, select] = useState<Tab>('Overview');
   const [failed, fail] = useState(false);
@@ -211,7 +213,7 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen }: P
   return (
     <section ref={root} className="investigation" data-focus={focus} aria-label="Investigation">
       <button type="button" className="jump" onClick={onBack}>
-        ← Investigations
+        ← {backLabel ?? 'Investigations'}
       </button>
       <div className="record-line">
         <h1 tabIndex={-1}>{record?.test ?? keys?.test ?? 'Investigation'}</h1>
@@ -360,11 +362,21 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen }: P
             {(tab !== 'Overview' || !focus) && (
               <div className="component-list">
                 <h2>Captured components</h2>
+                <Layers items={data.parts.items} index={index} choose={choose} />
+                <p className="selected-layer" aria-live="polite">
+                  {data.parts.items[index] && (
+                    <>
+                      {roles[data.parts.items[index].role]} ·{' '}
+                      {states[data.parts.items[index].state]} · checked{' '}
+                      {stamp(data.parts.checkedAt)}
+                    </>
+                  )}
+                </p>
                 {data.parts.items.map((item, i) => (
                   <button
                     key={i}
                     type="button"
-                    aria-pressed={tab === 'Evidence' && index === i}
+                    aria-pressed={index === i}
                     onClick={() => {
                       choose(i);
                       if (tab !== 'Evidence') change('Evidence');

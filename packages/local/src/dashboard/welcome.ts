@@ -3,7 +3,7 @@ import { discoverSelected, parseConfig, resolvePolicy, validRoot } from '@freeze
 import { sampleDefinition } from '@freezeci/storage-local';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { hash, snapshot, withRoot, unsafe } from '../workspace.js';
-import { Refusal, type Gate, type Dashboard } from './operations.js';
+import { Refusal, type Gate } from './gate.js';
 
 type Source = Wire['Discovery']['source'];
 type Info = Omit<Wire['Candidate'], 'scope' | 'epoch' | 'checkedAt' | 'handle'>;
@@ -91,10 +91,7 @@ async function project(root: string, expected: string) {
 
 // No library, credentials or shell are opened in setup mode. Browser requests
 // name only an approved source. The root comes from the foreground terminal.
-export async function openWelcome(
-  root: string | undefined,
-  foreground: () => boolean,
-): Promise<Dashboard> {
+export async function openSetup(root: string | undefined, foreground: () => boolean) {
   if (!foreground()) throw new Refusal(401);
   if (root !== undefined && !validRoot(root)) throw new Refusal(422);
   const identity = root ? await withRoot(root, async (_, id) => id) : undefined;
@@ -180,7 +177,7 @@ export async function openWelcome(
       return state;
     },
     discover,
-    revoke: (id) => {
+    revoke: (id: string) => {
       sessions.delete(id);
     },
     tick: () => {
