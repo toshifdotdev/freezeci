@@ -646,7 +646,7 @@ try {
     await delay(1000);
     await a.t.sample();
   }
-  const denied = await decision(a.t, a.page, 'Review pin', 'pin', 'deny');
+  const denied = await decision(a.t, a.page, 'New pin request', 'pin', 'deny');
   await expect
     .poll(async () =>
       (await reads.list()).some((v) => v.operation === denied && v.state === 'denied'),
@@ -655,7 +655,7 @@ try {
   await parity(denied, 'denied', a.page);
   assert.deepEqual(await lib.list(), baseline);
   console.log('M182 phase live-cancel');
-  const waiting = await decision(a.t, a.page, 'Review pin', 'pin', 'approve');
+  const waiting = await decision(a.t, a.page, 'New pin request', 'pin', 'approve');
   await button(a.page, 'Submit approved pin').click();
   const abort = await decision(a.t, a.page, 'Review cancellation', 'cancel', 'approve', waiting);
   await button(a.page, 'Submit approved cancellation').click();
@@ -664,7 +664,7 @@ try {
   await parity(waiting, 'cancelled', a.page);
   assert.deepEqual(await lib.list(), baseline);
   console.log('M182 phase live-kill');
-  const stopped = await decision(a.t, a.page, 'Review pin', 'pin', 'approve');
+  const stopped = await decision(a.t, a.page, 'New pin request', 'pin', 'approve');
   await button(a.page, 'Submit approved pin').click();
   await expect(a.page.getByLabel('Selected operation')).toContainText('Queued');
   await a.close(true);
@@ -685,7 +685,7 @@ try {
   await parity(stopped, 'abandoned', b.page);
   assert.deepEqual(await lib.list(), baseline);
   console.log('M182 phase live-lost');
-  const retained = await decision(b.t, b.page, 'Review pin', 'pin', 'approve');
+  const retained = await decision(b.t, b.page, 'New pin request', 'pin', 'approve');
   // Keep counting until the service and tab close, including any transport
   // attempt after status recovery that a deduplicating ledger would hide.
   let submissions = 0;
@@ -749,7 +749,7 @@ try {
   assert.equal(submissions, 1);
   const c = await open();
   await expect(c.page.locator('li button').filter({ hasText: retained })).toContainText('Complete');
-  await expect(button(c.page, 'Review pin')).toHaveCount(0);
+  await expect(button(c.page, 'New pin request')).toHaveCount(0);
   for (let i = 0; i < 3; i++) {
     await delay(1000);
     await c.t.sample();

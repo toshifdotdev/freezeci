@@ -715,7 +715,7 @@ export default function Gallery() {
             }}
           >
             <Glyph name="rail" />
-            {reference ? 'Remove reference' : 'Set reference'}
+            {reference ? 'Remove reference' : 'Compare examples'}
           </Button>
           {reference && (
             <Button
@@ -781,9 +781,9 @@ export default function Gallery() {
             </div>
             <div className="g-inline">
               <Button className="quiet-action" isDisabled aria-describedby="g-reason">
-                Disabled
+                Edit example
               </Button>
-              <p id="g-reason">Editing is disabled in this read-only example.</p>
+              <p id="g-reason">This example is read-only.</p>
             </div>
             {expanded && <NameField />}
           </section>
@@ -809,14 +809,16 @@ export default function Gallery() {
               <strong>
                 {story?.[0]} · {story?.[1]}
               </strong>{' '}
-              · {settings.theme} · {settings.density}
+              <span className="g-summary-theme">
+                {settings.theme} · {settings.density}
+              </span>
             </p>
             <div className="g-measurements">
               {metrics.map((m, i) => {
                 const frozen = reference && i === 0;
                 return (
                   <section key={frozen ? 'pinned' : 'current'}>
-                    <h3>{frozen ? 'Reference' : 'Preview'}</h3>
+                    <h3>{frozen ? 'Reference measurements' : 'Preview measurements'}</h3>
                     <dl>
                       <div>
                         <dt>Canvas</dt>

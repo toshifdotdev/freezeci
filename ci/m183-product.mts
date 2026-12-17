@@ -154,7 +154,7 @@ async function gesture(page: Page, { surface, action }: View) {
       await button('Inspect example').click();
       await page.getByRole('dialog').waitFor();
     } else {
-      await button('Set reference').click();
+      await button('Compare examples').click();
       await page.getByLabel('Pinned reference').waitFor();
     }
   }

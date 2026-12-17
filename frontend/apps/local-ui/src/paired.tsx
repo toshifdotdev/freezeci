@@ -9,6 +9,7 @@ import { session, type Session, type View } from './session';
 import { Dashboard } from './dashboard';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
+const records = { pin: 'Pin request', cancel: 'Cancellation', reconcile: 'Reconciliation' };
 const titles = { pin: 'Pin capture', cancel: 'Cancel queued pin', reconcile: 'Reconcile record' };
 const outcomes = {
   complete: 'Complete',
@@ -22,7 +23,7 @@ const outcomes = {
   expired: 'Decision expired',
 };
 const reasons = {
-  ready: 'Review pin starts a new request for the capture paired in this terminal.',
+  ready: 'Keep this capture locally with a new pin. Approve in the terminal.',
   pinned: 'This capture is pinned. The original stays in your local library.',
   pending: 'A pin is already in progress. Select its record to check progress.',
   hold: 'An unresolved operation is blocking new pins. Inspect the record or use the terminal.',
@@ -46,7 +47,7 @@ function Outcome({
         {uniquePrefix && <span className="short-id">{row.operation.slice(0, 8)}…</span>}
       </div>
       <div className="record-line">
-        <span className="index">{titles[row.action]}</span>
+        <span className="index">{records[row.action]}</span>
         <h2>{outcomes[row.state]}</h2>
       </div>
       {row.receipt ? (
@@ -58,7 +59,7 @@ function Outcome({
           </div>
           <p className="receipt-note">
             <Glyph name="info" />
-            This is a past result. Refresh activity to check the current capture.
+            Recorded result. Refresh activity to check the capture now.
           </p>
         </>
       ) : (
@@ -74,9 +75,11 @@ function Outcome({
       )}
       <dl className="receipt-fields">
         <div>
-          <dt>Operation</dt>
+          <dt>{row.receipt?.id === row.operation ? 'Operation and receipt ID' : 'Operation ID'}</dt>
           <dd>
-            <code>{row.operation}</code>
+            <code className={row.receipt?.id === row.operation ? 'receipt-id' : undefined}>
+              {row.operation}
+            </code>
           </dd>
         </div>
         <div>
@@ -99,7 +102,7 @@ function Outcome({
           <dt>Terminal decision</dt>
           <dd>Decision unavailable</dd>
         </div>
-        {row.receipt && (
+        {row.receipt && row.receipt.id !== row.operation && (
           <div>
             <dt>Receipt ID</dt>
             <dd>
@@ -135,8 +138,8 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   const shown = page.items.filter(
     (item) =>
       (filter === 'All outcomes' || filter === outcomes[item.state]) &&
-      [titles[item.action], item.operation, outcomes[item.state]].some((field) =>
-        field.toLowerCase().includes(search.trim().toLowerCase()),
+      [records[item.action], titles[item.action], item.operation, outcomes[item.state]].some(
+        (field) => field.toLowerCase().includes(search.trim().toLowerCase()),
       ),
   );
   const position = selected ? shown.findIndex((item) => item.operation === selected.operation) : -1;
@@ -217,7 +220,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
               }}
               isDisabled={busy}
             >
-              <Glyph name="pin" /> Review pin
+              <Glyph name="pin" /> New pin request
             </Button>
           )}
           <Button
@@ -230,7 +233,10 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             }}
             isDisabled={busy}
           >
-            <Glyph name="reconcile" /> Refresh activity
+            <Glyph name="reconcile" />{' '}
+            <span>
+              Refresh<span className="refresh-scope"> activity</span>
+            </span>
           </Button>
         </div>
       </div>
@@ -304,9 +310,18 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
           </div>
         </section>
       )}
-      <p className="feedback" role="status" tabIndex={-1} ref={feedback}>
-        {selected?.receipt &&
-          'Selected record · ' + titles[selected.action] + ' · ' + outcomes[selected.state] + '. '}
+      <p
+        className="feedback"
+        data-notice={!!view.message || working}
+        role="status"
+        tabIndex={-1}
+        ref={feedback}
+      >
+        {selected?.receipt && (
+          <span className="sr-only">
+            Selected record · {records[selected.action]} · {outcomes[selected.state]}.{' '}
+          </span>
+        )}
         {view.message || (working ? 'Checking the local service…' : '')}
       </p>
       {selected && (
@@ -484,7 +499,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             />
           ) : (
             <>
-              <p className="record-cue">Select a record for details.</p>
+              {!selected && <p className="record-cue">Select a record for details.</p>}
               <div className="column-names" aria-hidden="true">
                 <span>Operation</span>
                 <span>Reference</span>
@@ -504,7 +519,8 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                     >
                       <span className="operation-name">
                         <Glyph name={item.action} />
-                        {titles[item.action]}
+                        <span className="sr-only">View details for </span>
+                        {records[item.action]}
                       </span>
                       <code
                         data-full={collisions.has(item.operation.slice(0, 8))}
@@ -634,8 +650,10 @@ export function Paired() {
     };
   }, []);
   useLayoutEffect(() => {
-    if (hasSession) main.current?.focus();
-    else if (message) input.current?.focus();
+    if (hasSession) {
+      main.current?.focus({ preventScroll: true });
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    } else if (message) input.current?.focus();
   }, [hasSession, message]);
   useLayoutEffect(() => {
     if (view && panel.current) panel.current.hidden = !scope.current?.alive(view.epoch);
@@ -719,6 +737,9 @@ export function Paired() {
           </div>
           <fieldset>
             <legend className="sr-only">Appearance</legend>
+            <span className="palette-label" aria-hidden="true">
+              Theme
+            </span>
             {themes.map((name) => (
               <label key={name}>
                 <input
@@ -767,15 +788,15 @@ export function Paired() {
               <div className="pair-intro">
                 <h1>Pair this tab with your terminal</h1>
                 <p>
-                  Use the one-time code shown by <code>freezeci ui</code> on this machine.
+                  Use the one-time code from <code>freezeci ui</code> on this machine.
                   <br />
-                  Keep it open to approve requests.
+                  Keep the terminal open.
                 </p>
               </div>
               <div className="pair-body">
                 <div className="pair-label">
                   <label htmlFor="pair-code">Pairing code</label>
-                  <span id="code-tip">32 characters · valid for 60 seconds</span>
+                  <span id="code-tip">32 characters · expires after 60 seconds</span>
                 </div>
                 <div className="pair-controls">
                   <input
@@ -808,7 +829,7 @@ export function Paired() {
                 <p className="pair-privacy">
                   <LockMark />
                   <span>
-                    Private until paired. For a new code, type <code>pair</code> in the same
+                    Pairing shows this project’s activity. Approve requests separately in your
                     terminal.
                   </span>
                 </p>
@@ -816,8 +837,7 @@ export function Paired() {
               <section className="pair-help" aria-labelledby="pair-help-title">
                 <h2 id="pair-help-title">Can’t find the code?</h2>
                 <p>
-                  Type <code>pair</code> in the terminal that started this dashboard to replace an
-                  expired or used code.
+                  If the code expires, type <code>pair</code> in the same terminal for a new one.
                 </p>
                 <details>
                   <summary>Session controls</summary>

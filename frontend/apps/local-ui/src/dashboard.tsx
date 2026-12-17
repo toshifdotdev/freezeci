@@ -52,7 +52,7 @@ function NetworkStatus() {
         {internet === 'reported-online'
           ? 'Browser reports online'
           : internet === 'reported-offline'
-            ? 'Browser reports offline · Connected locally'
+            ? 'Browser reports offline'
             : 'Network status unknown'}
       </span>
     </div>
@@ -124,7 +124,7 @@ function Overview({
               <strong>{pinState[summary.reason]}</strong>
               <span>
                 {summary.reason === 'ready'
-                  ? 'In Operations, choose Review pin. Approval happens in your terminal.'
+                  ? 'In Operations, choose New pin request. Approval happens in your terminal.'
                   : 'Reported by the paired host.'}
               </span>
             </dd>
@@ -316,7 +316,11 @@ export function Dashboard({
       return;
     }
     const target = content.current;
-    (target?.querySelector('h1') ?? target)?.focus();
+    const heading = target?.querySelector('h1') ?? target;
+    heading?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    if (heading && heading.getBoundingClientRect().bottom > window.innerHeight)
+      heading.scrollIntoView({ block: 'nearest', behavior: 'instant' });
   }, [pane]);
   async function request(task: 'overview' | 'preferences' | 'discard' | 'validate' | 'save') {
     if (active.current || !current()) return;
@@ -483,9 +487,7 @@ export function Dashboard({
             }}
           >
             <Glyph name="exit" />
-            <span>
-              End<span> session</span>
-            </span>
+            <span>End session</span>
           </Button>
         </RailItem>
       </div>
@@ -518,7 +520,14 @@ export function Dashboard({
           </div>
         </div>
         <NetworkStatus />
-        {blocked && <p id="navigation-paused">{blocked}</p>}
+        {blocked && (
+          <p
+            id="navigation-paused"
+            className={dirty && !stale && !busy && !view.working ? 'sr-only' : undefined}
+          >
+            {blocked}
+          </p>
+        )}
         <div ref={content} tabIndex={-1} className="view">
           {pane === 'overview' && (
             <div className="record-line">
@@ -552,12 +561,13 @@ export function Dashboard({
               {pane === 'preferences' && <h1 tabIndex={-1}>Appearance</h1>}
               {pane === 'preferences' && saved && values ? (
                 <>
-                  <p>
+                  <p className="settings-scope">
                     {dirty
-                      ? 'Previewing unsaved changes in this tab.'
+                      ? 'Unsaved preview.'
                       : source === 'saved'
                         ? 'Saved on this machine.'
-                        : 'Using defaults.'}
+                        : 'Using defaults.'}{' '}
+                    Project access stays unchanged.
                     {saver && ' Motion is reduced in this tab.'}
                   </p>
                   <Appearance

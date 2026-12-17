@@ -265,7 +265,6 @@ export function Appearance({
 
   return (
     <div className="appearance">
-      <p>Local only. Project access stays unchanged.</p>
       <div className="display-summary">
         <div className="fc-filter">
           <label>
@@ -303,7 +302,7 @@ export function Appearance({
             </button>
           )}
         </div>
-        <div className="review-links">
+        <div className="review-links" data-resting={!stale && !changes.length}>
           <Button
             className="quiet-action review-changes"
             isDisabled={!changes.length && !stale}
@@ -320,7 +319,7 @@ export function Appearance({
       </div>
       <div className="display-tools">
         <details>
-          <summary>About settings</summary>
+          <summary>Settings help</summary>
           <p>
             Pairing loads your saved appearance or the defaults. This preview stays in this tab
             until you validate and save it. System follows your device. Minimizing motion in this
@@ -330,12 +329,11 @@ export function Appearance({
         <button
           type="button"
           className="jump"
-          aria-label="Compare appearance"
           aria-expanded={compare}
           onClick={() => compareWithSaved(!compare)}
         >
           <Glyph name="rail" />
-          Compare
+          Compare previews
         </button>
       </div>
       {compare && <Comparison saved={saved} values={values} stale={stale} saver={saver} />}
@@ -384,13 +382,8 @@ export function Appearance({
               </div>
             )}
             {key === 'theme' && <p className="theme-key">Carbon is dark. Frost is light.</p>}
-            {key === 'density' && <p>Changes the space between rows.</p>}
-            {key === 'motion' && (
-              <p>
-                Minimize motion overrides this choice for this tab. Your device can also reduce
-                motion.
-              </p>
-            )}
+            {key === 'density' && <p className="density-hint">Changes the space between rows.</p>}
+            {key === 'motion' && <p>Your device and Minimize motion can reduce motion further.</p>}
             {key === 'split' && <p>Applies when two panes fit side by side.</p>}
           </div>
           {key === 'split' ? (

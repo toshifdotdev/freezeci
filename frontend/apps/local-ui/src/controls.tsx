@@ -7,7 +7,7 @@ export const labels = {
   overview: 'Overview',
   activity: 'Operations',
   preferences: 'Appearance',
-  pin: 'Review pin',
+  pin: 'New pin request',
   cancel: 'Review cancellation',
   reconcile: 'Review reconciliation',
 };
@@ -16,7 +16,7 @@ const terms: Record<Destination, string> = {
   overview: 'machine project summary health',
   activity: 'activity receipt result history records outcome',
   preferences: 'settings theme color density layout text motion',
-  pin: 'keep retain capture',
+  pin: 'review pin keep retain capture',
   cancel: 'stop queued',
   reconcile: 'recover uncertain',
 };
@@ -66,9 +66,9 @@ export function CommandDrawer({
     (e.enabled
       ? ''
       : e.id === 'cancel'
-        ? 'Select a queued pin first.'
+        ? 'Open a queued pin in Operations to review cancellation.'
         : e.id === 'reconcile'
-          ? 'Select an operation with an uncertain outcome.'
+          ? 'Open an uncertain outcome in Operations to review reconciliation.'
           : disabledReasons[e.reason]);
   function open() {
     if (!dialog.current || dialog.current.open || dialog.current.closest('[hidden]')) return;
@@ -187,7 +187,7 @@ export function CommandDrawer({
           <span aria-hidden="true"> / </span>
           {location}
           {active && (
-            <span className="command-count">
+            <span className="command-count" aria-hidden="true">
               {' '}
               · {list.indexOf(active) + 1} of {list.length} {list.length > 1 && '↕'}
             </span>
@@ -248,12 +248,6 @@ export function CommandDrawer({
             <p>Review requests still need a separate decision in your terminal.</p>
           )}
         </section>
-        {list.some((e) => (e.id === 'cancel' || e.id === 'reconcile') && !e.enabled) &&
-          !blocked && (
-            <p className="command-eligibility">
-              For cancellation or reconciliation, open an eligible record.
-            </p>
-          )}
         <footer>
           <p>
             {active && (

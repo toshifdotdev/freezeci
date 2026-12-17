@@ -455,7 +455,8 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(button('Validate changes')).toBeDisabled();
           await editor.getByText('Frost', { exact: true }).click();
           await editor.getByText('Spacious', { exact: true }).click();
-          await button('Compare appearance').click();
+          await expect(button('Compare previews')).toHaveAttribute('aria-expanded', 'false');
+          await button('Compare previews').click();
           const comparison = editor.locator('.reading-comparison');
           await expect(comparison.locator('section')).toHaveCount(2);
           const before = comparison.getByLabel('Before editing', { exact: true });
@@ -469,7 +470,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(editor.getByRole('radio', { name: 'Comfortable' })).toBeFocused();
           await expect(proposed).toHaveAttribute('data-density', 'Comfortable');
           await expect(proposed).toHaveAttribute('data-scheme', 'Frost');
-          await button('Compare appearance').click();
+          await button('Compare previews').click();
           await expect(comparison).toHaveCount(0);
           await editor.getByText('Spacious', { exact: true }).click();
           await editor.getByText('Reduced', { exact: true }).click();
@@ -560,7 +561,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             await page.locator('#cmd-' + id).click();
             await expect(search).toHaveCount(0);
           };
-          await expect(button('Review pin')).toBeEnabled();
+          await expect(button('New pin request')).toBeEnabled();
           await choose('activity');
           await choose('pin');
           await page.getByLabel('Terminal decision').waitFor();
@@ -605,7 +606,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(review).toContainText('Check the target');
           fixture.approve();
           await expect(button('Submit approved reconciliation')).toBeEnabled();
-          await expect(button('Review pin')).toBeDisabled();
+          await expect(button('New pin request')).toBeDisabled();
           assert.deepEqual(fixture.requests, [pending]);
           await button('End session').click();
           await input.waitFor();
@@ -623,7 +624,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(review).toHaveCount(0);
           await expect(outcome).toHaveCount(0);
           await expect(page.locator('.workspace .project')).toHaveText('Reservation / Operations');
-          await expect(button('Review pin')).toHaveCount(0);
+          await expect(button('New pin request')).toHaveCount(0);
           const target = row();
           const refused = row();
           fixture.records.set(target.operation, target);
@@ -690,7 +691,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await page.evaluate(() => document.dispatchEvent(new Event('freeze')));
           await expect(input).toBeVisible();
           await expect(input).toHaveValue('');
-          await expect(button('Review pin')).toHaveCount(0);
+          await expect(button('New pin request')).toHaveCount(0);
           assert.deepEqual(fixture.requests, [pending]);
           host.all();
           assert.deepEqual(host.ids(), []);

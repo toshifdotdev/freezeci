@@ -5,11 +5,12 @@ import { expect, type Page } from '@playwright/test';
 export async function inspectGallery(page: Page) {
   const inspect = page.getByRole('button', { name: 'Inspect example' });
   const close = page.getByRole('button', { name: 'Close inspector' });
+  await expect(page.getByRole('button', { name: 'Edit example', exact: true })).toBeDisabled();
   await page.getByRole('button', { name: 'Search examples' }).click();
   await page.getByRole('searchbox').fill('recovery');
   await expect(page.locator('.g-sample')).toContainText('Recovery');
   await expect(page.locator('.g-sample .fc-notice')).toContainText('Connection restored');
-  await page.getByRole('button', { name: 'Set reference' }).click();
+  await page.getByRole('button', { name: 'Compare examples' }).click();
   await page.getByRole('searchbox').fill('unknown');
   await expect(page.locator('.g-sample')).toHaveCount(2);
   await inspect.click();
@@ -75,7 +76,7 @@ export async function inspectGallery(page: Page) {
   await expect(key).toHaveAttribute('data-mono', 'true');
   await key.getByRole('button', { name: '48 px' }).click();
   await expect(key.locator('svg[width="48"]')).toHaveCount(6);
-  const pin = page.getByRole('button', { name: 'Set reference' });
+  const pin = page.getByRole('button', { name: 'Compare examples' });
   const unpin = page.getByRole('button', { name: 'Remove reference' });
   const frozen = page.getByRole('region', { name: 'Pinned reference' });
   await pin.click();

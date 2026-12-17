@@ -527,7 +527,7 @@ async function exercise(
         points.push(await capture(page));
       } else {
         await expect(page.getByRole('status')).toHaveText('Presses 1');
-        await expect(page.getByRole('button', { name: 'Disabled' })).toBeDisabled();
+        await expect(page.getByRole('button', { name: 'Edit example' })).toBeDisabled();
         points.push(await capture(page));
       }
       await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });

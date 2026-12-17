@@ -406,6 +406,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await expect(rows).toHaveCount(1);
     await rows.first().getByRole('button').click();
     await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+    await expect(page.getByLabel('Selected operation').locator('.receipt-id')).toHaveCount(1);
+    await expect(page.locator('.record-cue')).toHaveCount(0);
     await expect(page.getByLabel('Selected operation')).toContainText('Decision unavailable');
     if (!audit) {
       await action('Focus on details').click();
@@ -505,12 +507,15 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert(bounds && Math.abs(bounds.x + bounds.width - width) < 1 && bounds.y === 0);
       if (width === 320) assert.equal(bounds.width, 320);
       await expect(drawer.locator('.command-scope')).toContainText('Overview');
+      if (width === 320) await page.setViewportSize({ width, height: 480 });
       await query.press('End');
       await expect(drawer.locator('.command-count')).toContainText('6 of 6');
       await expect(drawer.locator('[role="option"][aria-selected="true"]')).toBeInViewport({
         ratio: 0.99,
       });
       await expect(query).toBeFocused();
+      await expect(query).toBeInViewport({ ratio: 0.99 });
+      if (width === 320) await page.setViewportSize({ width, height });
       await query.fill('activity');
       await expect(query).toHaveAttribute('aria-activedescendant', 'cmd-activity');
       await query.fill('cancel');
@@ -536,7 +541,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       // harness exercises the draft and keyboard state without application CSS.
       const editor = page.locator('.appearance');
       await editor.getByText('Frost', { exact: true }).click();
-      await action('Compare appearance').click();
+      await action('Compare previews').click();
       const comparison = editor.locator('.reading-comparison');
       const original = comparison.getByLabel('Before editing', { exact: true });
       const proposed = comparison.getByLabel('Preview', { exact: true });
@@ -586,7 +591,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
           .locator('[data-setting="theme"]')
           .getByRole('radio', { name: 'System', exact: true }),
       ).toBeFocused();
-      await action('Compare appearance').click();
+      await action('Compare previews').click();
       await page.getByText('Compact', { exact: true }).click();
       await expect(action('Operations')).toHaveAttribute('aria-disabled', 'true');
       await expect(action('Save appearance')).toBeDisabled();
@@ -663,15 +668,15 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       );
     }
     await page.emulateMedia({ forcedColors: 'active' });
-    await action('Review pin').focus();
+    await action('New pin request').focus();
     assert.equal(
-      await action('Review pin').evaluate((el) => getComputedStyle(el).transform),
+      await action('New pin request').evaluate((el) => getComputedStyle(el).transform),
       'none',
     );
     assert(!(await metrics(page)).overflow);
     await page.emulateMedia({ forcedColors: 'none' });
     console.log('M182 phase browser-review');
-    await action('Review pin').press('Enter');
+    await action('New pin request').press('Enter');
     await expect(page.getByLabel('Terminal decision')).toContainText('0123456789ab');
     assert.equal(fixture.tally().changes, 0);
     if (audit) await checkAxe(page);
@@ -787,7 +792,7 @@ async function interruptions(browser: Browser) {
         }
         assert.equal(host.ids().length, 0);
       } else if (mode === 'absent' || mode === 'lost' || mode === 'disconnect') {
-        await button('Review pin').click();
+        await button('New pin request').click();
         await page.getByLabel('Terminal decision').waitFor();
         fixture.approve();
         let count = 0;
@@ -818,7 +823,7 @@ async function interruptions(browser: Browser) {
         if (mode === 'absent') {
           await button('Check outcome').click();
           await expect(page.getByRole('status')).toContainText('still unknown');
-          await expect(button('Review pin')).toBeDisabled();
+          await expect(button('New pin request')).toBeDisabled();
           assert.equal(fixture.tally().changes, 0);
         } else {
           await expect.poll(() => fixture.tally().changes).toBe(1);

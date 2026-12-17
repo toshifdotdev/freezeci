@@ -46,6 +46,11 @@
   font-size: inherit;
 }
 .g-shell .g-body button:disabled {
+  color: var(--quiet);
+  background: light-dark(#edf2f7, #25292f);
+  border: 1px dashed var(--handle);
+  box-shadow: none;
+  cursor: not-allowed;
   opacity: 1;
 }
 .g-shell .g-body button svg {
@@ -406,12 +411,18 @@
   display: flex;
   flex-wrap: wrap;
   gap: 0.25em 0.625em;
-  justify-content: space-between;
+  justify-content: flex-start;
+}
+.g-summary-theme {
+  display: inline-block;
+  color: var(--quiet);
 }
 .g-measurements dt {
+  min-width: min(8.5em, 100%);
   color: var(--quiet);
 }
 .g-measurements dd {
+  overflow-wrap: anywhere;
   font:
     0.875em/1.6 var(--font-geist-mono),
     monospace;
