@@ -474,7 +474,6 @@ export function Dashboard({
           <Button
             className="quiet-action"
             aria-label="End session"
-            title="End session"
             onPress={() => {
               void api.close();
             }}
