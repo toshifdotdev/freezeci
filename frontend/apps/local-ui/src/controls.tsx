@@ -24,6 +24,7 @@ const terms: Record<Destination, string> = {
 };
 const disabledReasons = {
   ready: '',
+  setup: 'Complete setup first.',
   hold: 'Resolve the previous operation first.',
   pending: 'A pin is already pending.',
   pinned: 'This capture is pinned.',

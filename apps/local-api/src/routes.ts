@@ -17,6 +17,8 @@ export const endpoints = [
   ['exchange', 'POST', 'session/exchange'],
   ['close', 'DELETE', 'session'],
   ['capabilities', 'GET', 'capabilities'],
+  ['discover', 'POST', 'projects/discovery'],
+  ['config', 'GET', 'projects/:id/config'],
   ['projects', 'GET', 'projects'],
   ['search', 'POST', 'investigations/search'],
   ['investigation', 'GET', 'investigations/:id'],
@@ -196,6 +198,8 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
   if (
     [
       'projects',
+      'discover',
+      'config',
       'overview',
       'search',
       'investigation',
@@ -271,7 +275,14 @@ export async function message(
 }
 export function payload<
   K extends
-    'InvestigationSearch' | 'Exchange' | 'Intent' | 'Cancellation' | 'Submit' | 'Save' | 'Draft',
+    | 'Discovery'
+    | 'InvestigationSearch'
+    | 'Exchange'
+    | 'Intent'
+    | 'Cancellation'
+    | 'Submit'
+    | 'Save'
+    | 'Draft',
 >(m: Message, key: K): Wire[K] {
   try {
     return dto[key].parse(

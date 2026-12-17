@@ -22,6 +22,7 @@ type Section = 'investigations' | 'activity' | 'overview' | 'preferences';
 type Summary = Pick<Wire['Overview'], 'health' | 'reason' | 'activity' | 'checkedAt'>;
 const sections: Section[] = ['overview', 'investigations', 'activity', 'preferences'];
 const pinState = {
+  setup: 'Setup only',
   ready: 'Eligible for a pin request',
   pinned: 'Pinned',
   pending: 'Pin pending',

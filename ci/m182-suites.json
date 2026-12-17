@@ -1,5 +1,5 @@
 {
-  "added": 314,
+  "added": 320,
   "files": [
     "tests/boundary.test.ts",
     "tests/bridge.test.ts",
@@ -57,6 +57,7 @@
     "tests/m182/source.test.ts",
     "tests/m182/storage.test.ts",
     "tests/m182/terminal.test.ts",
+    "tests/m182/welcome.test.ts",
     "tests/m182/workflow.test.ts",
     "tests/metrics.test.ts",
     "tests/policy.test.ts",
@@ -74,7 +75,7 @@
     "tests/m182/bare.test.ts": 8,
     "tests/m182/capture-host.test.ts": 4,
     "tests/m182/client.test.ts": 13,
-    "tests/m182/contracts.test.ts": 33,
+    "tests/m182/contracts.test.ts": 35,
     "tests/m182/custody.test.ts": 8,
     "tests/m182/dashboard.test.ts": 9,
     "tests/m182/discovery.test.ts": 5,
@@ -82,7 +83,7 @@
     "tests/m182/events.test.ts": 9,
     "tests/m182/finalization.test.ts": 4,
     "tests/m182/foundation.test.ts": 9,
-    "tests/m182/http.test.ts": 14,
+    "tests/m182/http.test.ts": 15,
     "tests/m182/interaction.test.ts": 24,
     "tests/m182/isolation.test.ts": 3,
     "tests/m182/journal.test.ts": 13,
@@ -99,7 +100,8 @@
     "tests/m182/snapshot.test.ts": 2,
     "tests/m182/source.test.ts": 3,
     "tests/m182/storage.test.ts": 63,
-    "tests/m182/terminal.test.ts": 6,
+    "tests/m182/terminal.test.ts": 7,
+    "tests/m182/welcome.test.ts": 2,
     "tests/m182/workflow.test.ts": 2
   }
 }

@@ -17,7 +17,11 @@ const edges = new Map<string, string[]>([
   ['app/page.tsx', ['../src/compatibility', limit]],
   ['src/assets.d.ts', []],
   ['app/pair/page.tsx', ['../../src/paired']],
-  ['src/paired.tsx', ['react', controls, descriptor, './client', './session', './dashboard']],
+  [
+    'src/paired.tsx',
+    ['react', controls, descriptor, './client', './session', './dashboard', './welcome'],
+  ],
+  ['src/welcome.tsx', ['react', controls, descriptor, './client', './session']],
   [
     'src/dashboard.tsx',
     [
@@ -101,6 +105,7 @@ export function inspectModule(file: string, source: string) {
               (spec === descriptor &&
                 [
                   'src/paired.tsx',
+                  'src/welcome.tsx',
                   'src/dashboard.tsx',
                   'src/appearance.tsx',
                   'src/session.ts',

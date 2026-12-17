@@ -92,6 +92,7 @@ const registry = {
 } satisfies Record<string, Command>;
 type Action = keyof typeof registry;
 export function commands(c: Cap, row?: Activity) {
+  if (c.reason === 'setup') return [];
   return (Object.keys(registry) as Action[])
     .filter((id) => id !== 'investigations' || c.history)
     .map((id) => {
@@ -199,6 +200,7 @@ export function boundary() {
 type Port = Pick<
   Client,
   | 'projects'
+  | 'discover'
   | 'search'
   | 'investigation'
   | 'components'
@@ -347,6 +349,11 @@ export function workspace(context: Context, cap: Cap) {
       interrupt();
       stale = true;
     },
+    discover: (request: Wire['Discovery'] | { handle: string }) =>
+      read((s) => {
+        if (cap.reason !== 'setup') throw new Refused(404);
+        return client.discover(cap.target, request, s);
+      }, 'projects'),
     search: (query: Wire['InvestigationSearch']) =>
       read((s) => {
         if (!cap.history || page !== 'C03') throw new Refused(404);

@@ -156,3 +156,8 @@ export async function eligibleProfile(
   );
   return expected.includes(digest);
 }
+
+export function sampleDefinition(name: keyof typeof projects) {
+  const { db, app, source } = projects[name];
+  return { db, app, source };
+}

@@ -17,6 +17,8 @@ export const operations = [
   ['exchange', 'post', 'session/exchange', 'Exchange', 'Session', 200],
   ['close', 'delete', 'session', null, null, 204],
   ['capabilities', 'get', 'capabilities', null, 'Capabilities', 200],
+  ['discover', 'post', 'projects/discovery', 'Discovery', 'Candidate', 200],
+  ['config', 'get', 'projects/{id}/config', null, 'Candidate', 200],
   ['projects', 'get', 'projects', null, 'Projects', 200],
   ['search', 'post', 'investigations/search', 'InvestigationSearch', 'Investigations', 200],
   ['investigation', 'get', 'investigations/{id}', null, 'Investigation', 200],
@@ -45,6 +47,8 @@ for (const [operationId, method, route, input, output, status] of operations) {
     ...(operationId === 'version' ? [] : ['X-Freezeci-Proof']),
     ...([
       'projects',
+      'discover',
+      'config',
       'overview',
       'search',
       'investigation',

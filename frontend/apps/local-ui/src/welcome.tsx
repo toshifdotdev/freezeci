@@ -1,0 +1,285 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { Wire } from '@freezeci/contracts/descriptor';
+import { Button, Glyph } from '@freezeci/ui';
+import { Refused } from './client';
+import type { Session } from './session';
+
+type Source = Wire['Discovery']['source'];
+type Candidate = Wire['Candidate'];
+const names = {
+  checkout: 'Checkout',
+  reservation: 'Inventory reservation',
+  workspace: 'Review a local project',
+};
+const descriptions = {
+  checkout: 'Investigate a missing order confirmation.',
+  reservation: 'Compare available stock with a reservation.',
+  workspace: 'Use the workspace you selected in the terminal.',
+};
+const config = {
+  legacy: 'Legacy file',
+  absent: 'No file',
+  aligned: 'Structure checked',
+  conflict: 'Review required',
+  sample: 'Built-in sample',
+};
+function Item({ label, source, children }: { label: string; source: string; children: ReactNode }) {
+  return (
+    <div>
+      <dt>
+        {label}
+        <small>{source}</small>
+      </dt>
+      <dd>{children}</dd>
+    </div>
+  );
+}
+function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) {
+  const result = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (confirmed) result.current?.focus();
+  }, [confirmed]);
+  const sample = entry.source !== 'workspace';
+  const policy = entry.policy;
+  const library = sample ? 'Built-in profile' : 'package.json';
+  const services = sample ? 'Built-in profile' : 'Compose';
+  const found = sample ? 'Included' : 'Declared';
+  return (
+    <section>
+      <h2>{sample ? 'Sample profile' : 'Project discovery'}</h2>
+      <dl>
+        <Item label="Playwright" source={library}>
+          {entry.playwright ? found : 'Not detected'}
+        </Item>
+        <Item label="PostgreSQL client" source={library}>
+          {entry.postgres ? found : 'Not detected'}
+        </Item>
+        <Item label="PostgreSQL 17" source={services}>
+          {entry.database ?? 'No unique service'}
+        </Item>
+        <Item label="Application" source={services}>
+          {entry.application ?? 'No unique service'}
+        </Item>
+        {!sample && (
+          <Item label="Configuration" source="freezeci.yaml">
+            {config[entry.config]}
+          </Item>
+        )}
+        <Item label="Runtime isolation" source="Host">
+          Unverified
+        </Item>
+      </dl>
+      <h2>Data and privacy</h2>
+      <p>
+        Static inspection only. No tests, service connections or writes. Raw configuration and
+        credential references stay out of this view.
+      </p>
+      {policy && (
+        <dl>
+          <Item label="Capture policy" source="Effective settings">
+            {policy.ci === 'disabled' ? 'Manual only' : 'Unexpected CI failures'} ·{' '}
+            {policy.retry ? 'Retry comparison requested' : 'No retry comparison'}
+          </Item>
+          <Item label="Browser trace" source="Policy">
+            {policy.trace === 'excluded' ? 'Excluded' : 'Requested · eligibility unverified'}
+          </Item>
+          <Item label="Capture limit" source="Effective settings">
+            {policy.limit.toLocaleString()} bytes · {policy.timeout / 1000} s export
+          </Item>
+          <Item label="Local retention" source="Review only">
+            {policy.days} {policy.days === 1 ? 'day' : 'days'} · no automatic deletion
+          </Item>
+        </dl>
+      )}
+      {confirmed && (
+        <div className="next-source" role="status" tabIndex={-1} ref={result}>
+          <strong>
+            <Glyph name="check" /> {sample ? 'Sample definition checked' : 'Declarations unchanged'}
+          </strong>
+          <p>
+            {sample
+              ? 'Run the selected synthetic profile from the terminal with a reviewed revision and a separate capture approval.'
+              : !entry.supported
+                ? 'Resolve missing declarations in the selected project before starting setup.'
+                : entry.config === 'legacy'
+                  ? 'Preview migration with freezeci config migrate in the terminal.'
+                  : entry.config === 'absent'
+                    ? 'Review a proposed configuration with freezeci init in the selected directory. Only an explicitly approved terminal action can save it.'
+                    : entry.config === 'conflict'
+                      ? 'Resolve the mismatch between the project, service declarations and configuration.'
+                      : 'Run freezeci doctor from the selected directory to check host prerequisites. Static checks grant no runtime permission.'}
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}
+
+export function Welcome({ api, workspace }: { api: Session; workspace: boolean }) {
+  const [chosen, choose] = useState<Source>();
+  const [entry, show] = useState<Candidate>();
+  const [error, tell] = useState('');
+  const [busy, wait] = useState(false);
+  const [confirmed, checked] = useState(false);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const active = useRef(false);
+  const sequence = useRef(0);
+  const back = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+      sequence.current++;
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (!entry && back.current?.isConnected) back.current.focus();
+    else heading.current?.focus();
+  }, [!!entry]);
+  useEffect(() => {
+    if (!entry) return;
+    const timer = setTimeout(() => {
+      sequence.current++;
+      wait(false);
+      show(undefined);
+      checked(false);
+      tell('Review expired. Choose a source again.');
+    }, 295000);
+    return () => clearTimeout(timer);
+  }, [entry?.handle]);
+  function clear() {
+    sequence.current++;
+    show(undefined);
+    tell('');
+    checked(false);
+    wait(false);
+  }
+  async function inspect(source: Source, button?: HTMLButtonElement) {
+    if (busy) return;
+    if (button) back.current = button;
+    choose(source);
+    wait(true);
+    tell('');
+    const current = ++sequence.current;
+    try {
+      const result = await api.access().discover(entry ? { handle: entry.handle } : { source });
+      if (!active.current || current !== sequence.current) return;
+      if (result.source !== source) throw new Refused(409);
+      show(result);
+      checked(!!entry);
+    } catch (e) {
+      if (!active.current || current !== sequence.current) return;
+      show(undefined);
+      checked(false);
+      tell(
+        e instanceof Refused && [404, 409].includes(e.status)
+          ? 'Selection changed or expired. Review the source again.'
+          : e instanceof Refused && e.status === 422
+            ? 'The selected files could not be read safely. Check the project and its configuration in the terminal.'
+            : 'Discovery unavailable. Check the paired terminal and try again.',
+      );
+    } finally {
+      if (active.current && current === sequence.current) wait(false);
+    }
+  }
+  function option(source: Source) {
+    const blocked = source === 'workspace' && !workspace;
+    return (
+      <button
+        className="source-option"
+        type="button"
+        disabled={blocked}
+        aria-disabled={blocked || busy}
+        key={source}
+        aria-pressed={source === chosen}
+        ref={(el) => {
+          if (el && source === chosen) back.current = el;
+        }}
+        onClick={(event) => {
+          void inspect(source, event.currentTarget);
+        }}
+      >
+        <Glyph name={source === 'workspace' ? 'overview' : 'receipt'} />
+        <span>
+          <strong>{names[source]}</strong>
+          <small>
+            {blocked
+              ? 'Choose a root in the terminal with freezeci ui --root .'
+              : descriptions[source]}
+          </small>
+        </span>
+        {source !== 'workspace' && <small>Synthetic</small>}
+        <span aria-hidden="true">›</span>
+      </button>
+    );
+  }
+  return (
+    <div className="welcome">
+      <div className="record-line">
+        <ol aria-label="Setup steps">
+          <li>
+            <Glyph name="check" />
+            Pair this tab
+          </li>
+          <li aria-current={!entry ? 'step' : undefined}>2 · Choose a source</li>
+          <li aria-current={entry ? 'step' : undefined}>3 · Review</li>
+        </ol>
+        <button
+          type="button"
+          className="jump"
+          onClick={() => {
+            void api.close();
+          }}
+        >
+          End session
+        </button>
+      </div>
+      {entry && (
+        <button type="button" className="jump" onClick={clear}>
+          ← Choose a source
+        </button>
+      )}
+      <h1 tabIndex={-1} ref={heading}>
+        {entry
+          ? entry.source === 'workspace'
+            ? (entry.name ?? 'Selected project')
+            : names[entry.source]
+          : 'Where would you like to start?'}
+      </h1>
+      {entry ? (
+        <>
+          <Review entry={entry} confirmed={confirmed} />
+          {!confirmed && (
+            <Button
+              className="action"
+              type="button"
+              isDisabled={busy}
+              onPress={() => {
+                void inspect(entry.source);
+              }}
+            >
+              Verify declarations
+            </Button>
+          )}
+        </>
+      ) : (
+        <>
+          <p>Choose a source to review. Nothing runs when you select it.</p>
+          {option('workspace')}
+          <details>
+            <summary>Import a local archive</summary>
+            <p>
+              Review the recipient, producer and contents with the local import command in your
+              terminal. This session cannot open an archive.
+            </p>
+          </details>
+          <h2>Explore a sample</h2>
+          {option('checkout')}
+          {option('reservation')}
+        </>
+      )}
+      {busy && <p role="status">Checking the selected source…</p>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+  );
+}

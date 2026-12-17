@@ -116,6 +116,11 @@ async function inspect(io: Discovery, root: string, pkg: Metadata) {
     supported: !!(playwright && pg && pair && name.success),
   };
 }
+// Terminal-pinned review must not enumerate the parent workspace or siblings.
+export async function discoverSelected(io: Discovery, root: string) {
+  if (!validRoot(root)) throw new SetupError('invalid-workspace');
+  return inspect(io, root, metadata(await io.read(root, 'package.json')));
+}
 export async function discoverProject(io: Discovery, explicit?: string) {
   if (explicit && !validRoot(explicit)) throw new SetupError('invalid-workspace');
   const top = metadata(await io.read('.', 'package.json'));

@@ -302,4 +302,19 @@ export async function openDashboard(
     },
   };
 }
-export type Dashboard = Awaited<ReturnType<typeof openDashboard>>;
+type PairedDashboard = Awaited<ReturnType<typeof openDashboard>>;
+type Preparation = Omit<Wire['Candidate'], 'scope' | 'epoch' | 'checkedAt'>;
+export type Dashboard = Omit<PairedDashboard, 'check'> & {
+  check: () => Promise<
+    | Awaited<ReturnType<PairedDashboard['check']>>
+    | {
+        trust: string;
+        revision: string;
+        project: 'start' | 'workspace';
+        reason: 'setup';
+        history: false;
+      }
+  >;
+  discover?: (gate: Gate, request: Wire['Discovery'] | { handle: string }) => Promise<Preparation>;
+};
+export { openWelcome } from './welcome.js';

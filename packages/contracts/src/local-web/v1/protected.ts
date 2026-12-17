@@ -27,10 +27,10 @@ const Exchange = z.strictObject({
 const Session = lease.extend({ session: id, bearer: token });
 const Capabilities = lease.extend({
   target: token,
-  project: z.enum(['checkout', 'reservation']),
+  project: z.enum(['checkout', 'reservation', 'start', 'workspace']),
   canPin: z.boolean(),
   history: z.boolean(),
-  reason: z.enum(['ready', 'pinned', 'pending', 'hold']),
+  reason: z.enum(['ready', 'pinned', 'pending', 'hold', 'setup']),
   views: z.array(id).max(8),
 });
 const Intent = z.union([
@@ -266,7 +266,35 @@ const Components = Projects.extend({
   items: z.array(z.strictObject(componentFields)).min(2).max(32),
 });
 const Component = Projects.extend({ attempt: id, manifest: token, ...componentFields });
+const Discovery = z.strictObject({ source: z.enum(['workspace', 'checkout', 'reservation']) });
+const alias = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/);
+const Candidate = z.strictObject({
+  scope: token,
+  epoch: token,
+  checkedAt: clock,
+  handle: id,
+  source: Discovery.shape.source,
+  name: alias.nullable(),
+  playwright: z.boolean(),
+  postgres: z.boolean(),
+  application: alias.nullable(),
+  database: alias.nullable(),
+  supported: z.boolean(),
+  config: z.enum(['absent', 'aligned', 'legacy', 'conflict', 'sample']),
+  policy: z
+    .strictObject({
+      days: z.int().min(1).max(36500),
+      ci: z.enum(['unexpected-failures', 'disabled']),
+      trace: z.enum(['excluded', 'approved']),
+      retry: z.boolean(),
+      limit: z.int().min(1).max(240000000),
+      timeout: z.int().min(1).max(30000),
+    })
+    .nullable(),
+});
 export const dto = {
+  Discovery,
+  Candidate,
   Investigation,
   Components,
   Component,

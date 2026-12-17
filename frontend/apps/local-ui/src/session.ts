@@ -8,7 +8,7 @@ type Status = Wire['Status'];
 export type View = {
   unresolved: string | null;
   epoch: string;
-  project: 'checkout' | 'reservation';
+  project: Wire['Capabilities']['project'];
   reason: Wire['Capabilities']['reason'];
   page: Wire['Page'];
   selected: Status | null;

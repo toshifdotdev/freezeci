@@ -46,6 +46,7 @@ function create() {
     investigation: vi.fn<wire.Client['investigation']>(),
     components: vi.fn<wire.Client['components']>(),
     component: vi.fn<wire.Client['component']>(),
+    discover: vi.fn<wire.Client['discover']>(),
     search: vi.fn<wire.Client['search']>(),
     projects: vi.fn<wire.Client['projects']>(),
     overview: vi.fn<wire.Client['overview']>(),

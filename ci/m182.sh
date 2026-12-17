@@ -90,7 +90,7 @@ case "$1" in
     check export pnpm m18:export
     check pack pnpm m182:pack
     if [[ "$workflow" = .github/workflows/m1-8-3.yml && "$FREEZECI_M182_TIER" = fast ]]; then
-      check discovery pnpm test tests/m182/{client,contracts,dashboard,discovery,dispatch,foundation,http,metadata}.test.ts --reporter=json --outputFile="$work/discovery.json"
+      check discovery pnpm test tests/m182/{client,contracts,dashboard,discovery,dispatch,foundation,http,metadata,terminal,welcome}.test.ts --reporter=json --outputFile="$work/discovery.json"
     fi
     ;;
   nested)

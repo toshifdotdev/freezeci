@@ -6,6 +6,7 @@ import type { Wire } from '@freezeci/contracts/descriptor';
 import { trusted } from './client';
 import { session, type Session, type View } from './session';
 
+import { Welcome } from './welcome';
 import { Dashboard } from './dashboard';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
@@ -26,6 +27,7 @@ const reasons = {
   ready: 'Keep this capture locally with a new pin. Approve in the terminal.',
   pinned: 'This capture is pinned. The original stays in your local library.',
   pending: 'A pin is already in progress. Select its record to check progress.',
+  setup: 'Choose a source to start.',
   hold: 'An unresolved operation is blocking new pins. Inspect the record or use the terminal.',
 };
 function Outcome({
@@ -759,15 +761,19 @@ export function Paired() {
             // Masking is synchronous on loss of authority. Keep that hidden
             // node out of the next public pairing render.
             <div key="protected" ref={panel}>
-              <Dashboard
-                key={view.epoch + view.reason}
-                view={view}
-                api={api}
-                shortcutEnabled={shortcutEnabled}
-                enableShortcut={enableShortcut}
-              >
-                {(split) => <Activity view={view} api={api} split={split} />}
-              </Dashboard>
+              {view.reason === 'setup' ? (
+                <Welcome key={view.epoch} api={api} workspace={view.project === 'workspace'} />
+              ) : (
+                <Dashboard
+                  key={view.epoch + view.reason}
+                  view={view}
+                  api={api}
+                  shortcutEnabled={shortcutEnabled}
+                  enableShortcut={enableShortcut}
+                >
+                  {(split) => <Activity view={view} api={api} split={split} />}
+                </Dashboard>
+              )}
             </div>
           ) : (
             <>

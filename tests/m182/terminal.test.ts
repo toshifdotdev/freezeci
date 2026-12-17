@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, it, expect, vi } from 'vitest';
 import { foreground, ui } from '../../apps/cli/src/ui.ts';
 import { installed, type Host } from '../../apps/cli/src/companion.ts';
-import { openDashboard, type Review } from '@freezeci/local/dashboard';
+import { openDashboard, openWelcome, type Review } from '@freezeci/local/dashboard';
 import { sample } from './fixture.ts';
 
 // Process and terminal doubles are confined to this file. No interactive file
@@ -50,6 +50,7 @@ vi.mock('../../apps/cli/src/companion.ts', () => ({ installed: vi.fn() }));
 vi.mock('@freezeci/local/dashboard', async (original) => ({
   ...(await original<typeof DashboardModule>()),
   openDashboard: vi.fn(),
+  openWelcome: vi.fn(),
 }));
 const pick = ['--capture', randomUUID(), '--project', 'checkout'];
 const setup = () => {
@@ -98,7 +99,13 @@ it('Q1 and Q3 reject unsafe startup and missing foreground authority before any 
   expect(help.exit).toBe(0);
   expect(help.stdout).toBe('');
   for (const args of [
-    [],
+    ['--project-history'],
+    ['--home', 'test'],
+    ['--root', '../outside'],
+    ['--root', '/absolute'],
+    ['--root', '.', '--project-history'],
+    ['--root', '.', '--home', 'test'],
+    [...pick, '--root', '.'],
     ['--capture', randomUUID()],
     ['--project', 'reservation'],
     ['--home'],
@@ -115,7 +122,12 @@ it('Q1 and Q3 reject unsafe startup and missing foreground authority before any 
   ])
     expect(await ui(args)).toEqual({ ...help, exit: 2 });
   tty.isTTY = false;
-  for (const args of [pick, [...pick, '--open', '--port', '4747', '--home', 'test']]) {
+  for (const args of [
+    [],
+    ['--root', '.'],
+    pick,
+    [...pick, '--open', '--port', '4747', '--home', 'test'],
+  ]) {
     expect(await ui(args)).toEqual({
       exit: 2,
       stdout: '',
@@ -131,7 +143,27 @@ it('Q1 and Q3 reject unsafe startup and missing foreground authority before any 
   expect(foreground()).toBe(false);
   expect(installed).not.toHaveBeenCalled();
   expect(openDashboard).not.toHaveBeenCalled();
+  expect(openWelcome).not.toHaveBeenCalled();
   free();
+});
+it('opens only setup authority for bare launch or an explicitly selected directory', async () => {
+  const { lines, send, free, host, fixture } = setup();
+  vi.mocked(openWelcome).mockResolvedValue(fixture.api);
+  for (const root of [undefined, '.', 'apps/checkout']) {
+    vi.mocked(host.issue).mockClear();
+    lines.length = 0;
+    const job = ui(root ? ['--root', root] : []);
+    try {
+      await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+      expect(openWelcome).toHaveBeenLastCalledWith(root, expect.any(Function));
+      expect(lines.join('')).toContain(root ? 'static declarations' : 'no workspace selected');
+      expect(openDashboard).not.toHaveBeenCalled();
+    } finally {
+      send('stop');
+      expect((await job).exit).toBe(0);
+      free();
+    }
+  }
 });
 it('Q5 holds one terminal question, clears aborted decisions, distinguishes commands and closes the one synthetic session', async () => {
   const { lines, send, free, tab, rl, host, signals } = setup();

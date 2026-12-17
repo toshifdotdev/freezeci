@@ -321,6 +321,9 @@ export function channel(signal: AbortSignal) {
       check(
         start === issued &&
           JSON.stringify(views) === JSON.stringify(current.views) &&
+          (current.reason === 'setup') ===
+            (current.project === 'start' || current.project === 'workspace') &&
+          (current.reason !== 'setup' || !current.history) &&
           current.canPin === (current.reason === 'ready'),
       );
       setLease(current, start);
@@ -334,6 +337,32 @@ export function channel(signal: AbortSignal) {
       );
       check(response.status === 204);
       erase();
+    },
+    async discover(
+      scope: string,
+      request: Wire['Discovery'] | { handle: string },
+      stop?: AbortSignal,
+    ) {
+      const result = await ('source' in request
+        ? take(
+            api.POST('/local/v1/projects/discovery', {
+              ...scoped(scope, true, stop),
+              body: request,
+            }),
+            'Candidate',
+          )
+        : take(
+            api.GET('/local/v1/projects/{id}/config', metadata(scope, request.handle, stop)),
+            'Candidate',
+          ));
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          ('source' in request
+            ? request.source === result.source
+            : request.handle === result.handle),
+      );
+      return result;
     },
     async projects(scope: string, stop?: AbortSignal) {
       const result = await take(

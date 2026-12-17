@@ -3,12 +3,18 @@ import { createInterface } from 'node:readline';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { readFileSync, realpathSync, lstatSync } from 'node:fs';
-import { openDashboard, type Review, type Terminal } from '@freezeci/local/dashboard';
+import {
+  openWelcome,
+  type Dashboard,
+  openDashboard,
+  type Review,
+  type Terminal,
+} from '@freezeci/local/dashboard';
 import { Id } from '@freezeci/contracts/v1';
 import { installed, type Host } from './companion.js';
 
 const help =
-  'freezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open] [--project-history]';
+  'freezeci ui [--root DIRECTORY] [--port 4747] [--open]\nfreezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open] [--project-history]';
 function options(args: readonly string[]) {
   if (
     new Set(args.filter((x) => x.startsWith('--'))).size !==
@@ -17,6 +23,7 @@ function options(args: readonly string[]) {
     return;
   let home = join(homedir(), '.freezeci'),
     project: string | undefined,
+    root: string | undefined,
     capture: string | undefined,
     port: 0 | 4747 = 0,
     history = false,
@@ -34,18 +41,33 @@ function options(args: readonly string[]) {
     const value = args[++i];
     if (!value || value.startsWith('--') || /[\p{Cc}\p{Cf}]/u.test(value)) return;
     if (flag === '--home') home = value;
+    else if (flag === '--root') root = value;
     else if (flag === '--project') project = value;
     else if (flag === '--capture') capture = value;
     else if (flag === '--port' && value === '4747') port = 4747;
     else return;
   }
+  if (project === undefined && capture === undefined && !history && !args.includes('--home')) {
+    if (
+      root !== undefined &&
+      root !== '.' &&
+      (root.split('/').length > 6 ||
+        root
+          .split('/')
+          .some((part) => !/^[a-z][a-z0-9-]{0,31}$/.test(part) || part === 'node-modules'))
+    )
+      return;
+    return { setup: true as const, root, port, open };
+  }
   if (
+    root !== undefined ||
     (project !== 'checkout' && project !== 'reservation') ||
     !capture ||
     !Id.safeParse(capture).success
   )
     return;
   return {
+    setup: false as const,
     home,
     project: project as 'checkout' | 'reservation',
     capture,
@@ -127,7 +149,7 @@ export async function ui(args: readonly string[]) {
   const stopped = result(0, 'Local service closed. Re-pair to inspect retained operation records.');
   let stop = () => {};
   let host: Host | undefined;
-  let api: Awaited<ReturnType<typeof openDashboard>> | undefined;
+  let api: Dashboard | undefined;
   let decide: ((line: string) => void) | undefined;
   const answer: Terminal = async (review, signal) => {
     if (!foreground() || decide || signal.aborted) return false;
@@ -175,7 +197,9 @@ export async function ui(args: readonly string[]) {
     process.on('SIGINT', shutdown);
     process.on('SIGHUP', shutdown);
     process.on('SIGTERM', shutdown);
-    api = await openDashboard(selection, answer, () => !stopping && foreground());
+    api = selection.setup
+      ? await openWelcome(selection.root, () => !stopping && foreground())
+      : await openDashboard(selection, answer, () => !stopping && foreground());
     if (stopping || !foreground()) return stopped;
     host = await load(api, selection.port);
     const active = host;
@@ -236,7 +260,13 @@ export async function ui(args: readonly string[]) {
         shutdown();
       }
     }, 250);
-    if (selection.history)
+    if (selection.setup)
+      print(
+        selection.root
+          ? 'Setup mode · static declarations from the selected root are visible to paired tabs on request. No automatic execution.'
+          : 'Setup mode · no workspace selected. Samples are available.',
+      );
+    else if (selection.history)
       print(
         'Project history enabled for ' +
           selection.project +

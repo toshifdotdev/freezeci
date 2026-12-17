@@ -49,6 +49,7 @@ function fixture(saveBarrier?: Promise<void>) {
     investigation: vi.fn<Client['investigation']>(),
     components: vi.fn<Client['components']>(),
     component: vi.fn<Client['component']>(),
+    discover: vi.fn<Client['discover']>(),
     search: vi.fn<Client['search']>(),
     projects: vi.fn<Client['projects']>().mockResolvedValue(project),
     overview: vi.fn<Client['overview']>().mockResolvedValue(summary),

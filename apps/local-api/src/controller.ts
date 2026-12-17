@@ -173,6 +173,20 @@ export async function handle(
       if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
       return auth.fence(t, state);
     }
+    if (api.discover && name !== 'discover' && name !== 'config' && name !== 'list')
+      deny(404, 'setup');
+    if (name === 'discover' || name === 'config') {
+      if (!api.discover) deny(404, 'setup');
+      await fence();
+      const gate = auth.grant(t);
+      const info = await api.discover(
+        { ...gate, valid: () => gate.valid() && !res.destroyed && performance.now() < deadline },
+        name === 'config' ? { handle: id } : payload(m, 'Discovery'),
+      );
+      const checkedAt = await fence();
+      if (performance.now() >= deadline) deny(409, 'setup');
+      return send(res, 'Candidate', { ...info, scope: t.target, epoch, checkedAt });
+    }
     if (name === 'projects' || name === 'overview') {
       const list = name === 'overview' ? await api.list() : null;
       const state = await snapshot(api, auth);

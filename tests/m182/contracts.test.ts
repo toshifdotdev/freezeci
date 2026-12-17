@@ -58,6 +58,29 @@ const part = {
   sha256: key,
 } as const;
 const vectors: Wire = {
+  Discovery: { source: 'workspace' },
+  Candidate: {
+    scope: key,
+    epoch: key,
+    checkedAt: 1,
+    handle: id,
+    source: 'workspace',
+    name: 'checkout',
+    playwright: true,
+    postgres: true,
+    application: 'store',
+    database: 'orders',
+    supported: true,
+    config: 'aligned',
+    policy: {
+      days: 7,
+      ci: 'disabled',
+      trace: 'excluded',
+      retry: false,
+      limit: 2000000,
+      timeout: 10000,
+    },
+  },
   Investigation: {
     ...scoped,
     attempt: id,
@@ -183,6 +206,8 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'exchange post session/exchange 200',
     'close delete session 204',
     'capabilities get capabilities 200',
+    'discover post projects/discovery 200',
+    'config get projects/{id}/config 200',
     'projects get projects 200',
     'search post investigations/search 200',
     'investigation get investigations/{id} 200',
@@ -200,7 +225,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(19);
+  expect(Object.keys(protocol.paths)).toHaveLength(21);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',

@@ -1,10 +1,11 @@
 import { createHash, randomUUID, generateKeyPairSync, sign } from 'node:crypto';
-import { Refusal, type Dashboard } from '@freezeci/local/dashboard';
+import { Refusal, type openDashboard } from '@freezeci/local/dashboard';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { transcript } from '@freezeci/contracts/local-web/v1/codec';
 import type { Message } from '../../apps/local-api/src/sessions.js';
 import { hostDescriptor } from '../../scripts/m182/spec.ts';
 
+type Dashboard = Awaited<ReturnType<typeof openDashboard>>;
 export const { build } = hostDescriptor(process.env.GITHUB_SHA ?? 'a'.repeat(40));
 export const state = {
   history: false,

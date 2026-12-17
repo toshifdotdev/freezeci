@@ -1,3 +1,4 @@
+import { openWelcome } from '@freezeci/local/dashboard';
 import { it, expect, afterEach, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
 import { connect } from 'node:net';
@@ -32,7 +33,7 @@ afterEach(async () => {
   while (hosts.length) await hosts.pop()!.close();
   vi.restoreAllMocks();
 });
-async function host(port: 0 | 4747 = 0) {
+async function host(port: 0 | 4747 = 0, setup = false) {
   const data = Buffer.from('local');
   const assets = {
     build,
@@ -46,7 +47,11 @@ async function host(port: 0 | 4747 = 0) {
     },
   };
   const fixture = sample(Array.from({ length: 52 }, row));
-  const server = await start(fixture.api, assets, port);
+  const server = await start(
+    setup ? await openWelcome(undefined, () => true) : fixture.api,
+    assets,
+    port,
+  );
   hosts.push(server);
   const origin = server.origin;
   const http = supertest(origin);
@@ -970,4 +975,44 @@ it('scopes investigation search, denies implicit history and burns each proof on
   });
   expect(inspect).toHaveBeenCalledTimes(3);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
+});
+
+it('scopes discovery to a paired setup tab and never accepts a browser path', async () => {
+  const { key, call, pair } = await host(0, true);
+  const tab = await pair();
+  const current = dto.Capabilities.parse(
+    JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+  );
+  expect(current).toMatchObject({
+    project: 'start',
+    reason: 'setup',
+    canPin: false,
+    history: false,
+  });
+  const request = (body: unknown) =>
+    key.message(prefix + 'projects/discovery', {
+      method: 'POST',
+      tab,
+      scope: current.target,
+      content: JSON.stringify(body),
+      nonce: current.nonces.shift()!,
+    });
+  expect((await call(request({ source: 'workspace', path: '.' }))).status).toBe(400);
+  expect((await call(request({ source: 'workspace' }))).status).toBe(404);
+  const message = request({ source: 'checkout' });
+  const response = await call(message);
+  expect(response.status).toBe(200);
+  expect((await call(message)).status).toBe(409);
+  const { handle } = dto.Candidate.parse(JSON.parse(response.raw));
+  const check = (id: string) =>
+    call(key.message(prefix + 'projects/' + id + '/config', { tab, scope: current.target }));
+  expect((await check(randomUUID())).status).toBe(404);
+  const matched = await check(handle);
+  expect(dto.Candidate.parse(JSON.parse(matched.raw))).toMatchObject({
+    handle,
+    source: 'checkout',
+  });
+  expect(
+    (await call(key.message(prefix + 'overview', { tab, scope: current.target }))).status,
+  ).toBe(404);
 });
