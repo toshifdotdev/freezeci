@@ -577,6 +577,9 @@
   background: var(--action);
   border-color: var(--action-edge);
 }
+.paired .pair-intro code {
+  white-space: nowrap;
+}
 .paired .pair-intro h1 {
   font-size: clamp(1.5rem, 1.25rem + 0.8vw, 1.875rem);
   line-height: 1.23;
@@ -1877,6 +1880,9 @@
 }
 .paired .appearance .display-summary {
   min-height: 3.25em;
+}
+.paired .appearance .display-row fieldset label {
+  scroll-margin-block: 10rem 1rem;
 }
 .paired .appearance .display-summary .fc-filter {
   margin: 0;

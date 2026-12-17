@@ -147,7 +147,8 @@ async function gesture(page: Page, { surface, action }: View) {
   } else if (surface === 'appearance') {
     const value = primary ? 'Compact' : 'Spacious';
     const control = page.locator('input[name="display-density"][value="' + value + '"]');
-    await page.locator('label').filter({ has: control }).click();
+    const choice = page.locator('label').filter({ has: control });
+    await choice.click();
     await expect(control).toBeChecked();
   } else {
     if (primary) {
@@ -242,6 +243,16 @@ async function capture(browser: Browser, assets: Bundle, origin: string, view: V
     assert(action ? pointer + key > 0 : pointer + key === 0);
     point(6);
     await settle(page);
+    if (surface === 'appearance' && action) {
+      const selected = page.locator('label:has(input[name="display-density"]:checked)');
+      await expect(selected).toBeInViewport({ ratio: 0.99 });
+      assert(
+        await selected.evaluate((label) => {
+          const { x, y, width, height } = label.getBoundingClientRect();
+          return label.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+        }),
+      );
+    }
     const check = async () => {
       assert(
         safe &&

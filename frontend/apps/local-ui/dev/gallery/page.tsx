@@ -743,8 +743,8 @@ export default function Gallery() {
         </div>
         {reference && (
           <p className="g-pinned" aria-live="polite">
-            Reference locked · {reference.story[0]} · {reference.story[1]}. Edit the preview to
-            compare.
+            Reference locked · {reference.story[0]} · {reference.story[1]}. Choose another example
+            or change Preview options to compare.
           </p>
         )}
         <div ref={canvases} className="g-previews" data-width={width} data-compare={!!reference}>
@@ -790,7 +790,9 @@ export default function Gallery() {
           <section>
             <h2>Attempt hierarchy</h2>
             <Hierarchy label="Attempts and copies" items={tree} onPick={pick} />
-            <p aria-live="polite">{selected ? 'Selected · ' + selected.label : 'No selection'}</p>
+            <p aria-live="polite">
+              {selected ? 'Selected · ' + selected.label : 'No attempt selected'}
+            </p>
           </section>
         </div>
         <dialog ref={dialog} aria-labelledby="g-inspector">

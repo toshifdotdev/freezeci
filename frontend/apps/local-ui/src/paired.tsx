@@ -577,7 +577,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   );
 }
 
-const invalidCode = 'Paste 32 lowercase hex characters.';
+const invalidCode = 'Enter the terminal code (32 lowercase hex characters).';
 
 function LockMark() {
   return (

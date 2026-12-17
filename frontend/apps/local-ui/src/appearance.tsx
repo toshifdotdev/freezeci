@@ -240,6 +240,7 @@ export function Appearance({
   const review = useRef<HTMLHeadingElement>(null);
   const feedback = useRef<HTMLParagraphElement>(null);
   const system = useRef<HTMLInputElement>(null);
+  const changedChoice = useRef<HTMLLabelElement | null>(null);
   const [compare, compareWithSaved] = useState(false);
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
@@ -257,6 +258,14 @@ export function Appearance({
     changes.length === 1 ? '1 unsaved change' : (changes.length || 'No') + ' unsaved changes';
   const locked = busy || stale;
   const inactive = locked || !changes.length;
+  // The review strip and the saved value can appear above the active choice.
+  // Keep its visible label in view without moving focus or replaying a scroll
+  // on unrelated updates such as a server response.
+  useLayoutEffect(() => {
+    const label = changedChoice.current;
+    changedChoice.current = null;
+    if (label?.isConnected) label.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+  }, [values]);
   useLayoutEffect(() => {
     if (busy) return;
     if (stale || validated) review.current?.focus();
@@ -421,7 +430,10 @@ export function Appearance({
                     name={'display-' + key}
                     value={String(value)}
                     checked={values[key] === value}
-                    onChange={() => onChange({ ...values, [key]: value })}
+                    onChange={(event) => {
+                      changedChoice.current = event.currentTarget.closest('label');
+                      onChange({ ...values, [key]: value });
+                    }}
                   />
                   <span>
                     {key === 'theme' && <ThemeSample theme={String(value)} />}
