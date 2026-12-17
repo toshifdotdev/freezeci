@@ -996,9 +996,9 @@ async function historyRoute(browser: Browser) {
     return {
       timing: {
         detectedAt: 1,
-        exportStart: null,
-        snapshotAt: null,
-        exportEnd: null,
+        exportStart: 1,
+        snapshotAt: 1,
+        exportEnd: 2,
         cleanupStart: null,
         cleanupEnd: null,
         before: null,
@@ -1057,6 +1057,17 @@ async function historyRoute(browser: Browser) {
     await expect(page.locator('.investigation .component-list')).toContainText(
       'Signature verified',
     );
+    const events = page.locator('.history-events');
+    await expect(events.getByRole('heading', { name: 'Order unknown' })).toBeVisible();
+    const tracks = page.locator('.capture-tracks');
+    await expect(tracks).toBeVisible();
+    await expect(tracks).toContainText('Order unknown');
+    await events.getByRole('button', { name: /DB export finished/ }).click();
+    await expect(tracks).toContainText('Recorded · present by size');
+    await events.getByRole('button', { name: /Cleanup started/ }).click();
+    await expect(events.locator('[aria-live]')).toContainText('Time unknown');
+    await events.getByRole('button', { name: /Snapshot/ }).click();
+    await expect(page.locator('.layer-stack [aria-pressed="true"]')).toContainText('Database');
     await page.locator('.open-commands').click();
     const commands = page.getByRole('dialog', { name: 'Commands' });
     await expect(commands).toBeVisible();
@@ -1067,6 +1078,8 @@ async function historyRoute(browser: Browser) {
     const layer = page.locator('.layer-stack button').filter({ hasText: 'App image' });
     await layer.click();
     await expect(layer).toHaveAttribute('aria-pressed', 'true');
+    await expect(events.locator('[aria-pressed="true"]')).toContainText('Snapshot');
+    await expect(page.locator('.selected-layer')).toContainText('No capture time linked');
     await page.getByRole('tab', { name: 'Evidence' }).click();
     await expect(
       page.getByRole('heading', { name: 'Application image', exact: true }),
@@ -1081,7 +1094,18 @@ async function historyRoute(browser: Browser) {
       .getByRole('button', { name: /All investigations/ })
       .click();
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
-    await page.locator('.discovery .attempt-row').click();
+    await click('Filters');
+    const actions = page.getByRole('button', { name: /Actions for checkout-confirms/ });
+    await actions.click();
+    const menu = page.getByRole('dialog', { name: 'checkout-confirms', exact: true });
+    await expect(menu).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(actions).toBeFocused();
+    await expect(page.locator('#history-filters')).toBeVisible();
+    await click('Filters');
+    await actions.click();
+    await menu.getByRole('button', { name: 'Preview attempt' }).click();
     await expect(preview).toBeVisible();
     await expect(page.locator('.discovery form')).toHaveAttribute('autocomplete', 'off');
     await expect(page.locator('.discovery form[action]')).toHaveCount(0);

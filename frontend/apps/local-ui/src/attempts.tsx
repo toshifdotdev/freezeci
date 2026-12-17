@@ -94,6 +94,19 @@ export function Attempts({
   filterBy,
   organize,
 }: Props) {
+  const [menu, present] = useState<string>();
+  const actions = items.find((item) => item.attempt === menu);
+  const panel = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const node = panel.current;
+    if (!node) return;
+    node.showModal();
+    return () => node.close();
+  }, [actions?.attempt]);
+  function close() {
+    panel.current?.close();
+    present(undefined);
+  }
   const [selection, select] = useState<string>();
   const [origin, remember] = useState<string>();
   const current = items.find((item) => item.attempt === selection);
@@ -120,6 +133,7 @@ export function Attempts({
       className="attempts"
       aria-label="Investigation results"
       onKeyDown={(event) => {
+        if (actions) return;
         if (current && event.key === 'Escape' && !event.nativeEvent.isComposing) {
           event.stopPropagation();
           select(undefined);
@@ -127,7 +141,7 @@ export function Attempts({
       }}
     >
       <div className="attempt-layout" data-preview={!!current}>
-        <div className="attempt-list">
+        <div className="attempt-list" data-actions={!!filterBy}>
           <div className="attempt-head" aria-hidden="true">
             <span>Test</span>
             <span className="attempt-pr">PR / Commit</span>
@@ -197,12 +211,130 @@ export function Attempts({
                         {stamp(item.created)}
                       </span>
                     </button>
+                    {filterBy && (
+                      <button
+                        className="attempt-actions"
+                        type="button"
+                        aria-label={
+                          'Actions for ' +
+                          (item.test ?? 'unknown test') +
+                          ' · attempt ' +
+                          (item.retry === null ? 'unknown' : item.retry + 1) +
+                          ' · ' +
+                          new Date(item.created).toISOString()
+                        }
+                        aria-haspopup="dialog"
+                        onClick={() => present(item.attempt)}
+                      >
+                        •••
+                      </button>
+                    )}
                   </li>
                 ))}
               </ol>
             </div>
           ))}
         </div>
+        {actions && filterBy && (
+          <dialog
+            ref={panel}
+            className="saved-project"
+            aria-labelledby={preview + '-actions'}
+            onCancel={close}
+          >
+            <div className="record-line">
+              <h2 id={preview + '-actions'}>{actions.test ?? 'Unknown test'}</h2>
+              <button
+                type="button"
+                className="jump"
+                aria-label="Close attempt actions"
+                onClick={close}
+              >
+                <Glyph name="cancel" />
+              </button>
+            </div>
+            <p>
+              PR {actions.pullRequest ?? 'unknown'} · {outcome(actions)} · {stamp(actions.created)}
+            </p>
+            <ul>
+              <li>
+                <button
+                  type="button"
+                  className="jump"
+                  onClick={() => {
+                    close();
+                    remember(actions.attempt);
+                    select(actions.attempt);
+                  }}
+                >
+                  Preview attempt
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
+                  className="jump"
+                  onClick={() => {
+                    close();
+                    onOpen(actions.attempt);
+                  }}
+                >
+                  Open investigation
+                </button>
+              </li>
+              {actions.repository && actions.pullRequest && (
+                <li>
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() => {
+                      close();
+                      filterBy({
+                        repository: actions.repository,
+                        pullRequest: actions.pullRequest,
+                        revision: null,
+                      });
+                    }}
+                  >
+                    Find this PR
+                  </button>
+                </li>
+              )}
+              {actions.revision && (
+                <li>
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() => {
+                      close();
+                      filterBy({
+                        repository: actions.repository,
+                        pullRequest: null,
+                        revision: actions.revision,
+                      });
+                    }}
+                  >
+                    Find this commit
+                  </button>
+                </li>
+              )}
+              {organize && (
+                <li>
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() => {
+                      close();
+                      organize(actions);
+                    }}
+                  >
+                    Manage collections
+                  </button>
+                </li>
+              )}
+            </ul>
+          </dialog>
+        )}
         {current && (
           <aside id={preview} className="attempt-preview" aria-label="Quick preview">
             <button type="button" className="jump" onClick={() => select(undefined)}>

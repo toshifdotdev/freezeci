@@ -101,7 +101,7 @@ async function disposed(origin: string) {
   assert.equal(result, 'ECONNREFUSED');
 }
 type Probe = 'before' | 'after' | 'controlBefore' | 'controlAfter';
-async function terminal(probe?: Probe, selection = id) {
+async function terminal(probe?: Probe, selection = id, history = false) {
   const command = [
     process.execPath,
     cli,
@@ -112,6 +112,7 @@ async function terminal(probe?: Probe, selection = id) {
     Id.parse(selection),
     '--project',
     profile,
+    ...(history ? ['--project-history', '--machine-summary', '--organize'] : []),
   ];
   assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
 
@@ -249,9 +250,10 @@ async function decision(
   t: Pty,
   p: Page,
   click: string,
-  action: 'pin' | 'cancel' | 'reconcile',
+  action: 'pin' | 'cancel' | 'reconcile' | 'organize',
   answer: 'deny' | 'approve',
   subject?: string,
+  expectedRevision?: string,
 ) {
   t.write('sessions');
   const session = Id.parse((await t.take(/Sessions ([0-9a-f-]{36})\r?\n/))[1]);
@@ -262,7 +264,7 @@ async function decision(
   await expect(panel).toContainText('Reference');
 
   const match = await t.take(
-    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
+    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile|organize) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
   );
   const operation = match[0].match(/Operation ([0-9a-f-]{36}) /)?.[1];
   assert(operation && Id.safeParse(operation).success);
@@ -285,13 +287,27 @@ async function decision(
   assert(summary.includes('Revision ' + revision + '\n'));
   assert(
     summary.includes(
-      action === 'pin'
-        ? 'Retain this synthetic original until explicitly unpinned.'
-        : action === 'cancel'
-          ? 'Stop only the queued pin ' + subject + ' before it starts.'
-          : 'Reconcile ' + subject + ' from the signed record without repeating the effect.',
+      action === 'organize'
+        ? 'Change private project organization only.'
+        : action === 'pin'
+          ? 'Retain this synthetic original until explicitly unpinned.'
+          : action === 'cancel'
+            ? 'Stop only the queued pin ' + subject + ' before it starts.'
+            : 'Reconcile ' + subject + ' from the signed record without repeating the effect.',
     ),
   );
+  if (action === 'organize') {
+    const body = summary.match(/receipts\.\n(\{[\s\S]*?\})\nDigest /)?.[1];
+    assert(body);
+    const change = dto.Change.parse(JSON.parse(body));
+    assert(change.kind === 'add' && change.name === 'Retry triage' && change.attempt === id);
+    assert.deepEqual(change, {
+      kind: 'add',
+      name: 'Retry triage',
+      attempt: id,
+      revision: expectedRevision,
+    });
+  }
   const expires = / · Expires ([0-9:.TZ-]+)\n/.exec(summary)?.[1];
   assert(
     expires &&
@@ -543,8 +559,8 @@ const started = performance.now();
 try {
   console.log('M182 phase live-scope');
   await principals();
-  const open = async (probe?: Probe, selection = id) => {
-    pty = await terminal(probe, selection);
+  const open = async (probe?: Probe, selection = id, history = false) => {
+    pty = await terminal(probe, selection, history);
     const t = pty;
     const context = await instance.newContext({ bypassCSP: false, serviceWorkers: 'block' });
     let opened = false;
@@ -858,6 +874,87 @@ try {
   }
   assert.deepEqual(await reads.list(), recordsBefore);
   assert.deepEqual(await lib.list(), baseline);
+  // Keep new project-history work out of the unchanged idle and timing samples.
+  // Verify the exact synthetic target and catalog revision before answering.
+  const scoped = await openDispatch(
+    options,
+    { project: profile, capture: id, history: true, organize: true },
+    {
+      success: () => {
+        throw Error('unexpected pin');
+      },
+      failure: () => {
+        throw Error('unexpected failure');
+      },
+    },
+  );
+  const prior = await scoped.saved((await reads.check()).revision, () => true);
+  assert.deepEqual(prior.collections, []);
+  try {
+    const host = await open(undefined, id, true);
+    try {
+      const { page, t } = host;
+      await button(page, 'Overview').click();
+      await expect(page.locator('.host')).toContainText('rounded down');
+      await expect(page.locator('.workspace')).toContainText('running at last receipt');
+      await expect(page.locator('.recent .attempt-row').first()).toBeVisible();
+      await button(page, 'Investigations').click();
+      const targetRow = page.locator('.discovery .attempt-row');
+      await expect(targetRow).toHaveCount(1);
+      await targetRow.click();
+      await button(page, 'Manage collections →').click();
+      await page.getByLabel('New collection', { exact: true }).fill('Retry triage');
+      // Search uses POST. Allow a normal lease refresh before the two
+      // deliberate writes. Never repeat a preview or submit on uncertainty.
+      await page.waitForResponse(
+        (r) =>
+          r.status() === 200 &&
+          r.request().method() === 'GET' &&
+          new URL(r.url()).pathname === '/local/v1/capabilities',
+      );
+      const operation = await decision(
+        t,
+        page,
+        'Review new collection',
+        'organize',
+        'approve',
+        undefined,
+        prior.revision,
+      );
+      await button(page, 'Submit approved change').click();
+      await expect(page.getByLabel('Selected operation')).toContainText('exit 0');
+      await parity(operation, 'complete', page);
+      await expect(page.locator('.activity')).not.toContainText('Retry triage');
+      await button(page, 'End session').click();
+      await expect(page.locator('.workspace')).toHaveCount(0);
+    } finally {
+      await host.close();
+    }
+    const current = await scoped.saved((await reads.check()).revision, () => true);
+    assert.notEqual(current.revision, prior.revision);
+    assert.deepEqual(current.collections, [{ name: 'Retry triage', size: 1 }]);
+    const reopened = await open(undefined, id, true);
+    try {
+      const { page } = reopened;
+      await button(page, 'Investigations').click();
+      await button(page, 'Collections').click();
+      await button(page, 'Retry triage · 1').click();
+      await expect(button(page, 'Remove collection filter')).toBeVisible();
+      await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+      await page.locator('.discovery .attempt-row').click();
+      await button(page, 'Open investigation').click();
+      await expect(page.locator('.component-list')).toContainText('Signature verified');
+      await expect(page.locator('.history-events')).toContainText('Signed manifest');
+      await button(page, 'End session').click();
+      await expect(page.locator('.workspace')).toHaveCount(0);
+    } finally {
+      await reopened.close();
+    }
+  } finally {
+    scoped.history?.close();
+  }
+  assert.deepEqual(await lib.list(), baseline);
+  console.log('M183 history', profile, 1, 1, 1);
 } finally {
   try {
     if (pty) await pty.finish();

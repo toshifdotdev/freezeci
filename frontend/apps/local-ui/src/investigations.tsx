@@ -464,26 +464,30 @@ export function Investigations({ api, request }: { api: Session; request: Propos
             Investigations
           </h1>
           <div className="history-tools">
-            <button
-              type="button"
-              aria-haspopup="dialog"
-              className="quiet-action"
-              disabled={!page}
-              onClick={() => present({ mode: 'views' })}
-            >
-              <Glyph name="search" />
-              Saved views
-            </button>
-            <button
-              type="button"
-              aria-haspopup="dialog"
-              className="quiet-action"
-              disabled={!page}
-              onClick={() => present({ mode: 'collections' })}
-            >
-              <Glyph name="receipt" />
-              Collections
-            </button>
+            {!filters && (
+              <>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  className="quiet-action"
+                  disabled={!page}
+                  onClick={() => present({ mode: 'views' })}
+                >
+                  <Glyph name="search" />
+                  Saved views
+                </button>
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  className="quiet-action"
+                  disabled={!page}
+                  onClick={() => present({ mode: 'collections' })}
+                >
+                  <Glyph name="receipt" />
+                  Collections
+                </button>
+              </>
+            )}
             <button type="button" className="jump" onClick={() => search(query)}>
               Refresh history
             </button>
@@ -514,6 +518,7 @@ export function Investigations({ api, request }: { api: Session; request: Propos
             expand(false);
           }}
           onKeyDown={(e) => {
+            if (e.target instanceof HTMLElement && e.target.closest('dialog[open]')) return;
             if (e.key === 'Escape' && filters) {
               e.preventDefault();
               closeFilters();
@@ -598,6 +603,26 @@ export function Investigations({ api, request }: { api: Session; request: Propos
           </div>
           <div className="history-grid" data-filters={filters}>
             <aside hidden={!filters} id="history-filters" aria-label="Filter results">
+              <div className="history-tools">
+                <button
+                  type="button"
+                  className="jump"
+                  aria-haspopup="dialog"
+                  disabled={!page}
+                  onClick={() => present({ mode: 'views' })}
+                >
+                  Saved views
+                </button>
+                <button
+                  type="button"
+                  className="jump"
+                  aria-haspopup="dialog"
+                  disabled={!page}
+                  onClick={() => present({ mode: 'collections' })}
+                >
+                  Collections
+                </button>
+              </div>
               {keys
                 .filter((k) => k !== 'term')
                 .map((k) => (

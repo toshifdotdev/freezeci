@@ -3556,3 +3556,102 @@
 .workspace .discovery .record-line > .history-tools {
   margin: 0;
 }
+
+.workspace .attempt-list[data-actions='true'] .attempt-head {
+  margin-inline-end: 2.75rem;
+}
+.workspace .attempt-list[data-actions='true'] li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 2.75rem;
+  align-items: center;
+}
+.workspace .attempt-list li .attempt-actions {
+  display: grid;
+  place-items: center;
+  min-height: 2.75rem;
+  width: 100%;
+  font-size: 0.85em;
+  letter-spacing: 0.1em;
+  padding: 0;
+  color: var(--secondary);
+  border-radius: 0.35rem;
+}
+.workspace .attempt-list li .attempt-actions:hover {
+  background: var(--tint);
+  color: var(--text);
+}
+
+.capture-path {
+  display: none;
+}
+@container investigation (min-width:58em) {
+  .workspace .capture-path {
+    display: block;
+    border-block: 1px solid var(--edge);
+    margin: 1rem 0 1.25rem;
+    background: var(--nav);
+    padding: 0.75rem;
+  }
+  .event-ruler {
+    display: grid;
+    grid-auto-columns: minmax(0, 1fr);
+    grid-auto-flow: column;
+    gap: 0.55rem;
+  }
+  .workspace .event-ruler button {
+    display: grid;
+    gap: 0.35em;
+    align-content: space-between;
+    justify-items: start;
+    text-align: start;
+    padding: 0.7em;
+    min-height: 3rem;
+    line-height: 1.4;
+    border-radius: 0.4rem;
+    color: var(--text);
+    border-bottom: 3px solid transparent;
+    font-size: 0.875em;
+    overflow-wrap: anywhere;
+  }
+  .workspace .event-ruler button:hover {
+    background: var(--surface);
+  }
+  .workspace .event-ruler button[aria-pressed='true'] {
+    background: var(--tint);
+    border-color: var(--ice);
+  }
+  .workspace .event-ruler time {
+    font: 0.92em var(--font-mono, monospace);
+    color: var(--secondary);
+  }
+  .workspace .capture-tracks {
+    margin-top: 0.6rem;
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) minmax(12em, 19em);
+    align-items: center;
+    gap: 0.55em 1em;
+    font-size: 0.875em;
+    color: var(--secondary);
+    padding: 0.75em;
+    border-block: 1px solid var(--edge);
+  }
+  .capture-tracks svg {
+    height: 1rem;
+    width: 100%;
+    overflow: visible;
+  }
+  .capture-tracks path {
+    stroke: currentColor;
+    stroke-width: 1.75;
+    vector-effect: non-scaling-stroke;
+    fill: none;
+  }
+  .capture-tracks :nth-child(n + 4) {
+    color: var(--ice);
+  }
+  .workspace .capture-path p {
+    margin: 0.75em 0.75em 0.25em;
+    font-size: 0.875em;
+    color: var(--secondary);
+  }
+}
