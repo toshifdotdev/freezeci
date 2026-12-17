@@ -195,7 +195,7 @@ async function order(n: 1 | 2) {
 }
 
 // Reuse the absolute path for byte comparison but never reuse a module cache.
-// The bounded fourth descriptor carries only the two locally compared identities.
+// Only the two identities and their fixed diagnostic hashes use the bounded fourth descriptor.
 function fresh(n: 1 | 2) {
   const child = spawnSync(process.execPath, [import.meta.filename, String(n)], {
     stdio: ['ignore', 'inherit', 'inherit', 'pipe'],
@@ -218,6 +218,19 @@ if (action === '1' || action === '2') {
   const control = await bindPair(process.cwd());
   const first = fresh(1);
   const second = fresh(2);
+  // A set bit marks a difference. The first seven bits distinguish the
+  // package, host, assets, notices, notice body, CSP and HTML. Each of CSS,
+  // JS, WOFF and WOFF2 adds three bits for paths, sizes and raw body hashes.
+  const mask = (a: string[], b: string[]) => {
+    for (const list of [a, b])
+      assert(
+        Array.isArray(list) && list.length === 19 && list.every((v) => /^[a-f0-9]{64}$/.test(v)),
+      );
+    return a.reduce((bits, v, i) => bits | (v === b[i] ? 0 : 1 << i), 0);
+  };
+  const drift = mask(first.fingerprints, second.fingerprints);
+  const comparison = mask(control.fingerprints, first.fingerprints);
+  console.log('M183 nested drift', drift, comparison);
   assert.deepEqual(first, second);
   for (const key of ['build', 'closure', 'lock', 'uiLock', 'contractManifest'])
     assert.deepEqual(control.header[key], first.header[key]);

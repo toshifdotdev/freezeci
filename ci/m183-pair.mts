@@ -72,6 +72,7 @@ export async function bindPair(source: string) {
       const data = file(path);
       hash.update(name + '\0' + data.length + '\0').update(data);
     }
+    const assets = snapshot(join(ui, 'apps/local-ui/out'), build, undefined, true);
     assert.deepEqual(header, {
       schema: 'freezeci.pair/1',
       build,
@@ -79,7 +80,7 @@ export async function bindPair(source: string) {
       lock: sha(file(join(source, 'pnpm-lock.yaml'))),
       uiLock: sha(file(join(ui, 'pnpm-lock.yaml'))),
       contractManifest: sha(file(join(contracts, 'package.json'))),
-      assetManifest: snapshot(join(ui, 'apps/local-ui/out'), build, undefined, true).digest,
+      assetManifest: assets.digest,
     });
     // All changes below are confined to the disposable installation. Neither
     // the authentic pack nor its loader and compiled anchor can be rewritten.
@@ -97,7 +98,28 @@ export async function bindPair(source: string) {
       assert.equal(typeof installed(), 'function');
     }
     console.log('M183 nested pair 1 5');
-    return { header, anchor };
+    // Diagnostic fingerprints stay on the private pipe. Always compare the
+    // original anchor and full header, including every content hash.
+    const routes = Object.keys(assets.manifest.entries).sort();
+    const fingerprints = [
+      ...['package.json', 'host.mjs', 'assets.json', 'NOTICES.txt'].map((name) =>
+        sha(file(join(api, name))),
+      ),
+      sha(rest),
+      sha(assets.manifest.csp),
+      sha(assets.read('/')!.body),
+    ];
+    for (const kind of ['css', 'js', 'woff', 'woff2']) {
+      const paths = routes.filter((route) => assets.manifest.entries[route].kind === kind);
+      const sizes = paths.map((route) => assets.manifest.entries[route].size).sort();
+      const bodies = paths.map((route) => assets.manifest.entries[route].sha256).sort();
+      fingerprints.push(
+        sha(JSON.stringify(paths)),
+        sha(JSON.stringify(sizes)),
+        sha(JSON.stringify(bodies)),
+      );
+    }
+    return { header, anchor, fingerprints };
   } finally {
     const after = lstatSync(dir);
     assert(after.isDirectory() && realpathSync(dir) === dir);

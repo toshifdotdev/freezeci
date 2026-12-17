@@ -74,7 +74,7 @@ for (const source of lines) {
   if (line.length > 1024) continue;
   if (
     label === 'nested' &&
-    /^M183 nested (?:client|order|pair|stage|verified)(?: \d{1,6}){2,3}$/.test(line)
+    /^M183 nested (?:client|order|pair|stage|verified|drift)(?: \d{1,6}){2,3}$/.test(line)
   )
     counters.push(line);
   if (label === 'notices' && /^M183 license(?: \d{1,5}){8}$/.test(line)) counters.push(line);
@@ -271,6 +271,7 @@ try {
         once(new RegExp('^M183 license ' + id + ' '));
     }
     if (label === 'nested') {
+      once(/^M183 nested drift 0 \d{1,6}$/);
       once(/^M183 nested verified 2 1 0$/);
       once(/^M183 nested client /, 3);
       once(/^M183 nested pair 1 5$/, 3);
