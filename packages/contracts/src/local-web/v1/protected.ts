@@ -222,10 +222,10 @@ const Checkpoints = Projects.extend({
         handle: id,
         number: z.int().min(1).max(20),
         label: checkpointLabel,
-        generation: z.int().positive(),
+        generation: z.int().min(1),
         revision: z.int().nonnegative(),
         created: clock,
-        bytes: z.int().positive(),
+        bytes: z.int().min(1),
         mode: z.enum(['full', 'database-only']),
         replacement: z.boolean(),
         parent: z.int().min(1).max(20).nullable(),
@@ -245,7 +245,7 @@ const Environments = Projects.extend({
         handle: id,
         number: z.int().min(1).max(20),
         mode: z.enum(['full', 'database-only']),
-        generation: z.int().positive(),
+        generation: z.int().min(1),
         revision: z.int().nonnegative(),
         phase: z.enum([
           'creating',
@@ -266,7 +266,7 @@ const Environments = Projects.extend({
         editDatabase: z.boolean(),
         lastEdit: z
           .strictObject({
-            revision: z.int().positive(),
+            revision: z.int().min(1),
             kind: z.enum(['insert', 'update', 'delete']),
             outcome: z.enum(['committed', 'rolled-back']),
             at: clock,
@@ -275,7 +275,7 @@ const Environments = Projects.extend({
         reviewDatabase: z.boolean(),
         reviewFacts: z.boolean(),
         origin: z.enum(['checkpoint', 'working-copy', 'original']),
-        fromGeneration: z.int().positive().nullable(),
+        fromGeneration: z.int().min(1).nullable(),
         lastAction: z.enum([
           'restore',
           'stop',
@@ -369,7 +369,7 @@ const Storage = Projects.extend({
 const StorageSelection = z.strictObject({ target: token, epoch: token });
 const Dependencies = Projects.extend({
   reviewAt: clock,
-  days: z.int().positive(),
+  days: z.int().min(1),
   eligible: z.boolean(),
   pinned: z.boolean(),
   active: byteCount,
@@ -474,7 +474,7 @@ const RunHistory = Projects.extend({
   contrast: z.enum(['supported', 'contradicted']).nullable(),
   operation: id,
   handle: id,
-  generation: z.int().positive(),
+  generation: z.int().min(1),
   revision: z.int().nonnegative(),
   more: z.boolean(),
   otherFindings: z.boolean(),
@@ -482,7 +482,7 @@ const RunHistory = Projects.extend({
     .array(
       z.strictObject({
         at: clock,
-        generation: z.int().positive(),
+        generation: z.int().min(1),
         revision: z.int().nonnegative(),
         from: z.enum(['captured', 'clean']),
         changed: z.boolean(),
@@ -533,7 +533,7 @@ const RunHistory = Projects.extend({
 });
 const ServiceEvents = Projects.extend({
   operation: id,
-  generation: z.int().positive(),
+  generation: z.int().min(1),
   revision: z.int().nonnegative(),
   at: clock.nullable(),
   events: z
@@ -600,7 +600,7 @@ const ComparisonResult = Projects.extend({
 });
 const FactResult = Projects.extend({
   operation: id,
-  generation: z.int().positive(),
+  generation: z.int().min(1),
   revision: z.int().nonnegative(),
   row: z.union([
     z.strictObject({
@@ -619,7 +619,7 @@ const FactResult = Projects.extend({
 });
 const selectedCopy = {
   handle: id,
-  generation: z.int().positive(),
+  generation: z.int().min(1),
   revision: z.int().nonnegative(),
 };
 const DatabaseQuery = z.strictObject({
@@ -755,7 +755,7 @@ const Intent = z.union([
     target: token,
     epoch: token,
     handle: id,
-    generation: z.int().positive(),
+    generation: z.int().min(1),
     revision: z.int().nonnegative(),
   }),
   z.strictObject({
@@ -769,7 +769,7 @@ const Intent = z.union([
     target: token,
     epoch: token,
     handle: id,
-    generation: z.int().positive(),
+    generation: z.int().min(1),
     revision: z.int().nonnegative(),
   }),
   z.strictObject({ action: z.literal('organize'), target: token, epoch: token, change: Change }),
