@@ -106,18 +106,35 @@ const initial = {
   reduced: false,
 };
 type Settings = typeof initial;
-type Sample = { settings: Settings; story: Story };
+const evidenceLayers = ['Application image', 'Database snapshot'] as const;
+type ExampleState = {
+  layer: (typeof evidenceLayers)[number];
+  illustrated: boolean;
+  size: 16 | 24 | 48;
+  mono: boolean;
+};
+const defaults: ExampleState = {
+  layer: 'Application image',
+  illustrated: true,
+  size: 24,
+  mono: false,
+};
+type Sample = { settings: Settings; story: Story; state: ExampleState };
+type Interaction = {
+  model: ExampleState;
+  change?: (value: ExampleState) => void;
+};
 
-function Layers({ verified }: { verified: boolean }) {
-  const [layer, choose] = useState('Application image');
-  const [illustrated, illustrate] = useState(true);
+function Layers({ verified, model, change }: Interaction & { verified: boolean }) {
+  const { layer, illustrated } = model;
   return (
     <section className="g-layers" aria-label="Evidence layers">
       <button
         className="jump"
         type="button"
         aria-pressed={!illustrated}
-        onClick={() => illustrate(!illustrated)}
+        disabled={!change}
+        onClick={() => change?.({ ...model, illustrated: !illustrated })}
       >
         Text only
       </button>
@@ -146,13 +163,14 @@ function Layers({ verified }: { verified: boolean }) {
         </svg>
       )}
       <div className="g-inline">
-        {['Application image', 'Database snapshot'].map((name) => (
+        {evidenceLayers.map((name) => (
           <button
             type="button"
             key={name}
             className="quiet-action"
             aria-pressed={layer === name}
-            onClick={() => choose(name)}
+            disabled={!change}
+            onClick={() => change?.({ ...model, layer: name })}
           >
             {name}
           </button>
@@ -186,9 +204,8 @@ const symbols = [
   ['Read-only original', 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3m-4 4v3'],
 ] as const;
 
-function SymbolKey() {
-  const [size, resize] = useState<16 | 24 | 48>(24);
-  const [mono, monochrome] = useState(false);
+function SymbolKey({ model, change }: Interaction) {
+  const { size, mono } = model;
   return (
     <div className="g-symbols" data-mono={mono}>
       <div className="g-inline" role="group" aria-label="Symbol size">
@@ -198,7 +215,8 @@ function SymbolKey() {
             type="button"
             aria-pressed={size === n}
             className="quiet-action"
-            onClick={() => resize(n)}
+            disabled={!change}
+            onClick={() => change?.({ ...model, size: n })}
           >
             {n} px
           </button>
@@ -208,7 +226,8 @@ function SymbolKey() {
         <input
           type="checkbox"
           checked={mono}
-          onChange={(event) => monochrome(event.target.checked)}
+          disabled={!change}
+          onChange={(event) => change?.({ ...model, mono: event.target.checked })}
         />{' '}
         Monochrome
       </label>
@@ -241,12 +260,20 @@ function SymbolKey() {
   );
 }
 
-function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
+function Preview({ sample, change }: { sample: Sample; change?: (value: ExampleState) => void }) {
+  const pinned = !change;
+  const interaction: Interaction = change
+    ? { model: sample.state, change }
+    : { model: sample.state };
   const { settings, story } = sample;
   const [title, state, message, ...lines] = story;
   const feedback = ['Conflict', 'Recovery', 'Denied', 'Success'].includes(state);
   return (
-    <section className="paired g-sample" data-palette={settings.theme}>
+    <section
+      className="paired g-sample"
+      aria-label={pinned ? 'Pinned reference' : 'Live example'}
+      data-palette={settings.theme}
+    >
       <div
         className="workspace"
         data-text={settings.large ? 125 : 100}
@@ -263,10 +290,10 @@ function Preview({ sample, pinned }: { sample: Sample; pinned: boolean }) {
           <Glyph name={state === 'Success' ? 'check' : state === 'Denied' ? 'cancel' : 'receipt'} />
           {state}
         </strong>
-        {title === 'Saved evidence' && <Layers verified={state === 'Verified'} />}
+        {title === 'Saved evidence' && <Layers verified={state === 'Verified'} {...interaction} />}
         <div lang={title === 'Long labels' ? 'de' : 'en'}>
           {title === 'Product symbols' ? (
-            <SymbolKey />
+            <SymbolKey {...interaction} />
           ) : state === 'Empty' || state === 'Filtered' || state === 'Disconnected' ? (
             <Notice
               art={state === 'Empty' ? 'empty' : state === 'Filtered' ? 'filtered' : 'disconnected'}
@@ -472,8 +499,10 @@ export default function Gallery() {
   const [expanded, expand] = useState(false);
   const [width, resize] = useState(1120);
   const [reference, pin] = useState<Sample | null>(null);
+  const [example, update] = useState(defaults);
   const [query, search] = useState('');
   const [searching, showSearch] = useState(false);
+  const finder = useRef<HTMLElement>(null);
   const [filter, filterBy] = useState('All states');
   const [selection, select] = useState<Story>(stories[0]);
   const [node, pick] = useState('');
@@ -576,6 +605,7 @@ export default function Gallery() {
                 configure(initial);
                 resize(1120);
                 pin(null);
+                update(defaults);
                 replay(0);
               }}
             >
@@ -602,7 +632,7 @@ export default function Gallery() {
             <p id="g-reason">A pin already awaits review.</p>
             {expanded && <NameField />}
           </section>
-          <section>
+          <section ref={finder}>
             <h2>Find an example</h2>
             <Button
               className="quiet-action"
@@ -656,11 +686,30 @@ export default function Gallery() {
           <Button
             className="quiet-action"
             isDisabled={!story && !reference}
-            onPress={() => pin(reference || !story ? null : { settings, story })}
+            onPress={() => {
+              if (reference && !story)
+                finder.current?.querySelector<HTMLInputElement>('input[type=search]')?.focus();
+              pin(reference || !story ? null : { settings, story, state: example });
+            }}
           >
             <Glyph name="pin" />
             {reference ? 'Remove reference' : 'Pin reference'}
           </Button>
+          {reference && (
+            <Button
+              className="quiet-action"
+              onPress={() => {
+                configure(reference.settings);
+                update(reference.state);
+                select(reference.story);
+                search('');
+                filterBy('All states');
+                replay(0);
+              }}
+            >
+              Match reference
+            </Button>
+          )}
           <Button
             className="quiet-action"
             isDisabled={!story}
@@ -691,8 +740,14 @@ export default function Gallery() {
           </Button>
           {paused && <p>Motion is paused by the device or preview settings.</p>}
         </div>
+        {reference && (
+          <p className="g-pinned" aria-live="polite">
+            Reference locked · {reference.story[0]} · {reference.story[1]}. Changes apply to the
+            preview only.
+          </p>
+        )}
         <div ref={canvases} className="g-previews" data-width={width} data-compare={!!reference}>
-          {reference && <Preview sample={reference} pinned />}
+          {reference && <Preview sample={reference} />}
           <div
             className="g-live"
             data-replay={!!frame && !paused}
@@ -705,7 +760,7 @@ export default function Gallery() {
             }}
           >
             {story ? (
-              <Preview sample={{ settings, story }} pinned={false} />
+              <Preview sample={{ settings, story, state: example }} change={update} />
             ) : (
               <p>Clear the search or choose another state to see a preview.</p>
             )}

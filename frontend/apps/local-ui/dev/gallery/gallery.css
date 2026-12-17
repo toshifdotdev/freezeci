@@ -384,3 +384,13 @@
   gap: 0.5em;
   min-height: 2.75rem;
 }
+
+.g-shell .g-pinned {
+  margin-top: 1rem;
+  padding-inline-start: 0.75rem;
+  color: var(--secondary);
+  border-inline-start: 3px solid var(--ice);
+}
+.g-shell .g-sample button:disabled {
+  cursor: default;
+}

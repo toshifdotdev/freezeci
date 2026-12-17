@@ -28,6 +28,8 @@ const disabledReasons = {
   unavailable: 'Select an eligible operation first.',
 };
 
+const section = (choice: Choice) => (choice.purpose === 'review' ? 'Review requests' : 'Go to');
+
 export function CommandDrawer({
   entries,
   go,
@@ -51,17 +53,23 @@ export function CommandDrawer({
   const [opened, setOpen] = useState(false);
   const [query, search] = useState('');
   const [position, move] = useState(0);
-  const list = entries.filter((e) =>
-    (labels[e.id] + ' ' + e.help + ' ' + terms[e.id] + ' ' + project)
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  );
+  const words = query.toLowerCase().trim().split(/\s+/);
+  const list = entries.filter((e) => {
+    const haystack = [labels[e.id], e.help, terms[e.id], section(e), project]
+      .join(' ')
+      .toLowerCase();
+    return words.every((word) => haystack.includes(word));
+  });
   const active = list[position] ?? list[0];
   const reason = (e: Choice) => blocked || (!e.enabled ? disabledReasons[e.reason] : '');
   function open() {
     if (!dialog.current || dialog.current.open || dialog.current.closest('[hidden]')) return;
+    // A native close event may still be queued after a rapid reopen.
+    search('');
+    move(0);
     setOpen(true);
     dialog.current.showModal();
+    input.current?.focus();
   }
   useLayoutEffect(() => {
     if (opened) input.current?.focus();
@@ -109,7 +117,8 @@ export function CommandDrawer({
         aria-labelledby="command-title"
         className="command-drawer"
         ref={dialog}
-        onClose={() => {
+        onClose={(e) => {
+          if (e.currentTarget.open) return;
           setOpen(false);
           search('');
           move(0);
@@ -146,7 +155,10 @@ export function CommandDrawer({
               }}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || !active) return;
-                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                if (!query && (e.key === 'Home' || e.key === 'End')) {
+                  e.preventDefault();
+                  move(e.key === 'Home' ? 0 : list.length - 1);
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
                   e.preventDefault();
                   move(
                     (list.indexOf(active) + (e.key === 'ArrowDown' ? 1 : -1) + list.length) %
@@ -167,27 +179,39 @@ export function CommandDrawer({
           {location}
         </p>
         <div role="listbox" id="command-list" aria-label="Local commands">
-          {list.map((e, i) => (
-            <div
-              key={e.id}
-              id={'cmd-' + e.id}
-              role="option"
-              aria-selected={active === e}
-              aria-disabled={!!reason(e)}
-              aria-describedby={active === e ? 'cmd-help' : undefined}
-              onPointerMove={() => {
-                if (position !== i) move(i);
-              }}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={() => choose(e)}
-            >
-              <Glyph name={e.id} />
-              {labels[e.id]}
-              <small>
-                {reason(e) ? 'Unavailable' : e.purpose === 'review' ? 'Preview' : 'Open'}
-              </small>
-            </div>
-          ))}
+          {(['Go to', 'Review requests'] as const).map((label) => {
+            const group = list.filter((e) => section(e) === label);
+            if (!group.length) return null;
+            return (
+              <div role="group" key={label} aria-label={label}>
+                <div aria-hidden="true" className="command-category">
+                  {label}
+                </div>
+                {group.map((e) => (
+                  <div
+                    key={e.id}
+                    id={'cmd-' + e.id}
+                    role="option"
+                    aria-selected={active === e}
+                    aria-disabled={!!reason(e)}
+                    aria-describedby={active === e ? 'cmd-help' : undefined}
+                    onPointerMove={() => {
+                      const index = list.indexOf(e);
+                      if (position !== index) move(index);
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => choose(e)}
+                  >
+                    <Glyph name={e.id} />
+                    {labels[e.id]}
+                    <small>
+                      {reason(e) ? 'Unavailable' : e.purpose === 'review' ? 'Preview' : 'Open'}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            );
+          })}
         </div>
         <section className="command-detail" aria-label="Command details">
           {active && <strong>{labels[active.id]}</strong>}

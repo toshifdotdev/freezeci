@@ -556,7 +556,37 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       const summary = editor.locator('.display-summary');
       if (width === 1440) {
         await expect(summary).toHaveCSS('position', 'sticky');
-        await expect(summary).toBeInViewport({ ratio: 1 });
+        // Check every edge and hit-test the painted bar. Fractional CSS
+        // dimensions can round differently in an intersection ratio.
+        await expect(summary).toBeVisible();
+        const box = await summary.boundingBox();
+        assert(box && box.width > 0 && box.height > 0);
+        assert(box.x >= 0 && box.y >= 0);
+        assert(box.x + box.width <= width && box.y + box.height <= height);
+        assert(
+          await summary.evaluate((el) => {
+            const rect = el.getBoundingClientRect();
+            return [rect.left + 2, rect.right - 2].every((x) =>
+              [rect.top + 2, rect.bottom - 2].every((y) =>
+                el.contains(document.elementFromPoint(x, y)),
+              ),
+            );
+          }),
+        );
+        const reviewTitle = editor.getByRole('heading', { name: 'Review display changes' });
+        await expect(reviewTitle).toBeFocused();
+        const heading = await reviewTitle.boundingBox();
+        assert(heading && heading.y >= box.y + box.height && heading.y + heading.height <= height);
+        for (const control of [settingsSearch, action('1 unsaved change')]) {
+          assert(
+            await control.evaluate((el) => {
+              const rect = el.getBoundingClientRect();
+              return el.contains(
+                document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2),
+              );
+            }),
+          );
+        }
       } else {
         await expect(summary).toHaveCSS('position', 'static');
       }

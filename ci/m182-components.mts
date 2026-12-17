@@ -381,6 +381,35 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await trigger.click();
           await expect(keyboard).not.toBeChecked();
           await keyboard.check();
+          const commandList = page.getByRole('listbox', { name: 'Local commands' });
+          for (const name of ['Go to', 'Review requests']) {
+            await expect(
+              commandList.getByRole('group', { name, exact: true }).getByRole('option'),
+            ).toHaveCount(3);
+          }
+          await search.press('End');
+          await expect(search).toHaveAttribute('aria-activedescendant', 'cmd-reconcile');
+          await search.press('Home');
+          await expect(search).toHaveAttribute('aria-activedescendant', 'cmd-overview');
+          await search.fill('review requests');
+          await expect(commandList.getByRole('option')).toHaveCount(3);
+          await search.fill('history checkout');
+          await expect(commandList.getByRole('option')).toHaveCount(1);
+          await expect(search).toHaveAttribute('aria-activedescendant', 'cmd-activity');
+          await search.press('Home');
+          await expect(search).toHaveValue('history checkout');
+          assert.equal(await search.evaluate((el) => (el as HTMLInputElement).selectionStart), 0);
+          await page.locator('dialog[open]').evaluate(
+            (el) =>
+              new Promise<void>((resolve) => {
+                el.addEventListener('close', () => resolve(), { once: true });
+                (el as HTMLDialogElement).close();
+                document.querySelector<HTMLButtonElement>('.open-commands')!.click();
+              }),
+          );
+          await expect(search).toHaveValue('');
+          await expect(search).toBeFocused();
+          await expect(search).toHaveAttribute('aria-activedescendant', 'cmd-overview');
           await search.fill('missing');
           await expect(page.getByText(/No matching commands/)).toBeVisible();
           await expect(page.locator('.command-drawer footer')).not.toContainText('Enter');

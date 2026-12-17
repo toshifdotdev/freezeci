@@ -59,6 +59,27 @@ export async function inspectGallery(page: Page) {
   await expect(key).toHaveAttribute('data-mono', 'true');
   await key.getByRole('button', { name: '48 px' }).click();
   await expect(key.locator('svg[width="48"]')).toHaveCount(6);
+  const pin = page.getByRole('button', { name: 'Pin reference' });
+  const unpin = page.getByRole('button', { name: 'Remove reference' });
+  const frozen = page.getByRole('region', { name: 'Pinned reference' });
+  await pin.click();
+  await expect(frozen.getByRole('checkbox')).toBeChecked();
+  await expect(frozen.getByRole('checkbox')).toBeDisabled();
+  await key.getByRole('button', { name: '16 px' }).click();
+  await expect(frozen.locator('.g-symbols svg[width="48"]')).toHaveCount(6);
+  await expect(key.locator('svg[width="16"]')).toHaveCount(6);
+  await key.getByRole('checkbox').uncheck();
+  await search.fill('disconnected');
+  await expect(key).toHaveCount(0);
+  await page.getByRole('button', { name: 'Match reference' }).click();
+  await expect(key.locator('svg[width="48"]')).toHaveCount(6);
+  await expect(search).toHaveValue('');
+  await expect(key.getByRole('checkbox')).toBeChecked();
+  await page.getByRole('button', { name: 'Reset display' }).click();
+  await expect(key.getByRole('checkbox')).not.toBeChecked();
+  await expect(key.locator('svg[width="24"]')).toHaveCount(6);
+  await expect(page.locator('.g-previews')).toHaveAttribute('data-width', '1120');
+  await expect(frozen).toHaveCount(0);
   await search.fill('Saved evidence');
   await expect(key).toHaveCount(0);
   const scene = page.locator('.g-live');
@@ -84,10 +105,34 @@ export async function inspectGallery(page: Page) {
   await expect(textOnly).toBeFocused();
   await expect(scene.locator('.g-layers svg')).toHaveCount(0);
   await expect(scene).toContainText('3.9 MiB');
+  await pin.click();
+  await scene.getByRole('button', { name: 'Application image' }).click();
+  await expect(scene).toContainText('76.6 MiB');
+  await expect(frozen).toContainText('3.9 MiB');
+  await expect(frozen.getByRole('button', { name: 'Text only' })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  );
+  await expect(frozen.getByRole('button', { name: 'Database snapshot' })).toBeDisabled();
+  await textOnly.click();
+  await expect(scene.locator('.g-layers svg')).toHaveCount(1);
+  await page.getByRole('button', { name: 'Match reference' }).click();
+  await expect(scene.locator('.g-layers svg')).toHaveCount(0);
+  await expect(scene).toContainText('3.9 MiB');
+  await unpin.click();
+  await search.fill('Saved evidence');
   await page.getByLabel('Matching examples').selectOption('1');
   await expect(scene).toContainText('Copy status unknown');
   await expect(scene.getByRole('progressbar')).toHaveAttribute('value', '1');
   await expect(scene.getByRole('progressbar')).toHaveAttribute('max', '3');
   await expect(scene.locator('.g-copy')).toHaveCount(0);
+  await pin.click();
+  await search.fill('unmatched search');
+  await unpin.press('Enter');
+  await expect(search).toBeFocused();
+  await expect(pin).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Inspect example' })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Match reference' })).toHaveCount(0);
+  await expect(frozen).toHaveCount(0);
   assert.equal(await page.locator('html').getAttribute('data-fault'), null);
 }
