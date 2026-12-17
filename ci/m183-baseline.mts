@@ -79,6 +79,12 @@ assert.deepEqual(
 assert.equal(job.steps[0].with['persist-credentials'], false);
 assert.equal(job.steps[2].with['package-manager-cache'], false);
 const steps = job.steps;
+const gate = steps.find((s: { id?: string }) => s.id === 'gate');
+assert.equal(
+  gate.if,
+  "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI') && steps.seal.outcome == 'success' }}",
+);
+assert.match(gate.run, /metadata inventory '\/actions\/artifacts\?per_page=1'/);
 const send = steps.find((s: { id?: string }) => s.id === 'send');
 assert.equal(
   steps.filter((s: { uses?: string }) => s.uses?.startsWith('actions/upload-artifact@')).length,

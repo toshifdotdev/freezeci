@@ -294,7 +294,7 @@ jobs:
         run: bash ci/m182-clean.sh
       - name: Verify public main and review archive inventory
         id: gate
-        if: ${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.seal.outcome == 'success' }}
+        if: ${{ success() && inputs.tier == 'review' && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI') && steps.seal.outcome == 'success' }}
         env:
           STAGE_ID: ${{ steps.reserve.outputs.identity }}
           ARCHIVE_DIGEST: ${{ steps.seal.outputs.digest }}
@@ -305,15 +305,33 @@ jobs:
           set -euo pipefail
           exec 2>/dev/null
           test "$TIER" = review
-          test "$DELIVERY" = PUBLIC-SYNTHETIC-UI
+          [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SYNTHETIC-UI ]]
           api=https://api.github.com/repos/toshifdotdev/freezeci
+          # Keep a failed GET distinct from a missing or mismatched JSON field.
+          # Retry only transient read errors. Never retry an upload.
           metadata() {
-            /usr/bin/curl -q --silent --fail --proto '=https' --max-time 18 \
-              --max-filesize 1048576 -H 'Cache-Control: no-cache' "$api$1"
+            local name="$1" path="$2" filter="$3" response code attempt rc
+            for attempt in 1 2; do
+              rc=0
+              response=$(/usr/bin/curl -q --silent --proto '=https' --max-time 14 \
+                --max-filesize 1048576 -H 'Cache-Control: no-cache' \
+                --write-out '%{http_code}' "$api$path") || rc=$?
+              code=${response: -3}
+              [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
+              echo "M183 frames metadata $name attempt $attempt http $code curl $rc"
+              if [[ "$rc" = 0 && "$code" = 200 ]]; then
+                jq -se --arg rev "$GITHUB_SHA" "length==1 and (.[0] | ($filter))" \
+                  <<< "${response%???}" >/dev/null
+                return
+              fi
+              [[ "$attempt" = 1 && ( "$code" =~ ^50[0234]$ || "$rc" =~ ^(6|7|28|52|56)$ ) ]] || return 1
+              sleep 2
+            done
+            return 1
           }
-          metadata '' | jq -e '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"' >/dev/null
-          metadata '/git/ref/heads/main' | jq -e --arg rev "$GITHUB_SHA" '.object.sha==$rev' >/dev/null
-          metadata '/actions/artifacts?per_page=1' | jq -e '.total_count==0 and .artifacts==[]' >/dev/null
+          metadata repository '' '.id==1494777878 and .owner.id==222249489 and .private==false and .default_branch=="main"'
+          metadata revision '/git/ref/heads/main' '.object.sha==$rev'
+          metadata inventory '/actions/artifacts?per_page=1' '.total_count==0 and .artifacts==[]'
           stage="$RUNNER_TEMP/m183-$GITHUB_RUN_ID-1"
           test "$(realpath -e "$stage")" = "$stage"
           test "$(stat -c '%d:%i' "$stage")" = "$STAGE_ID"
@@ -330,7 +348,7 @@ jobs:
           [[ "$ARCHIVE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           test "$(sha256sum "$file" | cut -d' ' -f1)" = "$ARCHIVE_DIGEST"
           chmod 500 "$stage"
-          echo 'M183 frames outbound files 1 entries 57'
+          echo 'M183 frames verified files 1 entries 57'
       - name: Send the verified synthetic UI views
         if: ${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}
         id: send
