@@ -7,6 +7,7 @@ import { resolve } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { build as bundle } from 'esbuild';
 import { chromium, expect, type BrowserContext } from '@playwright/test';
+import { exerciseScreens } from './m183-component-screens.mts';
 
 export async function exercise(sources: Map<string, string>, counter: string) {
   assert(
@@ -79,7 +80,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
     } finally {
       await isolated.close();
     }
-    for (const paired of [true, false]) {
+    for (const mode of ['paired', 'compatibility', 'screens'] as const) {
+      const paired = mode !== 'compatibility';
+      const screens = mode === 'screens';
       const code = await bundle({
         stdin: {
           contents:
@@ -112,6 +115,10 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             name: 'measured-browser',
             setup(build) {
               build.onLoad({ filter: /\.[tj]sx?$/ }, ({ path }) => {
+                // Instrument the same application as the protected case. Only
+                // this second pass substitutes an uninstrumented, synthetic port.
+                if (screens && path === resolve('frontend/apps/local-ui/src/client.ts'))
+                  return { contents: readFileSync('ci/m183-owner-port.mts', 'utf8'), loader: 'ts' };
                 const generated = resolve('frontend/packages/contracts/dist') + '/';
                 if (path.startsWith(generated)) {
                   const leaf = path.slice(generated.length);
@@ -137,6 +144,12 @@ export async function exercise(sources: Map<string, string>, counter: string) {
       });
       const script = code.outputFiles[0]!.text;
       assert(script.includes(counter) && !script.includes('write.mjs'));
+      if (screens) {
+        assert(script.includes('2026-12-17T10:42:00Z') && !script.includes('X-Freezeci-Proof'));
+        for (const id of await exerciseScreens(browser, production, script, style))
+          observed.add(id);
+        continue;
+      }
       const created = Date.now() - 51;
       const fixture = sample(
         Array.from({ length: 51 }, (_, index) => {

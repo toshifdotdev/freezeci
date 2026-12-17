@@ -113,6 +113,18 @@ for (const source of lines) {
     )
   )
     counters.push(line);
+  if (
+    (label === 'coverage' || label === 'controls') &&
+    /^M182 phase screen-(?:setup|history|detail|evidence|restore|config|checkpoint|copies|workbench|database|logs|runner|storage|diagnostic|settings)-[01]$/.test(
+      line,
+    )
+  )
+    notes.add(line);
+  if (
+    (label === 'coverage' || label === 'controls') &&
+    line === 'M183 measured screens 15 gestures 30'
+  )
+    counters.push(line);
   if (line.startsWith('M183 history ') && label !== 'live') continue;
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
   if (line.startsWith('M182 native ') && label !== 'native') continue;
@@ -182,7 +194,16 @@ function tests(discovery = false) {
     if (rc === '0') {
       assert.equal(file.status, 'passed');
       assert(file.assertionResults.length > 0);
-      if (manifest.exact[name]) assert.equal(file.assertionResults.length, manifest.exact[name]);
+      if (manifest.exact[name]) {
+        const expected = manifest.exact[name];
+        const actual = file.assertionResults.length;
+        if (actual !== expected && Number.isSafeInteger(actual) && actual > 0 && actual <= 99999) {
+          const ordinal = manifest.files.indexOf(name) + 1;
+          if (ordinal > 0 && ordinal <= 999)
+            console.log('M182 diagnostic test count', ordinal, expected, actual);
+        }
+        assert.equal(actual, expected);
+      }
     }
   }
   console.log('M182 tests', old, fresh, failures, found.size, Number(data.numPassedTestSuites));
@@ -257,6 +278,7 @@ try {
       once(/^M183 nested order 2 12 378$/);
     }
     if (label === 'controls') {
+      once(/^M183 measured screens 15 gestures 30$/);
       once(/^M183 controls hooks /);
       once(/^M183 controls ui /);
     }
@@ -390,6 +412,7 @@ try {
       once(/^M182 coverage sdk /);
       once(/^M182 coverage suite /);
       once(/^M182 coverage host /);
+      if (process.env.FREEZECI_M182_TIER !== 'fast') once(/^M183 measured screens 15 gestures 30$/);
       once(/^M182 coverage components /);
       if (process.env.FREEZECI_M182_TIER !== 'fast')
         for (const tag of [
