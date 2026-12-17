@@ -4,11 +4,14 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { dirname, resolve, join } from 'node:path';
 import { isBuiltin } from 'node:module';
+import { tmpdir } from 'node:os';
 import {
   existsSync,
   lstatSync,
+  mkdtempSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
   readdirSync,
 } from 'node:fs';
@@ -153,11 +156,46 @@ for (const [name, content] of [
   ['NOTICES.txt', noticeBody],
 ] as const)
   writeFileSync(join(root, name), content, { flag: 'wx', mode: 0o600 });
-execFileSync('pnpm', ['pack', '--pack-destination', dir], {
-  cwd: root,
-  stdio: 'pipe',
-  env: { ...process.env, npm_config_ignore_scripts: 'true' },
+// The executable host is self-contained. Keep workspace dependency rewrites
+// out of the authenticated runtime manifest, without changing the source
+// package or normalizing a single byte after packing.
+const runtime = {
+  name: '@freezeci/local-api',
+  version: '0.1.0-m1.8.2',
+  private: true,
+  type: 'module',
+  files: ['host.mjs', 'assets.json', 'NOTICES.txt'],
+};
+assert.deepEqual(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')), {
+  ...runtime,
+  devDependencies: {
+    '@freezeci/contracts': 'workspace:*',
+    '@freezeci/local': 'workspace:*',
+    '@types/express': '5.0.6',
+    express: '5.3.0',
+  },
 });
+const staging = mkdtempSync(join(tmpdir(), 'companion-pack-'));
+const owned = lstatSync(staging);
+assert(owned.isDirectory() && owned.uid === process.getuid!() && (owned.mode & 0o777) === 0o700);
+assert.equal(realpathSync(staging), staging);
+try {
+  const options = { flag: 'wx', mode: 0o600 } as const;
+  writeFileSync(join(staging, 'package.json'), JSON.stringify(runtime, null, 2) + '\n', options);
+  for (const member of runtime.files)
+    writeFileSync(join(staging, member), readFileSync(join(root, member)), options);
+  execFileSync('pnpm', ['pack', '--pack-destination', dir], {
+    cwd: staging,
+    stdio: 'pipe',
+    env: { ...process.env, npm_config_ignore_scripts: 'true' },
+  });
+} finally {
+  const after = lstatSync(staging);
+  assert(after.isDirectory() && after.dev === owned.dev && after.ino === owned.ino);
+  assert.equal(realpathSync(staging), staging);
+  rmSync(staging, { recursive: true });
+  assert(!existsSync(staging));
+}
 const tar = join(dir, 'freezeci-local-api-0.1.0-m1.8.2.tgz');
 const list = execFileSync('tar', ['-tzf', tar], { encoding: 'utf8' }).trim().split('\n').sort();
 assert.deepEqual(list, [
@@ -171,12 +209,7 @@ for (const member of list) {
   const name = member.slice(8);
   const data = execFileSync('tar', ['-xOf', tar, member], { maxBuffer: 48 * 1048576 });
   if (name === 'package.json') {
-    const p = JSON.parse(data.toString());
-    assert.equal(p.name, '@freezeci/local-api');
-    assert.equal(p.version, '0.1.0-m1.8.2');
-    assert(
-      !p.scripts && !p.dependencies && !p.optionalDependencies && !p.bin && !p.peerDependencies,
-    );
+    assert.deepEqual(JSON.parse(data.toString()), runtime);
   } else assert(data.equals(readFileSync(join(root, name))));
   hash.update(name + '\0' + data.length + '\0').update(data);
 }
