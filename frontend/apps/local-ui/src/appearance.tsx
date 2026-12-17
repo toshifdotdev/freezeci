@@ -296,13 +296,20 @@ export function Appearance({
             </button>
           )}
         </div>
-        <Button
-          className="quiet-action"
-          isDisabled={!changes.length && !stale}
-          onPress={() => review.current?.focus()}
-        >
-          {stale ? 'Review conflict' : count}
-        </Button>
+        <div className="review-links">
+          <Button
+            className="quiet-action"
+            isDisabled={!changes.length && !stale}
+            onPress={() => review.current?.focus()}
+          >
+            {stale ? 'Review conflict' : changes.length ? 'Review · ' + count : count}
+          </Button>
+          {(stale || !!changes.length) && (
+            <button type="button" className="jump" disabled={busy} onClick={onDiscard}>
+              Discard
+            </button>
+          )}
+        </div>
       </div>
       <div className="display-tools">
         <details>
@@ -368,6 +375,7 @@ export function Appearance({
                 )}
               </div>
             )}
+            {key === 'theme' && <p className="theme-key">Carbon is dark. Frost is light.</p>}
             {key === 'density' && <p>Changes the space between rows.</p>}
             {key === 'motion' && <p>Reduced motion on this device takes priority.</p>}
             {key === 'split' && <p>Applies when two panes fit side by side.</p>}

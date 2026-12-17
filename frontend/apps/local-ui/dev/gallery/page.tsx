@@ -86,6 +86,10 @@ const stories = [
   ],
 ] as const;
 type Story = (typeof stories)[number];
+function detailCount(story: Story) {
+  const count = story.length - 3;
+  return count === 1 ? '1 detail row' : count + ' detail rows';
+}
 const tree = [
   {
     id: 'checkout',
@@ -267,6 +271,8 @@ function Preview({ sample, change }: { sample: Sample; change?: (value: ExampleS
     : { model: sample.state };
   const { settings, story } = sample;
   const [title, state, message, ...lines] = story;
+  const outcome = state === 'Denied' ? 'failed' : state === 'Success' ? 'complete' : '';
+  const symbol = state === 'Success' ? 'check' : state === 'Denied' ? 'cancel' : 'receipt';
   const feedback = ['Conflict', 'Recovery', 'Denied', 'Success'].includes(state);
   return (
     <section
@@ -284,12 +290,13 @@ function Preview({ sample, change }: { sample: Sample; change?: (value: ExampleS
         <p>
           {pinned ? 'Reference' : 'Preview'} · {settings.theme} · {settings.density}
         </p>
-        <h2>{title}</h2>
-        <p>{lines.length} detail rows</p>
-        <strong data-state={state === 'Denied' ? 'failed' : state === 'Success' ? 'complete' : ''}>
-          <Glyph name={state === 'Success' ? 'check' : state === 'Denied' ? 'cancel' : 'receipt'} />
-          {state}
-        </strong>
+        <div className="record-line">
+          <h2>{title}</h2>
+          <strong data-state={outcome}>
+            <Glyph name={symbol} />
+            {state}
+          </strong>
+        </div>
         {title === 'Saved evidence' && <Layers verified={state === 'Verified'} {...interaction} />}
         <div lang={title === 'Long labels' ? 'de' : 'en'}>
           {title === 'Product symbols' ? (
@@ -420,8 +427,8 @@ function Explorer() {
     <section className="g-api" aria-label="Synthetic API explorer">
       <h3>API examples</h3>
       <p>
-        Fixed excerpts only. This explorer sends no requests. Identifiers, proofs and revision
-        tokens are omitted.
+        These samples are independent of the selected preview. No requests are sent. Excerpts omit
+        identifiers, proofs and revision tokens.
       </p>
       <label htmlFor="g-endpoint">Example response</label>
       <select
@@ -556,11 +563,7 @@ export default function Gallery() {
       <div className="g-body">
         <div className="record-line">
           <h1>Synthetic control gallery</h1>
-          <Button
-            className="quiet-action"
-            aria-expanded={expanded}
-            onPress={() => expand(!expanded)}
-          >
+          <Button className="g-link" aria-expanded={expanded} onPress={() => expand(!expanded)}>
             Preview options
           </Button>
         </div>
@@ -611,31 +614,33 @@ export default function Gallery() {
             >
               Reset display
             </Button>
+            <div className="g-inline g-motion" role="group" aria-label="Preview motion">
+              <Button
+                className="quiet-action"
+                isDisabled={!story || paused}
+                onPress={() => {
+                  if (
+                    !frame &&
+                    !document.hidden &&
+                    !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+                  )
+                    replay((n) => n + 1);
+                }}
+              >
+                Replay entrance
+              </Button>
+              <Button className="g-link" onPress={() => replay(0)}>
+                Final frame
+              </Button>
+              {paused && <p>Motion is paused by the device or preview settings.</p>}
+            </div>
           </div>
         )}
-        <div className="g-columns">
-          <section>
-            <h2>Buttons</h2>
-            <div className="g-inline">
-              <Button className="action" onPress={() => press((n) => n + 1)}>
-                Count press
-              </Button>
-              <Button className="quiet-action" onPress={() => press(0)}>
-                Clear count
-              </Button>
-              <p role="status">Presses {count}</p>
-            </div>
-            <Button className="quiet-action" isDisabled aria-describedby="g-reason">
-              <Glyph name="pin" />
-              Disabled
-            </Button>
-            <p id="g-reason">A pin already awaits review.</p>
-            {expanded && <NameField />}
-          </section>
-          <section ref={finder}>
+        <section ref={finder} className="g-finder">
+          <div className="record-line">
             <h2>Find an example</h2>
             <Button
-              className="quiet-action"
+              className="g-link"
               aria-expanded={searching}
               onPress={() => {
                 if (searching) {
@@ -649,16 +654,23 @@ export default function Gallery() {
               <Glyph name="search" />
               {searching ? 'Clear and close search' : 'Search examples'}
             </Button>
-            {searching && (
-              <FilterBar
-                query={query}
-                filter={filter}
-                onQuery={search}
-                onFilter={filterBy}
-                options={['All states', ...new Set(stories.map((item) => item[1]))]}
-              />
-            )}
-            <label htmlFor="g-results">Matching examples</label>
+          </div>
+          {searching && (
+            <FilterBar
+              query={query}
+              filter={filter}
+              onQuery={search}
+              onFilter={filterBy}
+              options={['All states', ...new Set(stories.map((item) => item[1]))]}
+            />
+          )}
+          <div className="g-choices">
+            <div className="record-line">
+              <label htmlFor="g-results">Matching examples</label>
+              <p aria-live="polite">
+                {matches.length} of {stories.length} examples
+              </p>
+            </div>
             <select
               id="g-results"
               disabled={!story}
@@ -672,17 +684,21 @@ export default function Gallery() {
                 </option>
               ))}
             </select>
-            <p aria-live="polite">
-              {matches.length} of {stories.length} examples
-            </p>
-          </section>
-          <section>
-            <h2>Attempt hierarchy</h2>
-            <Hierarchy label="Attempts and copies" items={tree} onPick={pick} />
-            <p aria-live="polite">{selected ? 'Selected · ' + selected.label : 'No selection'}</p>
-          </section>
-        </div>
-        <div className="g-inline">
+          </div>
+        </section>
+        <div className="g-inline g-tools">
+          <Button
+            className="quiet-action g-inspect"
+            isDisabled={!story}
+            aria-haspopup="dialog"
+            onPress={() => {
+              setMetrics(measure(canvases.current));
+              dialog.current?.showModal();
+              dialog.current?.scrollTo(0, 0);
+            }}
+          >
+            Inspect example
+          </Button>
           <Button
             className="quiet-action"
             isDisabled={!story && !reference}
@@ -710,35 +726,6 @@ export default function Gallery() {
               Match reference
             </Button>
           )}
-          <Button
-            className="quiet-action"
-            isDisabled={!story}
-            aria-haspopup="dialog"
-            onPress={() => {
-              setMetrics(measure(canvases.current));
-              dialog.current?.showModal();
-            }}
-          >
-            Inspect example
-          </Button>
-          <Button
-            className="quiet-action"
-            isDisabled={!story || paused}
-            onPress={() => {
-              if (
-                !frame &&
-                !document.hidden &&
-                !window.matchMedia('(prefers-reduced-motion: reduce)').matches
-              )
-                replay((n) => n + 1);
-            }}
-          >
-            Replay entrance
-          </Button>
-          <Button className="quiet-action" onPress={() => replay(0)}>
-            Final frame
-          </Button>
-          {paused && <p>Motion is paused by the device or preview settings.</p>}
         </div>
         {reference && (
           <p className="g-pinned" aria-live="polite">
@@ -766,74 +753,115 @@ export default function Gallery() {
             )}
           </div>
         </div>
+        <div className="g-columns">
+          <section>
+            <h2>Buttons</h2>
+            <div className="g-inline">
+              <Button className="action" onPress={() => press((n) => n + 1)}>
+                Count press
+              </Button>
+              <Button className="g-link" onPress={() => press(0)}>
+                Clear count
+              </Button>
+              <p role="status">Presses {count}</p>
+            </div>
+            <div className="g-inline">
+              <Button className="quiet-action" isDisabled aria-describedby="g-reason">
+                Disabled
+              </Button>
+              <p id="g-reason">Editing is disabled in this read-only example.</p>
+            </div>
+            {expanded && <NameField />}
+          </section>
+          <section>
+            <h2>Attempt hierarchy</h2>
+            <Hierarchy label="Attempts and copies" items={tree} onPick={pick} />
+            <p aria-live="polite">{selected ? 'Selected · ' + selected.label : 'No selection'}</p>
+          </section>
+        </div>
         <dialog ref={dialog} aria-labelledby="g-inspector">
-          <h2 id="g-inspector">Example inspector</h2>
-          <p>
-            {story?.[0]} · {story?.[1]} · {settings.theme} · {settings.density}
-          </p>
-          {story && <p>{inspection(story).join(' · ')}</p>}
-          <div className="g-measurements">
-            {metrics.map((m, i) => {
-              const frozen = reference && i === 0;
-              return (
-                <section key={frozen ? 'pinned' : 'current'}>
-                  <h3>{frozen ? 'Reference' : 'Preview'}</h3>
-                  <dl>
-                    <div>
-                      <dt>Canvas</dt>
-                      <dd>{m.width} px</dd>
-                    </div>
-                    <div>
-                      <dt>Body / line</dt>
-                      <dd>
-                        {m.size} / {m.line}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Text</dt>
-                      <dd>{m.ink}</dd>
-                    </div>
-                    <div>
-                      <dt>Paper</dt>
-                      <dd>{m.paper}</dd>
-                    </div>
-                    <div>
-                      <dt>Contrast</dt>
-                      <dd>{m.ratio === null ? 'Manual check' : m.ratio.toFixed(2) + ' to 1'}</dd>
-                    </div>
-                  </dl>
-                </section>
-              );
-            })}
+          <header className="g-dialog-head">
+            <h2 id="g-inspector">Example inspector</h2>
+            <Button
+              className="quiet-action"
+              aria-label="Close inspector"
+              onPress={() => dialog.current?.close()}
+            >
+              Close
+            </Button>
+          </header>
+          <div className="g-dialog-body">
+            <p>
+              <strong>
+                {story?.[0]} · {story?.[1]}
+              </strong>{' '}
+              · {settings.theme} · {settings.density}
+            </p>
+            <div className="g-measurements">
+              {metrics.map((m, i) => {
+                const frozen = reference && i === 0;
+                return (
+                  <section key={frozen ? 'pinned' : 'current'}>
+                    <h3>{frozen ? 'Reference' : 'Preview'}</h3>
+                    <dl>
+                      <div>
+                        <dt>Canvas</dt>
+                        <dd>{m.width} px</dd>
+                      </div>
+                      <div>
+                        <dt>Body / line</dt>
+                        <dd>
+                          {m.size} / {m.line}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt>Text</dt>
+                        <dd>{m.ink}</dd>
+                      </div>
+                      <div>
+                        <dt>Paper</dt>
+                        <dd>{m.paper}</dd>
+                      </div>
+                      <div>
+                        <dt>Contrast</dt>
+                        <dd>{m.ratio === null ? 'Manual check' : m.ratio.toFixed(2) + ' to 1'}</dd>
+                      </div>
+                    </dl>
+                  </section>
+                );
+              })}
+            </div>
+            <p>Contrast measures the base text and canvas colors at opening.</p>
+            <details>
+              <summary>Variants and keyboard order</summary>
+              {story && (
+                <p>
+                  {inspection(story).join(' · ')} · {detailCount(story)}
+                </p>
+              )}
+              <p>
+                Preview uses <code>--text</code> on <code>--paper</code>. Focus uses{' '}
+                <code>--key-focus</code>.
+              </p>
+              <p>
+                System follows the device. Compare Carbon and Frost at Compact, Comfortable or
+                Spacious density. The selected row uses <code>--tint</code> and a separate focus
+                outline.
+              </p>
+              <p>
+                Use Tab to move through display options, the finder, preview actions, buttons and
+                attempts. Escape closes this window.
+              </p>
+              <p>
+                {paused ? 'Motion paused.' : 'System motion.'} Device settings take priority for
+                reduced motion and forced colors.
+              </p>
+            </details>
+            <details>
+              <summary>Explore separate API examples</summary>
+              <Explorer />
+            </details>
           </div>
-          <p>Measured on opening. This reading covers the base text pair only.</p>
-          <p>
-            {story ? story.length - 3 : 0} detail rows ·{' '}
-            {settings.reduced ? 'Reduced motion' : 'System motion'}
-          </p>
-          <p>
-            Preview uses <code>--text</code> on <code>--paper</code>. Focus uses{' '}
-            <code>--key-focus</code>.
-          </p>
-          <details>
-            <summary>Variants and keyboard order</summary>
-            <p>
-              System follows the device. Compare Carbon and Frost at Compact, Comfortable or
-              Spacious density. The selected row uses <code>--tint</code> with the independent focus
-              outline.
-            </p>
-            <p>
-              Tab through display, buttons, filters, hierarchy and comparison. Escape closes this
-              window.
-            </p>
-          </details>
-          <p>
-            Examples are static. Device settings take priority for reduced motion and forced colors.
-          </p>
-          <Explorer />
-          <Button className="quiet-action" onPress={() => dialog.current?.close()}>
-            Close inspector
-          </Button>
         </dialog>
       </div>
     </main>

@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { expect, type Page } from '@playwright/test';
 
 export async function inspectGallery(page: Page) {
+  const inspect = page.getByRole('button', { name: 'Inspect example' });
+  const close = page.getByRole('button', { name: 'Close inspector' });
   await page.getByRole('button', { name: 'Search examples' }).click();
   await page.getByRole('searchbox').fill('recovery');
   await expect(page.locator('.g-sample')).toContainText('Recovery');
@@ -10,8 +12,10 @@ export async function inspectGallery(page: Page) {
   await page.getByRole('button', { name: 'Pin reference' }).click();
   await page.getByRole('searchbox').fill('unknown');
   await expect(page.locator('.g-sample')).toHaveCount(2);
-  await page.getByRole('button', { name: 'Inspect example' }).click();
+  await inspect.click();
   await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(close).toBeFocused();
+  await expect(close).toBeInViewport({ ratio: 1 });
   const readings = page.locator('.g-measurements section');
   await expect(readings).toHaveCount(2);
   await expect(readings.first()).toContainText('Reference');
@@ -20,10 +24,13 @@ export async function inspectGallery(page: Page) {
     'Manual check',
     'Manual check',
   ]);
+  await page.getByText('Variants and keyboard order', { exact: true }).click();
+  await expect(page.getByRole('dialog').getByText(/1 detail row\b/)).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(inspect).toBeFocused();
   await page.emulateMedia({ forcedColors: 'none', reducedMotion: 'reduce' });
-  await page.getByRole('button', { name: 'Inspect example' }).click();
+  await inspect.click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await expect(readings.locator('dl > div:last-child dd')).toHaveText([/ to 1$/, / to 1$/]);
   const values = await readings.locator('dl > div:last-child dd').allTextContents();
@@ -31,14 +38,23 @@ export async function inspectGallery(page: Page) {
     values.length === 2 &&
       values.every((value) => value.endsWith(' to 1') && Number.parseFloat(value) > 4.5),
   );
+  await page.getByText('Explore separate API examples', { exact: true }).click();
   const explorer = page.getByLabel('Synthetic API explorer');
   await explorer.getByLabel('Example response').selectOption('4');
   await expect(explorer.locator('pre')).toContainText('"reason": "conflict"');
   await expect(explorer).toContainText('fresh read');
+  await explorer.locator('pre').scrollIntoViewIfNeeded();
+  await expect(close).toBeInViewport({ ratio: 1 });
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog')).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Replay entrance' })).toBeDisabled();
+  await expect(inspect).toBeFocused();
+  await inspect.click();
+  await expect(close).toBeFocused();
+  await close.click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(inspect).toBeFocused();
   await page.getByRole('button', { name: 'Preview options' }).click();
+  await expect(page.getByRole('button', { name: 'Replay entrance' })).toBeDisabled();
   await page.getByRole('spinbutton').fill('480');
   await expect(page.locator('.g-previews')).toHaveAttribute('data-width', '480');
   await page.getByRole('button', { name: 'Remove reference' }).click();

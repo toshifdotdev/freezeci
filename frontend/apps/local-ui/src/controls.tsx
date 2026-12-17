@@ -61,7 +61,15 @@ export function CommandDrawer({
     return words.every((word) => haystack.includes(word));
   });
   const active = list[position] ?? list[0];
-  const reason = (e: Choice) => blocked || (!e.enabled ? disabledReasons[e.reason] : '');
+  const reason = (e: Choice) =>
+    blocked ||
+    (e.enabled
+      ? ''
+      : e.id === 'cancel'
+        ? 'Select a queued pin first.'
+        : e.id === 'reconcile'
+          ? 'Select an operation with an uncertain outcome.'
+          : disabledReasons[e.reason]);
   function open() {
     if (!dialog.current || dialog.current.open || dialog.current.closest('[hidden]')) return;
     // A native close event may still be queued after a rapid reopen.
@@ -111,7 +119,8 @@ export function CommandDrawer({
         onClick={open}
       >
         <Glyph name="search" />
-        Search commands{shortcutEnabled && <kbd>Ctrl K</kbd>}
+        <span className="search-label">Search commands</span>
+        {shortcutEnabled && <kbd>Ctrl K</kbd>}
       </button>
       <dialog
         aria-labelledby="command-title"
@@ -205,7 +214,13 @@ export function CommandDrawer({
                     <Glyph name={e.id} />
                     {labels[e.id]}
                     <small>
-                      {reason(e) ? 'Unavailable' : e.purpose === 'review' ? 'Preview' : 'Open'}
+                      {reason(e)
+                        ? 'Unavailable'
+                        : e.purpose === 'review'
+                          ? 'Preview'
+                          : labels[e.id] === location
+                            ? 'Current'
+                            : 'Open'}
                     </small>
                   </div>
                 ))}
@@ -213,11 +228,20 @@ export function CommandDrawer({
             );
           })}
         </div>
+        {list.some((e) => (e.id === 'cancel' || e.id === 'reconcile') && !e.enabled) &&
+          !blocked && (
+            <p className="command-eligibility">
+              Cancel a queued pin or reconcile an uncertain result from its operation record.
+            </p>
+          )}
         <section className="command-detail" aria-label="Command details">
           {active && <strong>{labels[active.id]}</strong>}
           <p id="cmd-help" aria-live="polite" aria-atomic="true">
             {active
-              ? reason(active) || active.help
+              ? reason(active) ||
+                (active.id === 'activity'
+                  ? 'Inspect capture activity and local receipts.'
+                  : active.help)
               : 'No matching commands. Try “history” or “pin”.'}
           </p>
           {active?.purpose === 'review' && (

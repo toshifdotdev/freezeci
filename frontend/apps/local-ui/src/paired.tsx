@@ -181,7 +181,12 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
     if (plan?.plan) focus.current?.focus();
   }, [plan?.plan]);
   useLayoutEffect(() => {
-    if (selected?.operation) row.current?.focus();
+    if (!selected?.operation || !row.current) return;
+    const receipt = row.current;
+    receipt.focus({ preventScroll: true });
+    const rect = receipt.getBoundingClientRect();
+    if (rect.top < 8 || rect.bottom > window.innerHeight - 8)
+      receipt.scrollIntoView({ block: 'start', behavior: 'instant' });
   }, [selected?.operation]);
   useLayoutEffect(() => {
     if (!working && document.activeElement === document.body) feedback.current?.focus();
@@ -189,7 +194,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   return (
     <>
       <div className="record-line activity-title">
-        <h1>Capture activity</h1>
+        <h1 tabIndex={-1}>Capture activity</h1>
         <div className="action-rail">
           {view.reason === 'ready' && (
             <Button
@@ -287,7 +292,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
         </section>
       )}
       <p className="feedback" role="status" tabIndex={-1} ref={feedback}>
-        {selected?.receipt && outcomes[selected.state] + '. '}
+        {selected?.receipt && titles[selected.action] + ' · ' + outcomes[selected.state] + '. '}
         {view.message || (working ? 'Checking the local service…' : '')}
       </p>
       {selected && (
@@ -540,8 +545,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   );
 }
 
-const invalidCode =
-  'Use the 32 lowercase hexadecimal characters from your terminal in a fresh local tab.';
+const invalidCode = 'Paste the 32 lowercase hexadecimal characters from your terminal here.';
 
 function LockMark() {
   return (
@@ -624,7 +628,11 @@ export function Paired() {
     if (scope.current || pairing || !input.current) return;
     const code = input.current.value;
     input.current.value = '';
-    if (!trusted() || !/^[a-f0-9]{32}$/.test(code)) {
+    if (!trusted()) {
+      setMessage('Open the local address from your terminal in a new tab.');
+      return;
+    }
+    if (!/^[a-f0-9]{32}$/.test(code)) {
       setMessage(invalidCode);
       input.current.focus();
       return;
@@ -751,7 +759,7 @@ export function Paired() {
               <div className="pair-body">
                 <div className="pair-label">
                   <label htmlFor="pair-code">Pairing code</label>
-                  <span id="code-tip">32 characters · Expires after 60 seconds</span>
+                  <span id="code-tip">32 characters · 60 seconds from issue</span>
                 </div>
                 <div className="pair-controls">
                   <input
@@ -774,13 +782,13 @@ export function Paired() {
                       if (e.key === 'Enter' && !e.repeat && !e.nativeEvent.isComposing) connect();
                     }}
                   />
+                  <p role="status" id="response" aria-atomic="true">
+                    {pairing ? 'Checking the code with your terminal…' : message}
+                  </p>
                   <Button className="action" isDisabled={pairing} onPress={connect}>
                     {pairing ? 'Pairing…' : 'Pair tab'}
                   </Button>
                 </div>
-                <p role="status" id="response" aria-atomic="true">
-                  {pairing ? 'Checking the code with your terminal…' : message}
-                </p>
                 <p className="pair-privacy">
                   <LockMark />
                   Projects and private data stay hidden until you pair.

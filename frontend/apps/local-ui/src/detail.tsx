@@ -17,12 +17,12 @@ export function Detail({ limit, done }: { limit: number; done: () => void }) {
         if (!event.currentTarget.open) done();
       }}
     >
-      <span className="index">Loaded on demand</span>
       <h2 id="detail-title">Compatibility details</h2>
       <p>
         The version response is limited to {limit} bytes. No service connection is required for this
         check.
       </p>
+      <p>Press Escape to return to the check.</p>
       <button className="action" type="button" onClick={() => ref.current?.close()}>
         Close details
       </button>

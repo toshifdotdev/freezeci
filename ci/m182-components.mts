@@ -336,9 +336,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             return { targets, original };
           });
           await button('Overview').click();
-          await expect(page.locator('.workspace .view')).toBeFocused();
           assert.equal(await effects.evaluate(({ targets }) => targets.length), 0);
           await expect(page.getByLabel('Project status')).toContainText('not inspected');
+          await expect(page.getByRole('heading', { name: 'This machine' })).toBeFocused();
           await button('Minimize motion').click();
           await page.emulateMedia({ reducedMotion: 'no-preference', forcedColors: 'none' });
           await button('View operations').click();
@@ -441,7 +441,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await settingsSearch.fill('no such display option');
           await expect(editor).toContainText('No matching settings');
           await expect(button('Reset appearance')).toHaveCount(0);
-          await expect(button('1 unsaved change')).toBeEnabled();
+          await expect(button('Review · 1 unsaved change')).toBeEnabled();
           await button('Motion').click();
           await expect(settingsSearch).toBeFocused();
           await expect(editor.locator('.display-row')).toHaveAttribute('data-setting', 'motion');

@@ -381,6 +381,17 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await expect(activity).toBeVisible();
     const rows = page.locator('.activity ol li');
     await expect(rows).toHaveCount(50);
+    const columns = page.locator('.activity .column-names');
+    if (await columns.isVisible()) {
+      const headings = await columns.locator('span').allTextContents();
+      assert.deepEqual(headings, ['Operation', 'Reference', 'Outcome', 'Created (UTC)']);
+      const cells = rows.first().getByRole('button');
+      for (const [i, selector] of ['.operation-name', 'code', 'strong', 'time'].entries()) {
+        const title = await columns.locator('span').nth(i).boundingBox();
+        const field = await cells.locator(selector).boundingBox();
+        assert(title && field && field.x >= title.x - 2 && field.x < title.x + title.width);
+      }
+    } else if (width <= 390) await expect(page.locator('.empty-receipt')).toBeHidden();
     if (!audit) console.log('M182 page', width, await rows.count(), bytes);
     await action('Older records').click();
     await expect(rows).toHaveCount(1);
@@ -581,7 +592,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
         await expect(reviewTitle).toBeFocused();
         const heading = await reviewTitle.boundingBox();
         assert(heading && heading.y >= box.y + box.height && heading.y + heading.height <= height);
-        for (const control of [settingsSearch, action('1 unsaved change')]) {
+        for (const control of [settingsSearch, action('Review · 1 unsaved change')]) {
           assert(
             await control.evaluate((el) => {
               const rect = el.getBoundingClientRect();
@@ -592,7 +603,19 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
           );
         }
       } else {
-        await expect(summary).toHaveCSS('position', 'static');
+        await expect(summary).toHaveCSS('position', 'sticky');
+        const smallBox = await summary.boundingBox();
+        const targetBox = await editor
+          .getByRole('heading', { name: 'Review display changes' })
+          .boundingBox();
+        assert(
+          smallBox &&
+            targetBox &&
+            smallBox.y >= 0 &&
+            targetBox.y >= smallBox.y + smallBox.height &&
+            targetBox.y + targetBox.height <= height,
+        );
+        await expect(action('Review · 1 unsaved change')).toBeInViewport({ ratio: 1 });
       }
       await settingsSearch.fill('font');
       await expect(editor.locator('.display-row')).toHaveCount(3);

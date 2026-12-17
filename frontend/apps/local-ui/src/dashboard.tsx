@@ -52,7 +52,7 @@ function NetworkStatus() {
         {internet === 'reported-online'
           ? 'Browser reports online'
           : internet === 'reported-offline'
-            ? 'Browser reports offline'
+            ? 'Browser reports offline · This tab uses a local connection'
             : 'Network status unknown'}
       </span>
     </div>
@@ -78,25 +78,17 @@ const healthGuide = {
 function Overview({
   project,
   summary,
-  open,
   refresh,
   blocked,
 }: {
   project: string;
   summary: Summary;
-  open: () => void;
   refresh: () => void;
   blocked: boolean;
 }) {
   const stamp = new Date(summary.checkedAt).toISOString();
   return (
     <>
-      <div className="record-line">
-        <h1>This machine</h1>
-        <button type="button" className="jump" disabled={blocked} onClick={open}>
-          View operations <span aria-hidden="true">→</span>
-        </button>
-      </div>
       <div className="host-check">
         <p role="status">
           <Glyph name="clock" /> Checked{' '}
@@ -319,7 +311,8 @@ export function Dashboard({
       initial.current = false;
       return;
     }
-    content.current?.focus();
+    const target = content.current;
+    (target?.querySelector('h1') ?? target)?.focus();
   }, [pane]);
   async function request(task: 'overview' | 'preferences' | 'discard' | 'validate' | 'save') {
     if (active.current || !current()) return;
@@ -424,7 +417,7 @@ export function Dashboard({
         if (id === 'pin') void api.plan(null);
         else if (id === 'cancel' || id === 'reconcile') {
           if (view.selected) void api.plan(view.selected);
-        } else if (pane === 'activity') content.current?.focus();
+        } else if (pane === 'activity') content.current?.querySelector('h1')?.focus();
       }
     } catch {
       tell('Selection unavailable. Check the current project and try again.');
@@ -481,6 +474,7 @@ export function Dashboard({
           <Button
             className="quiet-action"
             aria-label="End session"
+            title="End session"
             onPress={() => {
               void api.close();
             }}
@@ -504,6 +498,7 @@ export function Dashboard({
               title="Reduce decorative motion in this tab"
               onClick={() => display.setState({ saver: !saver })}
             >
+              <span className="motion-switch" aria-hidden="true" />
               Minimize motion
             </button>
             <CommandDrawer
@@ -520,27 +515,45 @@ export function Dashboard({
         <NetworkStatus />
         {blocked && <p id="navigation-paused">{blocked}</p>}
         <div ref={content} tabIndex={-1} className="view">
+          {pane === 'overview' && (
+            <div className="record-line">
+              <h1 tabIndex={-1}>This machine</h1>
+              {host && (
+                <button
+                  type="button"
+                  className="jump"
+                  disabled={!!blocked}
+                  onClick={() => go('activity')}
+                >
+                  View operations <span aria-hidden="true">→</span>
+                </button>
+              )}
+            </div>
+          )}
           {pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (
             <Overview
               project={project}
               summary={host}
-              open={() => go('activity')}
               blocked={!!blocked}
               refresh={() => {
-                content.current?.focus();
+                content.current?.querySelector('h1')?.focus();
                 go('overview');
               }}
             />
           ) : (
             <>
-              <h1>{pane === 'overview' ? 'This machine' : 'Appearance'}</h1>
+              {pane === 'preferences' && <h1 tabIndex={-1}>Appearance</h1>}
               {pane === 'preferences' && saved && values ? (
                 <>
                   <p>
-                    {source === 'saved' ? 'Saved on this machine' : 'Using defaults'} · Preview
-                    changes in this tab before saving.{saver && ' Motion is reduced in this tab.'}
+                    {dirty
+                      ? 'Previewing unsaved changes in this tab.'
+                      : source === 'saved'
+                        ? 'Saved on this machine.'
+                        : 'Using defaults.'}
+                    {saver && ' Motion is reduced in this tab.'}
                   </p>
                   <Appearance
                     saved={saved}
