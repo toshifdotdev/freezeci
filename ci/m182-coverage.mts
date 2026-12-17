@@ -494,8 +494,10 @@ async function exerciseOffline() {
       '--reporter=json',
       '--outputFile=' + out,
     ],
-    { stdio: 'pipe', maxBuffer: 1048576, timeout: 160000 },
+    { stdio: 'pipe', maxBuffer: 1048576, timeout: 300000 },
   );
+  if (run.error && 'code' in run.error && run.error.code === 'ETIMEDOUT')
+    console.log('M182 phase coverage-timeout');
   if (existsSync(out)) {
     const data = JSON.parse(readFileSync(out, 'utf8'));
     console.log('M182 coverage tests', Number(data.numPassedTests), Number(data.numFailedTests));

@@ -72,6 +72,7 @@ const allowed = [
 for (const source of lines) {
   const line = stripVTControlCharacters(source);
   if (line.length > 1024) continue;
+  if (label === 'coverage' && line === 'M182 phase coverage-timeout') notes.add(line);
   if (
     label === 'nested' &&
     /^M183 nested (?:client|order|pair|stage|verified|drift)(?: \d{1,6}){2,3}$/.test(line)

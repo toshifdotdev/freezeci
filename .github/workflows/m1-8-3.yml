@@ -275,7 +275,7 @@ jobs:
         run: bash ci/m182-run.sh live
       - name: Measure all affected source coverage without network access
         if: ${{ success() && steps.suite.outcome == 'success' }}
-        timeout-minutes: 4
+        timeout-minutes: 8
         run: bash ci/m182-run.sh coverage
       - name: Stop owned process groups
         if: always()

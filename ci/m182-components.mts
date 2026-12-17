@@ -583,13 +583,18 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(page.getByLabel('Selected operation')).toContainText('Queued');
           await expect(button('Review cancellation')).toBeEnabled();
           await choose('cancel');
-          await expect(page.getByLabel('Terminal decision')).toContainText('Cancel queued pin');
           const review = page.getByLabel('Terminal decision');
           const outcome = page.getByLabel('Selected operation');
+          const pending = fixture.requests[0]!;
+          assert.equal(fixture.records.get(pending)?.action, 'pin');
+          assert.equal(fixture.records.get(pending)?.state, 'queued');
+          await expect(review.getByRole('heading')).toHaveText('Review operation cancellation');
+          await expect(review.locator('.identifier').last()).toHaveText(
+            'Affects operation · ' + pending,
+          );
           fixture.decline('denied');
           await expect(review).toContainText('Declined in the terminal');
           await expect(button('Submit approved cancellation')).toHaveCount(0);
-          const pending = fixture.requests[0]!;
           assert.equal(fixture.records.get(pending)?.state, 'queued');
           // Reserve the last proof for revoke. Replenish before a new review.
           await page.waitForResponse(

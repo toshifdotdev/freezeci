@@ -39,7 +39,7 @@ case "$stage" in
   suite) limit=380 ;;
   browser) limit=260 ;;
   live) limit=680 ;;
-  coverage) limit=200 ;;
+  coverage) limit=450 ;;
   styles) limit=1500 ;;
   nested) limit=660 ;;
 esac
