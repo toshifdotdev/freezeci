@@ -67,7 +67,7 @@ type Pending = {
 };
 
 export async function openDashboard(
-  input: { home: string; project: 'checkout' | 'reservation'; capture: string },
+  input: { home: string; project: 'checkout' | 'reservation'; capture: string; history?: true },
   terminal: Terminal,
   foreground: () => boolean,
 ) {
@@ -107,6 +107,7 @@ export async function openDashboard(
     schedule(p.record.claim('expired', () => {}).then(() => {}));
   }
   function revoke(session: string) {
+    native.history?.revoke(session);
     const p = pending.get(session);
     if (p) invalidate(p);
     pending.delete(session);
@@ -165,6 +166,42 @@ export async function openDashboard(
   }
   return {
     check: snapshot,
+    search(
+      gate: Gate,
+      epoch: string,
+      revision: string,
+      query: Wire['InvestigationSearch'],
+      connected: () => boolean,
+    ) {
+      return guarded(async () => {
+        requireGate(gate);
+        if (!native.history) throw new Refusal(404);
+        const { from, through, limit, cursor, ...fields } = query;
+        if (
+          (from !== null && through !== null && from > through) ||
+          (from !== null && from > 253402300799999) ||
+          (through !== null && through > 253402300799999)
+        )
+          throw new Refusal(422);
+        const terms = {
+          ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== null)),
+          ...(from !== null ? { from: new Date(from).toISOString() } : {}),
+          ...(through !== null ? { through: new Date(through).toISOString() } : {}),
+        };
+        const result = await native.history.search({
+          session: gate.session,
+          epoch,
+          terms,
+          limit,
+          cursor,
+          valid: () => !closed && foreground() && !gate.signal.aborted && gate.valid(),
+          connected,
+        });
+        requireGate(gate);
+        if (closed || !foreground() || result.revision !== revision) throw new Refusal(409);
+        return result;
+      });
+    },
     preferences(gate: Gate, revision: string, draft?: Wire['Draft']) {
       return guarded(() =>
         native.preferences(
@@ -242,6 +279,7 @@ export async function openDashboard(
     async close() {
       closed = true;
       stopping.abort();
+      native.history?.close();
       for (const id of pending.keys()) revoke(id);
       while (active.size) await Promise.all([...active]);
       if (hold) throw new Refusal(503);

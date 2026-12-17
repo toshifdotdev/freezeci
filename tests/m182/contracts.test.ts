@@ -49,6 +49,25 @@ const scoped = {
 } as const;
 const draft = { revision: key, values: prefs.values };
 const vectors: Wire = {
+  InvestigationSearch: {
+    repository: null,
+    branch: null,
+    revision: null,
+    pullRequest: null,
+    run: null,
+    test: null,
+    trust: null,
+    completeness: null,
+    availability: null,
+    pinned: false,
+    status: 'failed',
+    retention: null,
+    from: null,
+    through: null,
+    limit: 25,
+    cursor: null,
+  },
+  Investigations: { ...scoped, observedAt: 1, items: [], next: null },
   Preferences: prefs,
   Presentation: prefs.values,
   Draft: draft,
@@ -116,6 +135,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'close delete session 204',
     'capabilities get capabilities 200',
     'projects get projects 200',
+    'search post investigations/search 200',
     'overview get overview 200',
     'preferences get preferences 200',
     'validate post preferences/validate 200',
@@ -128,7 +148,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(15);
+  expect(Object.keys(protocol.paths)).toHaveLength(16);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',

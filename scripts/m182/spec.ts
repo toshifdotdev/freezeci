@@ -18,6 +18,7 @@ export const operations = [
   ['close', 'delete', 'session', null, null, 204],
   ['capabilities', 'get', 'capabilities', null, 'Capabilities', 200],
   ['projects', 'get', 'projects', null, 'Projects', 200],
+  ['search', 'post', 'investigations/search', 'InvestigationSearch', 'Investigations', 200],
   ['overview', 'get', 'overview', null, 'Overview', 200],
   ['preferences', 'get', 'preferences', null, 'Preferences', 200],
   ['validate', 'post', 'preferences/validate', 'Draft', 'Diff', 200],
@@ -39,7 +40,7 @@ for (const [operationId, method, route, input, output, status] of operations) {
     'X-Freezeci-Revision',
     'X-Freezeci-Request',
     ...(operationId === 'version' ? [] : ['X-Freezeci-Proof']),
-    ...(['projects', 'overview', 'preferences', 'validate', 'save'].includes(operationId)
+    ...(['projects', 'overview', 'search', 'preferences', 'validate', 'save'].includes(operationId)
       ? ['X-Freezeci-Scope']
       : []),
     ...(paired && method !== 'get' ? ['X-Freezeci-Nonce'] : []),

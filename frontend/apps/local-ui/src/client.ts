@@ -338,6 +338,24 @@ export function channel(signal: AbortSignal) {
       check(result.scope === scope && result.epoch === epoch);
       return result;
     },
+    async search(scope: string, filter: Wire['InvestigationSearch'], stop?: AbortSignal) {
+      const body = parse(
+        'InvestigationSearch',
+        encode('InvestigationSearch', filter, 16384),
+        16384,
+      );
+      const result = await take(
+        api.POST('/local/v1/investigations/search', { ...scoped(scope, true, stop), body }),
+        'Investigations',
+      );
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          result.items.length <= body.limit &&
+          new Set(result.items.map((row) => row.attempt)).size === result.items.length,
+      );
+      return result;
+    },
     async overview(scope: string, stop?: AbortSignal) {
       const result = await take(
         api.GET('/local/v1/overview', scoped(scope, false, stop)),

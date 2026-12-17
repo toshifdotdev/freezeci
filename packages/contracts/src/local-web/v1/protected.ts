@@ -159,7 +159,58 @@ const Overview = Projects.extend({
     more: z.boolean(),
   }),
 });
+const numericId = z.string().regex(/^[1-9][0-9]{0,23}$/);
+const label = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/);
+const historyFields = {
+  repository: numericId.nullable(),
+  branch: label.nullable(),
+  revision: z
+    .string()
+    .regex(/^[a-f0-9]{40}$/)
+    .nullable(),
+  pullRequest: z.int().min(1).nullable(),
+  run: z.union([id, numericId]).nullable(),
+  test: label.nullable(),
+};
+const historyStates = {
+  trust: z.enum(['verified', 'unverified']),
+  completeness: z.enum(['complete', 'partial', 'failed']),
+  availability: z.enum(['original', 'full', 'database-only', 'unavailable']),
+  status: z.enum(['passed', 'failed', 'timedOut', 'interrupted', 'skipped', 'unknown']),
+  pinned: z.boolean(),
+};
+const InvestigationSearch = z.strictObject({
+  ...historyFields,
+  trust: historyStates.trust.nullable(),
+  completeness: historyStates.completeness.nullable(),
+  availability: historyStates.availability.nullable(),
+  pinned: historyStates.pinned.nullable(),
+  status: historyStates.status.nullable(),
+  retention: z.enum(['pinned', 'review', 'retained']).nullable(),
+  from: clock.nullable(),
+  through: clock.nullable(),
+  limit: z.int().min(1).max(50),
+  cursor: token.nullable(),
+});
+const Investigations = Projects.extend({
+  observedAt: clock,
+  items: z
+    .array(
+      z.strictObject({
+        ...historyFields,
+        ...historyStates,
+        attempt: id,
+        created: clock,
+        retry: z.int().nonnegative().nullable(),
+        reviewAt: clock,
+      }),
+    )
+    .max(50),
+  next: token.nullable(),
+});
 export const dto = {
+  InvestigationSearch,
+  Investigations,
   Presentation,
   Draft,
   Preferences,

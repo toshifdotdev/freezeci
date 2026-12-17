@@ -74,7 +74,20 @@ export function find(s: Session, id: string) {
   if (!c) fail('unavailable');
   return c;
 }
-export async function verifyCapture(s: Session, c: Capture) {
+export function verifyCapture(s: Session, c: Capture) {
+  return boundCapture(s, c, (part) => {
+    verifyObject(s.root, s.ring, part);
+  });
+}
+
+// Listing attests only to the signed manifest and its bindings to the ledger.
+// The caller cannot substitute this projection for full payload verification.
+export async function signedSummary(s: Session, c: Capture) {
+  const { attempt, outcome, comparisonOf, createdAt } = await boundCapture(s, c, () => {});
+  return { attempt, outcome, comparisonOf, createdAt };
+}
+
+async function boundCapture(s: Session, c: Capture, inspectPart: (p: BlobRef) => void) {
   const imported = c.imported?.index;
   if (!c.fixture && !imported) {
     const p = c.producer;
@@ -153,7 +166,7 @@ export async function verifyCapture(s: Session, c: Capture) {
       part.scope !== expected.scope
     )
       fail('corrupt');
-    if (part.role !== 'manifest') verifyObject(s.root, s.ring, part);
+    if (part.role !== 'manifest') inspectPart(part);
   }
   return doc;
 }

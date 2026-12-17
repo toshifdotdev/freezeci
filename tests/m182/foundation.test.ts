@@ -45,6 +45,7 @@ function fixture(saveBarrier?: Promise<void>) {
   let saved = current;
   const values = { ...current.values, theme: 'Carbon' as const };
   const client = {
+    search: vi.fn<Client['search']>(),
     projects: vi.fn<Client['projects']>().mockResolvedValue(project),
     overview: vi.fn<Client['overview']>().mockResolvedValue(summary),
     preferences: vi.fn<Client['preferences']>(async () => structuredClone(saved)),

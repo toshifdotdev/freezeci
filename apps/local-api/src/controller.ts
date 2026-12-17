@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { ServerResponse } from 'node:http';
 import type { Dashboard } from '@freezeci/local/dashboard';
@@ -184,6 +185,52 @@ export async function handle(
     }
     await fence();
     const gate = auth.grant(t);
+    if (name === 'search') {
+      const query = payload(m, 'InvestigationSearch');
+      const page = await api.search(
+        gate,
+        epoch,
+        t.revision,
+        query,
+        () => !res.destroyed && performance.now() < deadline,
+      );
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      const checkedAt = auth.fence(t, state);
+      const handles = (t.attempts ??= new Map<string, string>());
+      const items = page.items.map((row) => {
+        while (handles.size >= 256) handles.delete(handles.keys().next().value!);
+        const attempt = randomUUID();
+        handles.set(attempt, row.id);
+        return {
+          attempt,
+          created: Date.parse(row.created),
+          reviewAt: row.reviewAt,
+          repository: row.repository,
+          branch: row.branch,
+          revision: row.revision,
+          pullRequest: row.pullRequest,
+          run: row.run,
+          test: row.test,
+          status: row.status,
+          completeness: row.completeness,
+          availability: row.availability,
+          retry: row.retry,
+          pinned: row.pinned,
+          trust: row.trust,
+        };
+      });
+      return send(res, 'Investigations', {
+        scope: t.target,
+        epoch,
+        checkedAt,
+        source: 'paired',
+        project: state.project,
+        observedAt: page.observedAt,
+        items,
+        next: page.next,
+      });
+    }
     if (name === 'preferences' || name === 'validate' || name === 'save') {
       const bound = {
         ...gate,

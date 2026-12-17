@@ -1296,3 +1296,33 @@ it('E0 observes whole records across abrupt termination on either side of public
     );
   }
 });
+
+it('expands read scope only on terminal opt-in and fences in-flight revocation', async () => {
+  const { native, store, pick, before, audit } = await create();
+  expect(native.history).toBeUndefined();
+  const scoped = await openDispatch(store, { ...pick, history: true }, outcome);
+  const history = scoped.history!;
+  const search = {
+    session: randomUUID(),
+    epoch: 'e'.repeat(64),
+    limit: 25,
+    terms: {},
+    cursor: null,
+    valid: () => true,
+  };
+  const result = await history.search(search);
+  expect(result).toMatchObject({ items: [], next: null, revision: before.head });
+  await expect(history.search({ ...search, connected: () => false })).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  await expect(history.search(search)).resolves.toMatchObject({ items: [] });
+  const pending = history.search(search);
+  history.revoke(search.session);
+  await expect(pending).rejects.toMatchObject({ reason: 'revoked' });
+  await expect(history.search({ ...search, valid: () => false })).rejects.toMatchObject({
+    reason: 'revoked',
+  });
+  history.close();
+  await expect(history.search(search)).rejects.toMatchObject({ reason: 'revoked' });
+  expect(await audit()).toEqual(before);
+});

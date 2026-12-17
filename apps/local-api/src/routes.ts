@@ -18,6 +18,7 @@ export const endpoints = [
   ['close', 'DELETE', 'session'],
   ['capabilities', 'GET', 'capabilities'],
   ['projects', 'GET', 'projects'],
+  ['search', 'POST', 'investigations/search'],
   ['overview', 'GET', 'overview'],
   ['preferences', 'GET', 'preferences'],
   ['validate', 'POST', 'preferences/validate'],
@@ -190,7 +191,7 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
   if (!uuid.test(request)) deny(400, 'request');
   const scope = get('scope');
   if (
-    ['projects', 'overview', 'preferences', 'validate', 'save'].includes(name)
+    ['projects', 'overview', 'search', 'preferences', 'validate', 'save'].includes(name)
       ? !hex.test(scope)
       : req.headers['x-freezeci-scope'] !== undefined
   )
@@ -256,7 +257,8 @@ export async function message(
   return { ...headers, method, path, bytes: Buffer.concat(chunks) };
 }
 export function payload<
-  K extends 'Exchange' | 'Intent' | 'Cancellation' | 'Submit' | 'Save' | 'Draft',
+  K extends
+    'InvestigationSearch' | 'Exchange' | 'Intent' | 'Cancellation' | 'Submit' | 'Save' | 'Draft',
 >(m: Message, key: K): Wire[K] {
   try {
     return dto[key].parse(

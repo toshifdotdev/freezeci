@@ -89,6 +89,9 @@ case "$1" in
     test "$failed" = 0
     check export pnpm m18:export
     check pack pnpm m182:pack
+    if [[ "$workflow" = .github/workflows/m1-8-3.yml && "$FREEZECI_M182_TIER" = fast ]]; then
+      check discovery pnpm test tests/m182/{discovery,dispatch,contracts,http,dashboard}.test.ts --reporter=json --outputFile="$work/discovery.json"
+    fi
     ;;
   nested)
     test "$workflow" = .github/workflows/m1-8-3.yml

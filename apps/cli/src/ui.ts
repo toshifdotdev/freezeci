@@ -8,7 +8,7 @@ import { Id } from '@freezeci/contracts/v1';
 import { installed, type Host } from './companion.js';
 
 const help =
-  'freezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open]';
+  'freezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open] [--project-history]';
 function options(args: readonly string[]) {
   if (
     new Set(args.filter((x) => x.startsWith('--'))).size !==
@@ -19,9 +19,14 @@ function options(args: readonly string[]) {
     project: string | undefined,
     capture: string | undefined,
     port: 0 | 4747 = 0,
+    history = false,
     open = false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === '--project-history') {
+      history = true;
+      continue;
+    }
     if (flag === '--open') {
       open = true;
       continue;
@@ -40,7 +45,14 @@ function options(args: readonly string[]) {
     !Id.safeParse(capture).success
   )
     return;
-  return { home, project: project as 'checkout' | 'reservation', capture, port, open };
+  return {
+    home,
+    project: project as 'checkout' | 'reservation',
+    capture,
+    port,
+    open,
+    ...(history ? { history: true as const } : {}),
+  };
 }
 export function foreground() {
   if (
@@ -224,6 +236,12 @@ export async function ui(args: readonly string[]) {
         shutdown();
       }
     }, 250);
+    if (selection.history)
+      print(
+        'Project history enabled for ' +
+          selection.project +
+          '. Read-only summaries in paired tabs. Pin approval still applies only to the selected capture.',
+      );
     print('Local address ' + host.origin);
     print(
       'Use a fresh extension-free browser. Commands · pair, sessions, revoke ID, revoke all, memory, stop',

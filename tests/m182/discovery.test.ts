@@ -1,0 +1,134 @@
+import { mkdtempSync, rmSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sample } from '../fixtures/library-sample.ts';
+import { library, initialize } from '@freezeci/local';
+import { access } from '../../packages/storage-local/src/developer/plans.ts';
+import { find, verifyCapture, signedSummary } from '../../packages/storage-local/src/evidence.ts';
+import { expect, it } from 'vitest';
+import {
+  DiscoveryIndex,
+  type Entry,
+} from '../../packages/storage-local/src/developer/discovery.ts';
+
+const id = (n: number) => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const project = id(100001);
+const now = Date.UTC(2026, 1, 3);
+const created = new Date(now - 5000).toISOString();
+function example(n: number): Entry {
+  return {
+    project,
+    id: id(n),
+    investigation: id(100002),
+    created,
+    reviewAt: now + 600000,
+    repository: null,
+    run: null,
+    branch: null,
+    revision: null,
+    pullRequest: null,
+    trust: 'verified',
+    test: 'checkout',
+    pinned: n === 3,
+    availability: 'original',
+    completeness: 'complete',
+    retry: n - 1,
+    status: n === 1 ? 'failed' : 'passed',
+    comparisonOf: n === 1 ? null : id(1),
+    manifest: 'a'.repeat(64),
+  };
+}
+
+it('preserves attempts and resolves equal dates by stable capture identity', () => {
+  const index = new DiscoveryIndex(project, 'tab/head', [example(3), example(1), example(2)], now);
+  const first = index.search(project, 'tab/head', { test: 'checkout' }, 2, null, now);
+  expect(first.items).toEqual([example(1), example(2)]);
+  expect(first.next).toMatch(/^[a-f0-9]{64}$/);
+  const last = index.search(project, 'tab/head', { test: 'checkout' }, 2, first.next, now);
+  expect(last).toEqual({ items: [example(3)], next: null });
+  expect(
+    index.search(
+      project,
+      'tab/head',
+      { repository: null, pinned: false, from: created, through: created },
+      2,
+      null,
+      now,
+    ).items,
+  ).toEqual(first.items);
+  expect(index.search(project, 'tab/head', { retention: 'pinned' }, 1, null, now).items).toEqual(
+    last.items,
+  );
+  index.close();
+});
+
+it('rejects cross-scope rows, changed filters, stale cursors and lost authority', () => {
+  expect(() => new DiscoveryIndex(project, 'a', [{ ...example(1), project: id(4) }], now)).toThrow(
+    'denied',
+  );
+  expect(() => new DiscoveryIndex(project, 'a', [example(1), example(1)], now)).toThrow('conflict');
+  const index = new DiscoveryIndex(project, 'a', [example(1), example(2)], now);
+  const { next } = index.search(project, 'a', {}, 1, null, now);
+  expect(next).toBeTruthy();
+  expect(() => index.search(project, 'b', {}, 1, next, now)).toThrow('conflict');
+  expect(() => index.search(id(4), 'a', {}, 1, next, now)).toThrow('conflict');
+  expect(() => index.search(project, 'a', { pinned: false }, 1, next, now)).toThrow('conflict');
+  expect(() => index.search(project, 'a', {}, 2, next, now)).toThrow('conflict');
+  expect(() => index.search(project, 'a', {}, 51, null, now)).toThrow('unsupported');
+  expect(() => index.search(project, 'a', {}, 1, next, now + 300000)).toThrow('conflict');
+  expect(() => index.search(project, 'a', {}, 1, null, now + 600000)).toThrow('conflict');
+  index.close();
+  expect(() => index.search(project, 'a', {}, 1, null, now)).toThrow('conflict');
+});
+
+it('paginates 10,000 synthetic summaries without materializing a ledger or losing ties', () => {
+  const rows = Array.from({ length: 10000 }, (_, i) => example(10000 - i));
+  const index = new DiscoveryIndex(project, 'scale', rows, now);
+  let cursor: string | null = null;
+  let count = 0;
+  try {
+    do {
+      const result = index.search(project, 'scale', {}, 10, cursor, now);
+      expect(result.items.length).toBe(10);
+      expect(Buffer.byteLength(JSON.stringify(result))).toBeLessThanOrEqual(256 * 1024);
+      for (const item of result.items) {
+        if (item.id !== id(++count)) throw new Error('missing or repeated identity');
+      }
+      cursor = result.next;
+    } while (cursor !== null);
+    expect(count).toBe(10000);
+    expect(index.search(project, 'scale', { status: 'failed' }, 25, null, now).items).toEqual([
+      example(1),
+    ]);
+    expect(index.search(project, 'scale', { test: 'other' }, 25, null, now)).toEqual({
+      items: [],
+      next: null,
+    });
+  } finally {
+    index.close();
+  }
+});
+
+it('preserves signed history after payload loss and still rejects full verification', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'discovery-'));
+  const store = { home: join(root, 'private'), provider: 'disposable' as const };
+  try {
+    const yes = async () => true;
+    await initialize(store, yes);
+    const api = library(store);
+    const { id, input, parts } = sample('discovery');
+    await api.execute(await api.plan(input), yes, parts);
+    await access(store, false, async (s) => {
+      const c = find(s, id);
+      const before = await verifyCapture(s, c);
+      const part = c.parts.find((p) => p.role !== 'manifest')!;
+      unlinkSync(join(s.root, 'objects', part.file));
+      const summary = await signedSummary(s, c);
+      expect(summary.outcome).toEqual(before.outcome);
+      expect(summary.attempt).toEqual(before.attempt);
+      await expect(verifyCapture(s, c)).rejects.toMatchObject({ reason: 'unavailable' });
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -810,3 +810,82 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
   expect(save.status).toBe(401);
   expect(committed).toBe(false);
 });
+
+it('scopes investigation search, denies implicit history and burns each proof once', async () => {
+  const { key, call, pair, fixture } = await host();
+  const tab = await pair();
+  const capabilities = async () =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+    );
+  const first = await capabilities();
+  const body: Wire['InvestigationSearch'] = {
+    repository: null,
+    branch: null,
+    revision: null,
+    pullRequest: null,
+    run: null,
+    test: null,
+    trust: null,
+    completeness: null,
+    availability: null,
+    pinned: null,
+    status: null,
+    retention: null,
+    from: null,
+    through: null,
+    limit: 25,
+    cursor: null,
+  };
+  const search = (scope = first.target, content: unknown = body) =>
+    key.message(prefix + 'investigations/search', {
+      tab,
+      scope,
+      method: 'POST',
+      nonce: first.nonces.shift()!,
+      content: JSON.stringify(content),
+    });
+  const denied = search();
+  expect((await call(denied)).status).toBe(404);
+  expect((await call(denied)).status).toBe(409);
+  expect((await call(search('b'.repeat(64)))).status).toBe(404);
+  expect((await call(search(first.target, { ...body, override: true }))).status).toBe(400);
+  const current = await fixture.api.check();
+  const native = randomUUID();
+  vi.spyOn(fixture.api, 'search').mockResolvedValue({
+    revision: current.revision,
+    observedAt: Date.now(),
+    items: [
+      {
+        id: native,
+        project: randomUUID(),
+        manifest: 'c'.repeat(64),
+        investigation: randomUUID(),
+        created: new Date().toISOString(),
+        reviewAt: Date.now() + 60000,
+        comparisonOf: null,
+        repository: null,
+        branch: null,
+        revision: null,
+        pullRequest: null,
+        run: null,
+        test: 'checkout',
+        pinned: false,
+        status: 'failed',
+        completeness: 'complete',
+        availability: 'original',
+        trust: 'verified',
+        retry: 0,
+      },
+    ],
+    next: null,
+  });
+  const response = await call(search());
+  expect(response.status).toBe(200);
+  expect(response.raw).not.toContain(native);
+  expect(response.raw).not.toContain('c'.repeat(64));
+  expect(dto.Investigations.parse(JSON.parse(response.raw)).items[0]).toMatchObject({
+    status: 'failed',
+    test: 'checkout',
+  });
+});

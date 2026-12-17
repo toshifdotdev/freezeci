@@ -71,7 +71,7 @@ export function transcript(input: {
 
 export function responseLimit(key: string) {
   if (key === 'Version') return 1024;
-  if (key === 'Page') return 262144;
+  if (key === 'Page' || key === 'Investigations') return 262144;
   if (key === 'Capabilities') return 16384;
   if (key === 'Overview' || key === 'Projects') return 32768;
   if (key === 'Preferences' || key === 'Diff') return 8192;

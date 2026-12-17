@@ -133,6 +133,9 @@ export function sample(items: Wire['Status'][] = [row()]) {
   let owner = '';
   let saved = appearance();
   const api: Dashboard = {
+    async search() {
+      throw new Refusal(404);
+    },
     async preferences(gate, revision, draft) {
       if (!gate.valid() || !access) throw new Refusal(401);
       if (current.revision !== revision || (draft && saved.revision !== draft.revision))

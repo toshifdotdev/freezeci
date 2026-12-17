@@ -42,6 +42,7 @@ export type Tab = {
   seen: Set<string>;
   nonces: Map<string, number>;
   cursors: Map<string, View>;
+  attempts?: Map<string, string>;
   target: string;
   epoch: string;
   revision: string;
@@ -160,6 +161,7 @@ export function sessions(
         tab.abort.abort();
         tab.nonces.clear();
         tab.cursors.clear();
+        tab.attempts?.clear();
         tab.seen.clear();
         tab.views.clear();
         delete tab.preview;
@@ -304,6 +306,7 @@ export function sessions(
     if (t.revision !== state.revision) {
       if (!refresh) deny(409, 'revision');
       t.cursors.clear();
+      t.attempts?.clear();
       t.nonces.clear();
       t.views.clear();
       delete t.preview;

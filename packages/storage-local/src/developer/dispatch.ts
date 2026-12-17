@@ -31,10 +31,11 @@ import {
   type OwnerStamp,
 } from './records.js';
 import { projectSnapshot, type Session } from '../ledger.js';
+import { projectHistory } from './project-history.js';
 import { presentation } from './presentation.js';
 import { homePath } from '../files.js';
 
-type Selection = { project: keyof typeof projects; capture: string };
+type Selection = { project: keyof typeof projects; capture: string; history?: true };
 type Scoped = Activity & { owner: OwnerStamp; dispatch: Dispatch };
 export type Exposure = {
   operation: string;
@@ -736,5 +737,12 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       );
     });
   }
-  return { check, list, read, lookup, prepare, preferences };
+  const history =
+    pick.history === true
+      ? projectHistory(o, (s) => {
+          const { owner, trust } = current(s);
+          return { project: owner.project, head: owner.revision, trust };
+        })
+      : undefined;
+  return { check, list, read, lookup, prepare, preferences, history };
 }

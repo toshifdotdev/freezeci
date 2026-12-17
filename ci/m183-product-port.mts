@@ -176,6 +176,9 @@ export function channel(signal: AbortSignal): Client {
       closed = true;
       pending = undefined;
     },
+    async search() {
+      throw new Refused(404);
+    },
     async projects(scope, stop) {
       scoped(scope, stop);
       return checked('Projects', project);
