@@ -202,6 +202,7 @@ type Port = Pick<
   | 'projects'
   | 'discover'
   | 'search'
+  | 'canSubmit'
   | 'investigation'
   | 'components'
   | 'component'
@@ -357,8 +358,16 @@ export function workspace(context: Context, cap: Cap) {
         return client.discover(cap.target, request, s);
       }, 'projects'),
     search: (query: Wire['InvestigationSearch']) =>
-      read((s) => {
+      read(async (s) => {
         if (!cap.history || !browsing) throw new Refused(404);
+        // Search is read-only, but each POST consumes a nonce. Wait locally for
+        // the scheduled renewal. Never borrow the last nonce reserved for close.
+        for (let n = 0; !client.canSubmit() && n < 10; n++) {
+          if (clock() + 200 >= client.deadline()) throw new Refused(429);
+          await context.pause(200, s);
+          check(s);
+        }
+        if (!client.canSubmit()) throw new Refused(429);
         return client.search(cap.target, query, s).then(assertProject);
       }, 'page'),
     inspect: (id: string) =>
@@ -379,7 +388,12 @@ export function workspace(context: Context, cap: Cap) {
         return entry;
       }, 'feature'),
     projects: () => read((s) => client.projects(cap.target, s).then(assertProject), 'projects'),
-    overview: () => read((s) => client.overview(cap.target, s).then(assertProject), 'page'),
+    overview: () =>
+      read(async (s) => {
+        const summary = assertProject(await client.overview(cap.target, s));
+        if (summary.copies && !cap.history) throw new Refused(0);
+        return summary;
+      }, 'page'),
     async preferences() {
       const work = read((s) => client.preferences(cap.target, s), 'feature');
       const signal = active.signal;

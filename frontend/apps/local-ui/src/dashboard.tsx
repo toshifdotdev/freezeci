@@ -19,7 +19,10 @@ import type { Session, View } from './session';
 
 type Display = Wire['Presentation'];
 type Section = 'investigations' | 'activity' | 'overview' | 'preferences';
-type Summary = Pick<Wire['Overview'], 'health' | 'reason' | 'activity' | 'checkedAt'>;
+type Summary = Pick<
+  Wire['Overview'],
+  'health' | 'reason' | 'activity' | 'checkedAt' | 'copies' | 'disk'
+> & { started: number };
 const sections: Section[] = ['overview', 'investigations', 'activity', 'preferences'];
 const pinState = {
   setup: 'Setup only',
@@ -89,11 +92,22 @@ function Overview({
   blocked: boolean;
 }) {
   const stamp = new Date(summary.checkedAt).toISOString();
+  const [aged, age] = useState(false);
+  useEffect(() => {
+    age(false);
+    const timer = setTimeout(
+      () => age(true),
+      Math.max(0, 20000 - (performance.now() - summary.started)),
+    );
+    return () => clearTimeout(timer);
+  }, [summary.started]);
+  const { disk, copies } = summary;
   return (
     <>
       <div className="host-check">
         <p role="status">
-          <Glyph name="clock" /> Checked{' '}
+          <Glyph name="clock" />{' '}
+          {aged ? 'Last observation · refresh for current status' : 'Checked'}{' '}
           <time dateTime={stamp}>{stamp.replace('T', ' ').slice(0, 19)} UTC</time>
         </p>
         <button type="button" className="jump" disabled={blocked} onClick={refresh}>
@@ -111,11 +125,11 @@ function Overview({
               <Glyph name="overview" /> Library health
             </dt>
             <dd>
-              <strong data-ready={summary.health === 'ready'}>
+              <strong data-ready={!aged && summary.health === 'ready'}>
                 <Glyph name={summary.health === 'ready' ? 'check' : 'info'} />
-                {healthLabel[summary.health]}
+                {aged ? 'Out of date' : healthLabel[summary.health]}
               </strong>
-              <span>{healthGuide[summary.health]}</span>
+              <span>{aged ? healthGuide.stale : healthGuide[summary.health]}</span>
             </dd>
           </div>
           <div>
@@ -155,12 +169,34 @@ function Overview({
               <Glyph name="info" /> Disk capacity
             </dt>
             <dd>
-              <strong>Unknown · not inspected</strong>
-              <span>No disk scan requested.</span>
+              <strong>
+                {disk.status === 'observed'
+                  ? (aged ? 'Last check · ' : '') + disk.availableMiB.toLocaleString() + ' MiB free'
+                  : disk.reason === 'unavailable'
+                    ? 'Unknown · unavailable'
+                    : 'Unknown · not inspected'}
+              </strong>
+              <span>
+                {disk.status === 'observed'
+                  ? 'Library volume · rounded down'
+                  : disk.reason === 'unavailable'
+                    ? 'Free space could not be read.'
+                    : 'No disk scan requested.'}
+              </span>
             </dd>
           </div>
         </dl>
       </section>
+      {copies && (
+        <div className="copy-observation">
+          <Glyph name="receipt" />
+          <span>
+            {copies.retained} retained · {copies.lastRunning} running at last receipt ·{' '}
+            {copies.attention} need attention
+          </span>
+          <span>Docker status unknown · no live check</span>
+        </div>
+      )}
       <p>Only the project paired with this tab is visible. Review requests need your terminal.</p>
     </>
   );
@@ -337,8 +373,9 @@ export function Dashboard({
         const summary = await queries.fetchQuery({
           queryKey: ['overview'],
           queryFn: async (): Promise<Summary> => {
-            const { health, reason, activity, checkedAt } = await scope.overview();
-            return { health, reason, activity, checkedAt };
+            const started = performance.now();
+            const { health, reason, activity, checkedAt, copies, disk } = await scope.overview();
+            return { health, reason, activity, checkedAt, copies, disk, started };
           },
         });
         if (current() && summary.reason === view.reason) report(summary);

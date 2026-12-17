@@ -3465,3 +3465,25 @@
 .with-history:has(.investigation) > :is(.host-check, .host) {
   display: none;
 }
+
+.workspace .copy-observation {
+  display: flex;
+  gap: 0.45em 0.85em;
+  flex-wrap: wrap;
+  align-items: center;
+  color: var(--secondary);
+  font-size: 0.9em;
+  padding-bottom: 1.1em;
+  margin-bottom: 1.1em;
+  border-block-end: 1px solid var(--edge);
+}
+.workspace .copy-observation span:last-child {
+  color: var(--quiet);
+  margin-inline-start: auto;
+}
+.with-history:has(.investigation) > .copy-observation {
+  display: none;
+}
+.with-history > .copy-observation + p {
+  display: none;
+}

@@ -426,7 +426,16 @@ export function channel(signal: AbortSignal) {
         api.GET('/local/v1/overview', scoped(scope, false, stop)),
         'Overview',
       );
-      check(result.scope === scope && result.epoch === epoch);
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          result.disk.checkedAt === result.checkedAt &&
+          (!result.copies ||
+            (result.copies.checkedAt === result.checkedAt &&
+              result.copies.lastRunning + result.copies.attention <= result.copies.retained)) &&
+          (result.disk.status === 'unknown' && result.disk.reason === 'not-inspected') ===
+            (result.copies === null),
+      );
       return result;
     },
     preferences(scope: string, stop?: AbortSignal) {

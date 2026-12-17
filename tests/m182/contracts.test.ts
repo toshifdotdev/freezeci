@@ -149,6 +149,7 @@ const vectors: Wire = {
     ...scoped,
     reason: 'ready',
     health: 'ready',
+    copies: null,
     disk: { checkedAt: 1, status: 'unknown', source: 'none', reason: 'not-inspected' },
     activity: { source: 'receipts', checkedAt: 1, observed: 0, more: false },
   },

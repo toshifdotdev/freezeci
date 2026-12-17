@@ -6,9 +6,9 @@ import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { deny, token, type Message, type Sessions, type Tab } from './sessions.js';
 import { payload, send, type Route } from './routes.js';
 
-async function snapshot(api: Dashboard, auth: Sessions) {
+async function snapshot(api: Dashboard, auth: Sessions, overview = false) {
   try {
-    return await api.check();
+    return await api.check(overview);
   } catch (e) {
     if (e instanceof Error && 'status' in e && e.status === 401) auth.all();
     throw e;
@@ -189,7 +189,7 @@ export async function handle(
     }
     if (name === 'projects' || name === 'overview') {
       const list = name === 'overview' ? await api.list() : null;
-      const state = await snapshot(api, auth);
+      const state = await snapshot(api, auth, name === 'overview');
       if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
       const checkedAt = auth.fence(t, state);
       const summary = {
@@ -200,11 +200,30 @@ export async function handle(
         project: state.project,
       };
       if (!list) return send(res, 'Projects', summary);
+      const facts = state.history && state.observation;
+      const available = facts ? facts.availableMiB : null;
       return send(res, 'Overview', {
         ...summary,
         health: state.reason === 'hold' ? 'unavailable' : 'ready',
         reason: state.reason,
-        disk: { source: 'none', checkedAt, status: 'unknown', reason: 'not-inspected' },
+        disk:
+          available === null
+            ? {
+                source: 'none',
+                checkedAt,
+                status: 'unknown',
+                reason: facts ? 'unavailable' : 'not-inspected',
+              }
+            : { source: 'filesystem', status: 'observed', checkedAt, availableMiB: available },
+        copies: facts
+          ? {
+              source: 'receipts',
+              checkedAt,
+              retained: facts.retained,
+              lastRunning: facts.lastRunning,
+              attention: facts.attention,
+            }
+          : null,
         activity: {
           source: 'receipts',
           checkedAt,

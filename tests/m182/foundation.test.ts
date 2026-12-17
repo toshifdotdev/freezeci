@@ -39,6 +39,7 @@ function fixture(saveBarrier?: Promise<void>) {
     ...project,
     health: 'ready',
     reason: cap.reason,
+    copies: null,
     disk: { source: 'none', checkedAt: 1, status: 'unknown', reason: 'not-inspected' },
     activity: { source: 'receipts', checkedAt: 1, observed: 0, more: false },
   };
@@ -50,6 +51,7 @@ function fixture(saveBarrier?: Promise<void>) {
     components: vi.fn<Client['components']>(),
     component: vi.fn<Client['component']>(),
     discover: vi.fn<Client['discover']>(),
+    canSubmit: vi.fn(() => true),
     search: vi.fn<Client['search']>(),
     projects: vi.fn<Client['projects']>().mockResolvedValue(project),
     overview: vi.fn<Client['overview']>().mockResolvedValue(summary),
@@ -145,12 +147,18 @@ it('keeps project history behind explicit scope and a current history or overvie
   await expect(enrolled.search(query)).rejects.toMatchObject(denied);
   expect(client.search).not.toHaveBeenCalled();
   client.search.mockResolvedValue({ ...project, items: [], next: null, observedAt: 1 });
+  client.canSubmit.mockReturnValueOnce(false);
   for (const item of ['overview', 'investigations'] as const) {
     enrolled.select(item);
     expect((await enrolled.search(query)).items).toEqual([]);
     enrolled.select('activity');
     await expect(enrolled.inspect('unavailable')).rejects.toMatchObject(denied);
   }
+  expect(context.pause).toHaveBeenCalledWith(200, expect.any(AbortSignal));
+  expect(client.search).toHaveBeenCalledTimes(2);
+  enrolled.select('overview');
+  client.canSubmit.mockReturnValue(false);
+  await expect(enrolled.search(query)).rejects.toMatchObject({ status: 429 });
   expect(client.search).toHaveBeenCalledTimes(2);
   expect(client.investigation).not.toHaveBeenCalled();
   enrolled.select('preferences');

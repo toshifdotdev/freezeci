@@ -29,3 +29,9 @@ The service reads only bounded package, Compose and FreezeCI declarations on req
 With project history enabled, Overview also shows up to four recently failed attempts and up to three pinned attempts from that project. Choose a failure to preview its related result and capture layers. Escape returns to the row. Open the investigation to inspect the component list. Select a layer to focus its metadata. The diagram distinguishes a component present by size from one missing, excluded by policy, omitted from transfer or unavailable after a failed capture. It never verifies contents, downloads an item or starts a restore.
 
 Overview with project history and Investigations both limit the command drawer to navigation. Return to Operations for a terminal-reviewed pin of the original paired capture. Selecting a different attempt cannot retarget a pin.
+
+## Machine summary
+
+Optionally add `--machine-summary` alongside `--project-history` to let paired tabs see free space rounded down to MiB on the library volume and working copy counts from this project's retained records. The switch is off by default and has no effect on existing launches. Only Overview requests these observations. A failed space check reports unknown, never zero. The running count describes last recorded state. It does not query Docker or assert that a copy is available now. Refresh before relying on an old result.
+
+Use **Find other attempts** in an investigation preview to replace current criteria with the exact revision or repository and pull request. These shortcuts include passing outcomes. PR search requires a recorded repository identifier. Related results never establish retry lineage without an explicit signed relationship.

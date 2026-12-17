@@ -5,6 +5,7 @@ import { Glyph } from '@freezeci/ui';
 type Items = Wire['Investigations']['items'];
 type Item = Items[number];
 type Props = {
+  filterBy?: (fields: Pick<Item, 'repository' | 'pullRequest' | 'revision'>) => void;
   onPreview?: (id: string | undefined) => void;
   components?: Wire['Components'] | undefined;
   items: Items;
@@ -83,7 +84,7 @@ function fact(label: string, value: ReactNode) {
   );
 }
 
-export function Attempts({ items, grouped, onOpen, onPreview, components }: Props) {
+export function Attempts({ items, grouped, onOpen, onPreview, components, filterBy }: Props) {
   const [selection, select] = useState<string>();
   const [origin, remember] = useState<string>();
   const current = items.find((item) => item.attempt === selection);
@@ -243,6 +244,41 @@ export function Attempts({ items, grouped, onOpen, onPreview, components }: Prop
               {fact('Commit', <code>{current.revision ?? 'Unknown'}</code>)}
               {fact('Run', <code>{current.run ?? 'Unknown'}</code>)}
             </dl>
+            {filterBy && (current.revision || (current.pullRequest && current.repository)) && (
+              <div className="related-filters">
+                <h3>Find other attempts</h3>
+                {current.pullRequest && current.repository && (
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() =>
+                      filterBy({
+                        repository: current.repository,
+                        pullRequest: current.pullRequest,
+                        revision: null,
+                      })
+                    }
+                  >
+                    All results for PR {current.pullRequest} →
+                  </button>
+                )}
+                {current.revision && (
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() =>
+                      filterBy({
+                        repository: current.repository,
+                        pullRequest: null,
+                        revision: current.revision,
+                      })
+                    }
+                  >
+                    All results for commit {current.revision.slice(0, 8)} →
+                  </button>
+                )}
+              </div>
+            )}
             <h3>Evidence</h3>
             <dl>
               {fact('Items', saved(current))}

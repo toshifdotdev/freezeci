@@ -63,7 +63,13 @@ type Pending = {
 };
 
 export async function openDashboard(
-  input: { home: string; project: 'checkout' | 'reservation'; capture: string; history?: true },
+  input: {
+    home: string;
+    project: 'checkout' | 'reservation';
+    capture: string;
+    history?: true;
+    machineSummary?: true;
+  },
   terminal: Terminal,
   foreground: () => boolean,
 ) {
@@ -129,10 +135,10 @@ export async function openDashboard(
     }
     p.state.decision = 'approved';
   }
-  const snapshot = () =>
+  const snapshot = (overview = false) =>
     guarded(async () => {
       if (closed || !foreground()) throw new Refusal(401);
-      const info = await native.check();
+      const info = await native.check(overview);
       if (closed || !foreground()) throw new Refusal(401);
       return { ...info, history: !!native.history, reason: hold ? ('hold' as const) : info.reason };
     });
@@ -301,13 +307,14 @@ export async function openDashboard(
 type PairedDashboard = Awaited<ReturnType<typeof openDashboard>>;
 type Preparation = Omit<Wire['Candidate'], 'scope' | 'epoch' | 'checkedAt'>;
 export type Dashboard = Omit<PairedDashboard, 'check'> & {
-  check: () => Promise<
+  check: (overview?: boolean) => Promise<
     | Awaited<ReturnType<PairedDashboard['check']>>
     | {
         trust: string;
         revision: string;
         project: 'start' | 'workspace';
         reason: 'setup';
+        observation?: never;
         history: false;
       }
   >;

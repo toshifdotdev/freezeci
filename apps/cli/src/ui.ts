@@ -14,7 +14,7 @@ import { Id } from '@freezeci/contracts/v1';
 import { installed, type Host } from './companion.js';
 
 const help =
-  'freezeci ui [--root DIRECTORY] [--port 4747] [--open]\nfreezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open] [--project-history]';
+  'freezeci ui [--root DIRECTORY] [--port 4747] [--open]\nfreezeci ui --project checkout|reservation --capture UUID [--home DIRECTORY] [--port 4747] [--open] [--project-history [--machine-summary]]';
 function options(args: readonly string[]) {
   if (
     new Set(args.filter((x) => x.startsWith('--'))).size !==
@@ -27,9 +27,14 @@ function options(args: readonly string[]) {
     capture: string | undefined,
     port: 0 | 4747 = 0,
     history = false,
+    machineSummary = false,
     open = false;
   for (let i = 0; i < args.length; i++) {
     const flag = args[i];
+    if (flag === '--machine-summary') {
+      machineSummary = true;
+      continue;
+    }
     if (flag === '--project-history') {
       history = true;
       continue;
@@ -47,6 +52,7 @@ function options(args: readonly string[]) {
     else if (flag === '--port' && value === '4747') port = 4747;
     else return;
   }
+  if (machineSummary && !history) return;
   if (project === undefined && capture === undefined && !history && !args.includes('--home')) {
     if (
       root !== undefined &&
@@ -73,6 +79,7 @@ function options(args: readonly string[]) {
     capture,
     port,
     open,
+    ...(machineSummary ? { machineSummary: true as const } : {}),
     ...(history ? { history: true as const } : {}),
   };
 }
@@ -271,6 +278,10 @@ export async function ui(args: readonly string[]) {
         'Project history enabled for ' +
           selection.project +
           '. Read-only summaries in paired tabs. Pin approval still applies only to the selected capture.',
+      );
+    if (!selection.setup && selection.machineSummary)
+      print(
+        'Overview can also show free space on the library volume and project copy counts from receipts. No live daemon inspection.',
       );
     print('Local address ' + host.origin);
     print(

@@ -404,7 +404,15 @@ export function Investigations({ api }: { api: Session }) {
               )}
               {page && page.items.length > 0 && (
                 <>
-                  <Attempts items={page.items} grouped={grouped} onOpen={onOpen} />
+                  <Attempts
+                    items={page.items}
+                    grouped={grouped}
+                    onOpen={onOpen}
+                    filterBy={(fields) => {
+                      expand(false);
+                      search({ ...initial, status: null, ...fields });
+                    }}
+                  />
                   <footer className="record-line">
                     <button
                       type="button"
@@ -453,6 +461,7 @@ export function Recent({ api, all, project }: { api: Session; all: () => void; p
   const [selected, select] = useState<string>();
   const [detail, open] = useState<string>();
   const until = useRef(0);
+  const latest = useRef<{ failures: Page; pins: Page; started: number } | undefined>(undefined);
   const origin = useRef<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const via = useRef<string | undefined>(undefined);
@@ -469,19 +478,27 @@ export function Recent({ api, all, project }: { api: Session; all: () => void; p
       clearTimeout(next);
       clearTimeout(expiry);
       until.current = 0;
+      latest.current = undefined;
       report(undefined);
       explain('These observations expired or changed. Check the project again.');
     }
     if (until.current) expiry = setTimeout(stop, Math.max(0, until.current - performance.now()));
     async function read() {
       if (!live) return;
-      const started = performance.now();
       try {
         const host = api.access();
-        const failures = await host.search({ ...initial, limit: 4 });
-        if (!live) return;
-        const pins = await host.search({ ...initial, status: null, pinned: true, limit: 3 });
-        if (!live) return;
+        // Reuse only these two lists on selection. Keep the original deadlines
+        // and recheck the signed component summary for every selection.
+        let snapshot = latest.current;
+        if (!snapshot || performance.now() - snapshot.started >= 10000) {
+          const started = performance.now();
+          const failures = await host.search({ ...initial, limit: 4 });
+          if (!live) return;
+          const pins = await host.search({ ...initial, status: null, pinned: true, limit: 3 });
+          if (!live) return;
+          latest.current = snapshot = { failures, pins, started };
+        }
+        const { failures, pins, started } = snapshot;
         const current = failures.items.find((row) => row.attempt === selected);
         const details =
           current?.trust === 'verified' ? await host.inspect(current.attempt) : undefined;
@@ -531,6 +548,7 @@ export function Recent({ api, all, project }: { api: Session; all: () => void; p
 
     if (until.current <= performance.now()) {
       until.current = 0;
+      latest.current = undefined;
       report(undefined);
       select(undefined);
     }

@@ -33,9 +33,14 @@ import {
 import { projectSnapshot, type Session } from '../ledger.js';
 import { projectHistory } from './project-history.js';
 import { presentation } from './presentation.js';
-import { homePath } from '../files.js';
+import { free, homePath } from '../files.js';
 
-type Selection = { project: keyof typeof projects; capture: string; history?: true };
+type Selection = {
+  project: keyof typeof projects;
+  capture: string;
+  history?: true;
+  machineSummary?: true;
+};
 type Scoped = Activity & { owner: OwnerStamp; dispatch: Dispatch };
 export type Exposure = {
   operation: string;
@@ -475,7 +480,38 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
   }
   const snapshot = <T>(project: (s: Session) => T) =>
     projectSnapshot(homePath(o.home), o.provider, project);
-  function check() {
+  // Only report local aggregate counts. A receipt cannot attest to a running
+  // container, its current generation or the identity of a Docker daemon.
+  function observation(s: Session, project: string) {
+    let availableMiB: number | null = null;
+    try {
+      availableMiB = Math.floor(free(s.root) / 1048576);
+    } catch {
+      /* unavailable volume */
+    }
+    let retained = 0,
+      lastRunning = 0,
+      attention = 0;
+    for (const work of s.state.work.values()) {
+      if (work.slot || work.phase === 'removed') continue;
+      const source = s.state.captures.get(work.capture);
+      if (
+        !source ||
+        source.fixture ||
+        source.project !== project ||
+        source.manifest !== work.manifest ||
+        s.state.dead.has(source.id) ||
+        s.ring.revoked.includes(source.signer) ||
+        !s.ring.public[source.signer]
+      )
+        continue;
+      retained++;
+      if (work.phase === 'running') lastRunning++;
+      if (work.phase === 'attention') attention++;
+    }
+    return { availableMiB, retained, lastRunning, attention };
+  }
+  function check(overview = false) {
     return snapshot((s) => {
       const a = current(s);
       return {
@@ -483,6 +519,9 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
         revision: a.owner.revision,
         project: pick.project,
         reason: inspect(s, a).reason,
+        ...(overview === true && pick.history === true && pick.machineSummary === true
+          ? { observation: observation(s, a.owner.project) }
+          : {}),
       };
     });
   }

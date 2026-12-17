@@ -203,6 +203,7 @@ export function channel(signal: AbortSignal): Client {
         checkedAt: checkedAt + 1000 * overviewReads++,
         health: 'ready',
         reason: 'ready',
+        copies: null,
         disk: { checkedAt, status: 'unknown', source: 'none', reason: 'not-inspected' },
         activity: { source: 'receipts', checkedAt, observed: items.length, more: false },
       });

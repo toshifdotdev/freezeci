@@ -626,6 +626,23 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
   });
   expect(overview.raw).not.toMatch(/Bearer|127\.0|CANARY|token|path|hostname/);
   const ready = await fixture.api.check();
+  const observation = { availableMiB: 238, retained: 4, lastRunning: 1, attention: 2 };
+  const scopedCheck = vi
+    .spyOn(fixture.api, 'check')
+    .mockImplementation(async (overview) => ({
+      ...ready,
+      history: true,
+      ...(overview ? { observation } : {}),
+    }));
+  try {
+    expect(dto.Overview.parse(JSON.parse((await get('overview')).raw))).toMatchObject({
+      disk: { source: 'filesystem', availableMiB: 238 },
+      copies: { source: 'receipts', retained: 4, lastRunning: 1, attention: 2 },
+    });
+    expect((await get('projects')).raw).not.toMatch(/availableMiB|lastRunning/);
+  } finally {
+    scopedCheck.mockRestore();
+  }
   const hold = vi.spyOn(fixture.api, 'check').mockResolvedValue({ ...ready, reason: 'hold' });
   try {
     expect(dto.Overview.parse(JSON.parse((await get('overview')).raw))).toMatchObject({

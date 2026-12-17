@@ -532,6 +532,7 @@ it('E0 correlates scope, epoch and presentation replies and reserves one nonce f
     ...project,
     health: 'ready',
     reason: 'ready',
+    copies: null,
     disk: { status: 'unknown', reason: 'not-inspected', source: 'none', checkedAt: 1 },
     activity: { observed: 0, more: false, source: 'receipts', checkedAt: 1 },
   };
@@ -545,6 +546,21 @@ it('E0 correlates scope, epoch and presentation replies and reserves one nonce f
   expect(await t.api.projects(scope)).toEqual(project);
   t.send(overview);
   expect(await t.api.overview(scope)).toEqual(overview);
+  const observed = {
+    ...overview,
+    disk: { status: 'observed', source: 'filesystem', checkedAt: 1, availableMiB: 1402 },
+    copies: { checkedAt: 1, source: 'receipts', retained: 3, lastRunning: 2, attention: 1 },
+  };
+  t.send(observed);
+  expect(await t.api.overview(scope)).toEqual(observed);
+  for (const invalid of [
+    { copies: null },
+    { copies: { ...observed.copies, retained: 1 } },
+    { disk: { ...observed.disk, checkedAt: 2 } },
+  ]) {
+    t.send({ ...observed, ...invalid });
+    await refused(t.api.overview(scope));
+  }
   await refused(t.api.overview(key(123)));
   t.send({ ...project, scope: key(123) });
   await refused(t.api.projects(scope));

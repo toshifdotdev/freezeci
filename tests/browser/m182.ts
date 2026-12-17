@@ -937,37 +937,41 @@ async function historyRoute(browser: Browser) {
     project = randomUUID(),
     investigation = randomUUID(),
     imageId = randomUUID();
-  fixture.api.search = async () => ({
-    revision: current.revision,
-    observedAt: Date.now(),
-    items: [
-      {
-        id: native,
-        project,
-        manifest: 'c'.repeat(64),
-        investigation,
-        created: new Date(1).toISOString(),
-        reviewAt: Date.now() + 60000,
-        saved: 1,
-        relationship: 'none',
-        related: null,
-        comparisonOf: null,
-        repository: null,
-        branch: null,
-        revision: null,
-        pullRequest: 184,
-        run: null,
-        test: 'checkout-confirms',
-        pinned: true,
-        status: 'failed',
-        completeness: 'complete',
-        availability: 'database-only',
-        trust: 'verified',
-        retry: 0,
-      },
-    ],
-    next: null,
-  });
+  let searches = 0;
+  fixture.api.search = async () => {
+    searches++;
+    return {
+      revision: current.revision,
+      observedAt: Date.now(),
+      items: [
+        {
+          id: native,
+          project,
+          manifest: 'c'.repeat(64),
+          investigation,
+          created: new Date(1).toISOString(),
+          reviewAt: Date.now() + 60000,
+          saved: 1,
+          relationship: 'none',
+          related: null,
+          comparisonOf: null,
+          repository: null,
+          branch: null,
+          revision: null,
+          pullRequest: 184,
+          run: null,
+          test: 'checkout-confirms',
+          pinned: true,
+          status: 'failed',
+          completeness: 'complete',
+          availability: 'database-only',
+          trust: 'verified',
+          retry: 0,
+        },
+      ],
+      next: null,
+    };
+  };
 
   const source = randomUUID();
   const entry = {
@@ -1030,9 +1034,13 @@ async function historyRoute(browser: Browser) {
     await click('Overview');
     const first = page.locator('.recent .attempt-row').first();
     await expect(first).toContainText('checkout-confirms');
+    const count = searches;
+    const selectedAt = await page.evaluate(() => performance.now());
     await first.click();
     const preview = page.locator('.attempt-preview');
     await expect(preview.locator('.layer-stack')).toContainText('Not transferred');
+    if (selectedAt < 5000 && (await page.evaluate(() => performance.now())) < 9000)
+      assert.equal(searches, count);
     await checkAxe(page);
     await page.keyboard.press('Escape');
     await expect(first).toBeFocused();

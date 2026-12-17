@@ -147,12 +147,29 @@ const Projects = z.strictObject({
 const Overview = Projects.extend({
   health: z.enum(['ready', 'unsupported', 'unknown', 'stale', 'unavailable', 'denied']),
   reason: Capabilities.shape.reason,
-  disk: z.strictObject({
-    status: z.literal('unknown'),
-    reason: z.literal('not-inspected'),
-    source: z.literal('none'),
-    checkedAt: clock,
-  }),
+  disk: z.union([
+    z.strictObject({
+      status: z.literal('unknown'),
+      reason: z.enum(['not-inspected', 'unavailable']),
+      source: z.literal('none'),
+      checkedAt: clock,
+    }),
+    z.strictObject({
+      status: z.literal('observed'),
+      source: z.literal('filesystem'),
+      checkedAt: clock,
+      availableMiB: z.int().nonnegative(),
+    }),
+  ]),
+  copies: z
+    .strictObject({
+      source: z.literal('receipts'),
+      checkedAt: clock,
+      retained: z.int().nonnegative(),
+      lastRunning: z.int().nonnegative(),
+      attention: z.int().nonnegative(),
+    })
+    .nullable(),
   activity: z.strictObject({
     source: z.literal('receipts'),
     checkedAt: clock,

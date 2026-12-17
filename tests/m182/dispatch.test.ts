@@ -1302,6 +1302,29 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
   expect(native.history).toBeUndefined();
   const scoped = await openDispatch(store, { ...pick, history: true }, outcome);
   const history = scoped.history!;
+  expect(await native.check(true)).not.toHaveProperty('observation');
+  expect(await scoped.check(true)).not.toHaveProperty('observation');
+  const chosen = await openDispatch(
+    store,
+    { ...pick, history: true, machineSummary: true },
+    outcome,
+  );
+  expect(await chosen.check()).not.toHaveProperty('observation');
+  expect((await chosen.check(true)).observation).toEqual({
+    availableMiB: expect.any(Number),
+    retained: 0,
+    lastRunning: 0,
+    attention: 0,
+  });
+  const quota = vi.spyOn(space, 'free').mockImplementationOnce(() => {
+    throw Error('unavailable');
+  });
+  try {
+    expect((await chosen.check(true)).observation?.availableMiB).toBeNull();
+  } finally {
+    quota.mockRestore();
+    chosen.history?.close();
+  }
   const search = {
     session: randomUUID(),
     epoch: 'e'.repeat(64),
