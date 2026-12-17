@@ -101,10 +101,12 @@ export function statement(q: Query) {
 }
 // Only this small language is supported. No raw text crosses the API.
 export function parseSelect(text: string, project: Project): Query | null {
-  if (!text.length || text.length > 384 || /[^a-zA-Z0-9_,= '\r\n\t-]|--/.test(text)) return null;
+  if (!text.length || text.length > 384 || /[^a-zA-Z0-9_,= '\r\n\t-]/.test(text)) return null;
   const tokens: string[] = [];
   const scan = /[ \r\n\t]+|[a-zA-Z_][a-zA-Z0-9_]*|-?[0-9]+|'[a-z][a-z0-9_-]{0,47}'|[,=]/y;
   for (let at = 0; at < text.length;) {
+    // A quoted status is a single token. Only unquoted -- starts a comment.
+    if (text.startsWith('--', at)) return null;
     scan.lastIndex = at;
     const match = scan.exec(text);
     if (!match) return null;

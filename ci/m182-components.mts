@@ -87,6 +87,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
         stdin: {
           contents:
             "import {createRoot} from 'react-dom/client';" +
+            (screens
+              ? "import {checkQueries} from '../../../ci/m183-query-cases.mts';globalThis.checkQueries=checkQueries;"
+              : '') +
             (paired
               ? "import Page from './app/pair/page';"
               : "import {Compatibility as Page} from './src/compatibility';import {Hierarchy} from '@freezeci/ui';") +

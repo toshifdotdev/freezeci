@@ -1201,6 +1201,12 @@ it('shares the synthetic projection grammar and never accepts a free-form query'
     direction: 'desc',
     limit: 2,
   });
+  const quoted = source.replace('pending', 'retry--pending');
+  expect(parseSelect(quoted, 'checkout')?.filter).toEqual({
+    field: 'status',
+    equals: 'retry--pending',
+  });
+  expect(parseSelect(quoted.replace(' ORDER', '-- ORDER'), 'checkout')).toBeNull();
   const numeric = 'select delta from adjustments where delta=-2 order by stable_key asc limit 20';
   expect(parseSelect(numeric, 'reservation')?.filter).toEqual({ field: 'delta', equals: '-2' });
   for (const text of [

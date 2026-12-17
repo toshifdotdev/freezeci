@@ -8,6 +8,7 @@ import { entry, expectedRoute, startView, interact } from './m183-scenes.mts';
 import { discovery, tools } from './m183-product-plan.mts';
 import { exerciseDiscovery } from './m183-component-discovery.mts';
 import { exerciseTools } from './m183-component-tools.mts';
+import { exerciseRecovery } from './m183-screen-recovery.mts';
 
 export async function exerciseScreens(
   browser: Browser,
@@ -89,6 +90,8 @@ export async function exerciseScreens(
           await code.fill('0'.repeat(32));
           await code.press('Enter');
           await expect(code).toHaveCount(0);
+          if (surface === 'database' && primary)
+            await page.evaluate(() => Reflect.get(globalThis, 'checkQueries')());
           await startView(page, surface);
           await expect(page).toHaveURL(host.origin + expectedRoute(surface));
           await interact(page, surface, primary);
@@ -99,6 +102,7 @@ export async function exerciseScreens(
           await expect(page).toHaveURL(
             host.origin + (surface === 'config' ? '/start/' : expectedRoute(surface)),
           );
+          await exerciseRecovery(page, surface, primary);
           await page.evaluate(() => document.fonts.ready.then(() => true));
           const hits: number[] = await page.evaluate(() =>
             Array.from(Reflect.get(globalThis, 'm182Hits') as Set<number>),

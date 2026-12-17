@@ -16,6 +16,24 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('← Choose a source').click();
       await expect(result).toHaveCount(0);
       await expect(page.locator('.source-option')).toHaveCount(3);
+      const adoption = page.locator('.welcome .exchange-panel');
+      const header = adoption.locator('summary');
+      await header.press('Enter');
+      await expect(adoption).toContainText('Never trust keys supplied solely by the archive');
+      await button('2 · Review').click();
+      await expect(adoption).toContainText('Inspect without adopting');
+      await button('3 · Outcome').click();
+      const observed = adoption.getByRole('combobox');
+      await observed.selectOption('interrupted');
+      await expect(adoption).toContainText('Never retry an uncertain adoption');
+      await expect(adoption).toContainText('freezeci storage recover OPERATION');
+      await observed.selectOption(primary ? 'mismatch' : 'supplement');
+      await expect(adoption).toContainText(
+        primary ? 'Do not add trust to clear an error' : 'Compare the original witness',
+      );
+      await expect(adoption).not.toContainText('freezeci storage recover OPERATION');
+      await header.press('Enter');
+      await expect(adoption.locator('select')).toHaveCount(0);
       break;
     }
     case 'history': {
@@ -53,6 +71,27 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await expect(page.locator('.source-marks summary')).toContainText('Bookmarks · 1');
       await button('Remove event bookmark').click();
       await expect(page.locator('.source-marks')).toHaveCount(0);
+      const exposure = page.locator('.investigation .exchange-panel');
+      await exposure.locator('summary').press('Enter');
+      const review = button('Request encrypted export review');
+      await expect(review).toBeVisible();
+      await exposure.getByRole('radio', { name: 'Database only' }).check();
+      await expect(exposure).toContainText('Application image bytes stay behind');
+      await expect(review).toHaveCount(0);
+      await button('Review terminal steps').click();
+      await expect(exposure).toContainText('exchange export CAPTURE --mode database-only');
+      await exposure
+        .getByRole('radio', { name: primary ? 'Diagnostic summary' : 'Component inventory' })
+        .check();
+      await expect(exposure).toContainText('Cannot restore from a report');
+      await expect(exposure).not.toContainText('exchange export CAPTURE');
+      await button('Review terminal steps').click();
+      await expect(exposure).toContainText(
+        'exchange report CAPTURE --kind ' + (primary ? 'diagnostic' : 'table'),
+      );
+      await expect(review).toHaveCount(0);
+      await exposure.locator('summary').press('Enter');
+      await expect(exposure).not.toContainText('exchange report CAPTURE');
       break;
     }
     case 'evidence': {
@@ -140,6 +179,36 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('Back to checkpoints').click();
       await expect(request).toHaveCount(0);
       await expect(button('Verify checkpoint')).toBeVisible();
+      const list = page.getByRole('group', { name: 'Saved checkpoints' }).getByRole('button');
+      const peer = page.locator('.checkpoint-pair select');
+      await expect(button('Review comparison')).toBeDisabled();
+      await peer.selectOption({ index: 1 });
+      await expect(page.locator('.checkpoint-pair')).toContainText(
+        'Approval required to read both snapshots',
+      );
+      await button('Review comparison').click();
+      const comparison = page.locator('.checkpoint-review');
+      await expect(comparison).toContainText('Only totals reach this tab');
+      await comparison.getByRole('combobox', { name: 'Show', exact: true }).selectOption('orders');
+      const number = comparison.getByLabel('Page', { exact: true });
+      await number.fill('12');
+      await expect(request).toBeDisabled();
+      await comparison.getByLabel('Record set').selectOption('all');
+      await expect(number).toHaveValue('1');
+      await number.fill('11');
+      await expect(request).toBeEnabled();
+      await number.press('Escape');
+      await expect(comparison).toHaveCount(0);
+      await list.nth(1).click();
+      await expect(peer).toHaveValue('');
+      await expect(button('Review deletion')).toBeDisabled();
+      await list.first().click();
+      await button('Review deletion').click();
+      await expect(request).toBeDisabled();
+      await comparison.getByRole('checkbox').check();
+      await expect(request).toBeEnabled();
+      await button('Back to checkpoints').click();
+      await expect(request).toHaveCount(0);
       break;
     }
     default:
