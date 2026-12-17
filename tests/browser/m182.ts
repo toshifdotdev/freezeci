@@ -1322,6 +1322,7 @@ async function historyRoute(browser: Browser) {
     await expect(read.locator('h2')).toBeFocused();
     await click('Next →');
     await expect(read.locator('h2')).toHaveText('Assertion');
+    await expect(read.locator('h2')).toBeFocused();
     await click('Next →');
     await expect(read.locator('h2')).toHaveText('Manifest summary');
     await click('← Previous');
@@ -1334,6 +1335,7 @@ async function historyRoute(browser: Browser) {
     await selectedSource.press('ArrowDown');
     await page.keyboard.press('Enter');
     await expect(read.locator('h2')).toHaveText('Manifest summary');
+    await expect(read.locator('h2')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(selectedSource).toBeFocused();
     await inspector.locator('.source-tree button').filter({ hasText: 'Application image' }).click();

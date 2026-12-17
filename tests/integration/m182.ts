@@ -29,7 +29,9 @@ assert(
     env.GITHUB_REPOSITORY_ID === '1494777878' &&
     pairedWorkflow(env.GITHUB_WORKFLOW_REF),
 );
-const [home, project, target, install, other] = process.argv.slice(2);
+const [home, project, target, install, other, active] = process.argv.slice(2);
+const activeCopy = other === '--active-copy' ? Id.parse(active) : undefined;
+assert.equal(process.argv.length, activeCopy ? 8 : other ? 7 : 6);
 assert(
   home &&
     project &&
@@ -112,7 +114,11 @@ async function terminal(probe?: Probe, selection = id, history = false) {
     Id.parse(selection),
     '--project',
     profile,
-    ...(history ? ['--project-history', '--machine-summary', '--organize'] : []),
+    ...(activeCopy
+      ? ['--project-history', '--working-copies', '--storage-summary']
+      : history
+        ? ['--project-history', '--machine-summary', '--organize']
+        : []),
   ];
   assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
 
@@ -556,9 +562,7 @@ async function cross() {
 const instance = await chromium.launch({ headless: true });
 let pty: Pty | undefined;
 const started = performance.now();
-try {
-  console.log('M182 phase live-scope');
-  await principals();
+async function exerciseInstalled() {
   const open = async (probe?: Probe, selection = id, history = false) => {
     pty = await terminal(probe, selection, history);
     const t = pty;
@@ -610,6 +614,35 @@ try {
       if (!opened) await context.close();
     }
   };
+  if (activeCopy) {
+    const before = unwrap(await sdk.environments.list());
+    assert.equal(before.total, 1);
+    const copy = before.items[0]!;
+    assert(
+      copy.copy === activeCopy &&
+        copy.capture === id &&
+        copy.generation === 1 &&
+        copy.verified &&
+        !copy.modified &&
+        copy.phase === 'running',
+    );
+    const prior = await lib.operations();
+    const priorDispatch = await reads.list();
+    const host = await open(undefined, id, true);
+    try {
+      const { inspectActiveCopy } = await import('./m183-active.ts');
+      await inspectActiveCopy(host.page, profile, id, activeCopy);
+    } finally {
+      await host.close();
+    }
+    assert.deepEqual(unwrap(await sdk.environments.list()), before);
+    assert.deepEqual(await lib.operations(), prior);
+    assert.deepEqual(await reads.list(), priorDispatch);
+    assert.deepEqual(await lib.list(), baseline);
+    return;
+  }
+  console.log('M182 phase live-scope');
+  await principals();
   if (profile === 'reservation') {
     const operations = async () => (await lib.operations()).length;
     const original = await operations();
@@ -958,6 +991,9 @@ try {
   }
   assert.deepEqual(await lib.list(), baseline);
   console.log('M183 history', profile, 1, 1, 1);
+}
+try {
+  await exerciseInstalled();
 } finally {
   try {
     if (pty) await pty.finish();

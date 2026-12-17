@@ -225,6 +225,19 @@ async function journey(project: 'checkout' | 'reservation') {
       );
       assert.equal(data.payload.startedFrom, 'captured');
       assert(data.payload.isolated && data.payload.retained === false);
+      if (paired && !native) {
+        // Review the installed browser while this exact verified copy still
+        // exists. The original cleanup finally owns the copy on every outcome.
+        const driver = join(fixture, 'tests/integration/m182.ts');
+        assert.equal(realpathSync(driver), driver);
+        execFileSync(
+          process.execPath,
+          [driver, home, project, target, install, '--active-copy', copy.copy],
+          { cwd: install, stdio: 'inherit', timeout: 90000 },
+        );
+        assert.deepEqual(unwrap(await client.environments.list()).items, [copy]);
+        assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+      }
       if (native && project === 'checkout') {
         const { studyEvidence } = await import('./m182-study.ts');
         await studyEvidence(client, home, project, target, copy.copy, experiment.id);

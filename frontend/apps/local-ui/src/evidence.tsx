@@ -193,6 +193,7 @@ export function Inspector({
   const container = useRef<HTMLElement>(null),
     heading = useRef<HTMLHeadingElement>(null),
     toggle = useRef<HTMLButtonElement>(null);
+  const focusAfterCommit = useRef<'reader' | 'tree' | 'toggle' | null>(null);
   const narrow = space < 49;
   const three = wide && space >= 72 && !focused;
   const showingList = narrow && list && !focused;
@@ -237,6 +238,23 @@ export function Inspector({
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+  // The selected row unmounts when the narrow reader opens. Move focus
+  // during that commit so the next key cannot fall through to the body.
+  useLayoutEffect(() => {
+    const target = focusAfterCommit.current;
+    if (!target) return;
+    focusAfterCommit.current = null;
+    if (target === 'reader') heading.current?.focus();
+    else if (target === 'toggle') toggle.current?.focus();
+    else {
+      const button = container.current?.querySelector<HTMLButtonElement>(
+        '.source-tree button[aria-pressed="true"]',
+      );
+      const section = button?.closest('details');
+      if (section) section.open = true;
+      button?.focus();
+    }
+  });
   function choose(id: Source) {
     selectField('');
     if (typeof id === 'number') {
@@ -244,20 +262,11 @@ export function Inspector({
       pick(id);
     } else viewRecord(id);
     browse(false);
-    if (narrow || focused) {
-      requestAnimationFrame(() => heading.current?.focus());
-    }
+    if (narrow || focused) focusAfterCommit.current = 'reader';
   }
   function back() {
+    focusAfterCommit.current = 'tree';
     browse(true);
-    requestAnimationFrame(() => {
-      const button = container.current?.querySelector<HTMLButtonElement>(
-        '.source-tree button[aria-pressed="true"]',
-      );
-      const section = button?.closest('details');
-      if (section) section.open = true;
-      button?.focus();
-    });
   }
   function move(e: KeyboardEvent<HTMLElement>) {
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
@@ -316,8 +325,8 @@ export function Inspector({
     );
   }
   function exit() {
+    focusAfterCommit.current = 'toggle';
     focus(false);
-    requestAnimationFrame(() => toggle.current?.focus());
   }
   const tab = showProps && format === 'Properties' ? 'Fields' : format;
   return (
@@ -395,8 +404,8 @@ export function Inspector({
             onClick={() => {
               if (focused) exit();
               else {
+                focusAfterCommit.current = 'reader';
                 focus(true);
-                requestAnimationFrame(() => heading.current?.focus());
               }
             }}
           >
