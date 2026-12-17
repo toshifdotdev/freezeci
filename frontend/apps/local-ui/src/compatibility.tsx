@@ -29,7 +29,7 @@ function PanelCheck({ narrow }: { narrow: boolean }) {
             <span className="index">01 / Layout</span>
             <h2>Resize the panels</h2>
             <p>
-              Drag or focus the divider and use the {narrow ? 'up and down' : 'left and right'}{' '}
+              Drag the divider or focus it and use the {narrow ? 'up and down' : 'left and right'}{' '}
               arrow keys.
             </p>
           </section>
@@ -41,7 +41,7 @@ function PanelCheck({ narrow }: { narrow: boolean }) {
           <section className="pane">
             <span className="index">02 / Position</span>
             <h2>Check the edges</h2>
-            <p>The diamond should stay in this panel.</p>
+            <p>Keep the diamond in this panel.</p>
             <span className="marker" aria-hidden="true" />
           </section>
         </Panel>
