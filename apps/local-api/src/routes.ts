@@ -13,7 +13,24 @@ export const prefix = '/local/v1/';
 // These are exact addresses for the same public pairing document. Never
 // infer an API selection, project, or authority from a document request.
 export function pairingPage(path: string) {
-  return path === '/' || path === '/start/' || path === '/overview/' || path === '/investigations/';
+  return (
+    path === '/' ||
+    path === '/projects/' ||
+    path === '/start/' ||
+    path === '/overview/' ||
+    path === '/investigations/' ||
+    path === '/investigation/' ||
+    path === '/evidence/' ||
+    path === '/restore/' ||
+    path === '/environments/' ||
+    path === '/workbench/' ||
+    path === '/database/' ||
+    path === '/diagnostics/' ||
+    path === '/settings/' ||
+    path === '/storage/' ||
+    path === '/runner/' ||
+    path === '/logs/'
+  );
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hex = /^[a-f0-9]{64}$/;
@@ -23,8 +40,19 @@ export const endpoints = [
   ['close', 'DELETE', 'session'],
   ['capabilities', 'GET', 'capabilities'],
   ['discover', 'POST', 'projects/discovery'],
+  ['configuration', 'POST', 'configuration/preview'],
   ['config', 'GET', 'projects/:id/config'],
   ['projects', 'GET', 'projects'],
+  ['diagnostics', 'GET', 'diagnostics'],
+  ['report', 'POST', 'diagnostics/preview'],
+  ['storage', 'GET', 'storage'],
+  ['dependencies', 'POST', 'storage/dependencies'],
+  ['findings', 'POST', 'findings/read'],
+  ['channels', 'POST', 'channels/read'],
+  ['facts', 'POST', 'queries'],
+  ['comparison', 'POST', 'comparisons'],
+  ['environments', 'GET', 'environments'],
+  ['checkpoints', 'GET', 'checkpoints'],
   ['saved', 'GET', 'investigations/saved'],
   ['search', 'POST', 'investigations/search'],
   ['investigation', 'GET', 'investigations/:id'],
@@ -205,8 +233,19 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
     [
       'projects',
       'discover',
+      'configuration',
       'config',
       'overview',
+      'facts',
+      'diagnostics',
+      'report',
+      'storage',
+      'dependencies',
+      'findings',
+      'channels',
+      'comparison',
+      'environments',
+      'checkpoints',
       'saved',
       'search',
       'investigation',
@@ -282,6 +321,10 @@ export async function message(
 }
 export function payload<
   K extends
+    | 'FactRequest'
+    | 'Configuration'
+    | 'DiagnosticSelection'
+    | 'StorageSelection'
     | 'Discovery'
     | 'InvestigationSearch'
     | 'Exchange'

@@ -65,6 +65,97 @@ function displayValue(key: Setting, value: Display[Setting]) {
   return value + '%';
 }
 
+function Portable({
+  saved,
+  locked,
+  change,
+}: {
+  saved: Display;
+  locked: boolean;
+  change: (value: Display) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  const [result, explain] = useState('');
+  const code = ['FC1', saved.theme, saved.density, saved.text, saved.motion].join('/');
+  function preview() {
+    if (!input.current || locked) return;
+    const raw = input.current.value;
+    input.current.value = '';
+    const parts = raw.split('/');
+    const theme = options.theme.find((v) => v === parts[1]);
+    const density = options.density.find((v) => v === parts[2]);
+    const text = options.text.find((v) => v === parts[3]);
+    const motion = options.motion.find((v) => v === parts[4]);
+    if (
+      raw.length > 64 ||
+      parts.length !== 5 ||
+      parts[0] !== 'FC1' ||
+      !theme ||
+      !density ||
+      !text ||
+      !motion
+    ) {
+      explain('Invalid display code. Copy only the complete FC1 line from Appearance.');
+      return;
+    }
+    const next = { ...saved, theme, density, text, motion };
+    if (settings.every((key) => saved[key] === next[key])) {
+      explain('These values already match your saved preferences.');
+      return;
+    }
+    change(next);
+    explain('Preview loaded. Review the differences, validate and save to keep them.');
+  }
+  return (
+    <details
+      className="portable-view"
+      onToggle={(e) => {
+        if (!e.currentTarget.open) {
+          if (input.current) input.current.value = '';
+          explain('');
+        }
+      }}
+    >
+      <summary>Portable preferences</summary>
+      <div>
+        <section>
+          <h3>Saved display code</h3>
+          <p>
+            Only theme, density, text size and motion travel with this code. Select the line to copy
+            it manually.
+          </p>
+          <code dir="ltr">{code}</code>
+          <p>Project settings, credentials, session data and evidence stay here.</p>
+        </section>
+        <section>
+          <label>
+            Display code from another installation
+            <input
+              ref={input}
+              dir="ltr"
+              autoComplete="off"
+              spellCheck={false}
+              autoCapitalize="none"
+              disabled={locked}
+              onChange={(e) => {
+                if (e.currentTarget.value.length > 64) {
+                  e.currentTarget.value = '';
+                  explain('Code too long. Copy only the FC1 line.');
+                } else explain('');
+              }}
+            />
+          </label>
+          {locked && <p>Finish or discard current changes before importing another code.</p>}
+          <button type="button" className="jump" disabled={locked} onClick={preview}>
+            Preview display code
+          </button>
+          <p aria-live="polite">{result}</p>
+        </section>
+      </div>
+    </details>
+  );
+}
+
 function ThemeSample({ theme }: { theme: string }) {
   return (
     <b className="theme-sample" data-sample={theme} aria-hidden="true">
@@ -319,6 +410,9 @@ export function Appearance({
           >
             {stale ? 'Review conflict' : changes.length ? 'Review · ' + count : count}
           </Button>
+          {!query.trim() && (
+            <Portable saved={saved} locked={locked || !!changes.length} change={onChange} />
+          )}
           {(stale || !!changes.length) && (
             <button type="button" className="jump" disabled={busy} onClick={onDiscard}>
               Discard

@@ -173,6 +173,18 @@ export async function handle(
       if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
       return auth.fence(t, state);
     }
+    if (name === 'configuration') {
+      if (!api.configuration || !api.discover) deny(404, 'setup');
+      await fence();
+      const guard = auth.grant(t);
+      const review = await api.configuration(
+        { ...guard, valid: () => guard.valid() && !res.destroyed && performance.now() < deadline },
+        payload(m, 'Configuration'),
+      );
+      const checkedAt = await fence();
+      if (performance.now() >= deadline) deny(409, 'setup');
+      return send(res, 'ConfigurationReview', { ...review, scope: t.target, epoch, checkedAt });
+    }
     if (api.discover && name !== 'discover' && name !== 'config' && name !== 'list')
       deny(404, 'setup');
     if (name === 'discover' || name === 'config') {
@@ -234,6 +246,92 @@ export async function handle(
     }
     await fence();
     const gate = auth.grant(t);
+    if (name === 'diagnostics' || name === 'report') {
+      const filter = name === 'report' ? payload(m, 'DiagnosticSelection') : undefined;
+      if (filter && !Object.values(filter).some(Boolean)) deny(400, 'selection');
+      const items = !filter || filter.operations ? (await api.list()).items : [];
+      const state = await snapshot(api, auth, !filter || filter.resources || filter.copies);
+      const support =
+        (state.reason === 'ready' || state.reason === 'pinned') && api.support?.mode === 'support'
+          ? api.support
+          : undefined;
+      if (!state.history) deny(404, 'metadata');
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      const common = {
+        scope: t.target,
+        epoch,
+        source: 'paired' as const,
+        project: state.project,
+        checkedAt: auth.fence(t, state),
+      };
+      if (filter && support) {
+        const receipt = await support.preview(
+          gate,
+          t.revision,
+          filter,
+          () => !res.destroyed && performance.now() < deadline,
+        );
+        await fence();
+        return send(res, 'DiagnosticReport', { ...common, ...receipt });
+      }
+      const operations = {
+        unknown: items.filter((r) => r.state === 'uncertain').length,
+        failed: items.filter((r) => r.state === 'failed').length,
+        active: items.filter((r) => r.state === 'queued' || r.state === 'started').length,
+      };
+      const availableMiB = state.observation?.availableMiB ?? null,
+        attention = state.observation?.attention ?? null;
+      if (filter)
+        return send(res, 'DiagnosticReport', {
+          ...common,
+          review: null,
+          fields: {
+            operations: filter.operations ? operations : null,
+            availableMiB: filter.resources ? availableMiB : null,
+            copiesNeedingAttention: filter.copies ? attention : null,
+            health: filter.health ? state.reason : null,
+          },
+        });
+      auth.sweep();
+      const sessions = auth.ids().length;
+      return send(res, 'Diagnostics', {
+        ...common,
+        checkedAt: auth.fence(t, state),
+        access: {
+          sessions,
+          idleUntil: t.idle,
+          expires: t.absolute,
+          workingCopies: state.workingCopies,
+        },
+        ...operations,
+        availableMiB,
+        attention,
+        reason: state.reason,
+      });
+    }
+    if (name === 'storage' || name === 'dependencies') {
+      const connected = () => !res.destroyed && performance.now() < deadline;
+      if (name === 'dependencies') {
+        const selected = payload(m, 'StorageSelection');
+        if (selected.target !== t.target || selected.epoch !== epoch) deny(409, 'scope');
+      }
+      const data =
+        name === 'storage'
+          ? await api.storage(gate, t.revision, connected)
+          : await api.dependencies(gate, t.revision, connected);
+      const state = await snapshot(api, auth);
+      if (!connected() || t.epoch !== epoch || !state.history) deny(409, 'epoch');
+      const common = {
+        scope: t.target,
+        project: state.project,
+        source: 'paired' as const,
+        epoch,
+        checkedAt: auth.fence(t, state),
+      };
+      return 'parts' in data
+        ? send(res, 'Dependencies', { ...common, ...data })
+        : send(res, 'Storage', { ...common, ...data });
+    }
     if (name === 'investigation' || name === 'components' || name === 'component') {
       const selected = name === 'component' ? t.components?.get(id) : undefined;
       const attempt = name === 'component' ? selected?.attempt : id;
@@ -259,7 +357,13 @@ export async function handle(
         attempt,
         manifest: summary.manifest,
       };
-      if (name === 'investigation') return send(res, 'Investigation', { ...summary, ...base });
+      if (name === 'investigation')
+        return send(res, 'Investigation', {
+          ...summary,
+          ...base,
+          reviewExport: api.exportMode(capture),
+          reviewRestore: api.canRestore(capture),
+        });
       if (name === 'component') {
         if (
           !selected ||
@@ -275,12 +379,174 @@ export async function handle(
       }
       const handles = (t.components ??= new Map());
       const items = components.map(({ id: internal, ...item }) => {
+        const previous = [...handles].find(
+          ([, known]) =>
+            known.attempt === attempt &&
+            known.component === internal &&
+            known.manifest === summary.manifest,
+        );
+        if (previous) handles.delete(previous[0]);
         while (handles.size >= 256) handles.delete(handles.keys().next().value!);
-        const component = randomUUID();
-        handles.set(component, { attempt, component: internal, manifest: summary.manifest });
+        const component = previous?.[0] ?? randomUUID();
+        handles.set(
+          component,
+          previous?.[1] ?? { attempt, component: internal, manifest: summary.manifest },
+        );
         return { ...item, component };
       });
       return send(res, 'Components', { ...base, items });
+    }
+    if (name === 'findings' || name === 'channels' || name === 'facts' || name === 'comparison') {
+      const { operation } = payload(m, 'FactRequest');
+      if (!t.views.has(operation)) deny(404, 'metadata');
+      const receipt = await api.latest(operation);
+      const state = await snapshot(api, auth);
+      const checkedAt = auth.fence(t, state);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      if (
+        !state.history ||
+        !state.workingCopies ||
+        !t.views.has(operation) ||
+        (name === 'findings'
+          ? receipt.action !== 'finding list'
+          : name === 'channels'
+            ? receipt.action !== 'app logs'
+            : name === 'facts'
+              ? receipt.action !== 'facts' && receipt.action !== 'db query'
+              : receipt.action !== 'checkpoint compare') ||
+        receipt.state !== 'complete' ||
+        receipt.receipt?.id !== operation
+      )
+        deny(404, 'metadata');
+      if (name === 'findings') {
+        const page = api.takeHistory(gate, operation);
+        const selected = t.copies?.get(page.handle);
+        if (
+          !selected ||
+          selected.revision !== page.revision ||
+          selected.generation !== page.generation
+        )
+          deny(404, 'metadata');
+        return send(res, 'RunHistory', {
+          ...page,
+          operation,
+          scope: t.target,
+          epoch,
+          project: state.project,
+          source: 'paired',
+          checkedAt,
+        });
+      }
+      if (name === 'channels')
+        return send(res, 'ServiceEvents', {
+          ...api.takeEvents(gate, operation),
+          operation,
+          scope: t.target,
+          epoch,
+          project: state.project,
+          source: 'paired',
+          checkedAt,
+        });
+      if (name === 'comparison')
+        return send(res, 'ComparisonResult', {
+          ...api.takeComparison(gate, operation),
+          operation,
+          scope: t.target,
+          project: state.project,
+          epoch,
+          source: 'paired',
+          checkedAt,
+        });
+      const data =
+        receipt.action === 'db query'
+          ? api.takePage(gate, operation)
+          : api.takeFacts(gate, operation);
+      if ('handle' in data) {
+        const copy = t.copies?.get(data.handle);
+        if (!copy || copy.generation !== data.generation || copy.revision !== data.revision)
+          deny(404, 'metadata');
+      }
+      return send(res, 'QueryResult', {
+        ...data,
+        operation,
+        scope: t.target,
+        project: state.project,
+        epoch,
+        source: 'paired',
+        checkedAt,
+      });
+    }
+    if (name === 'checkpoints') {
+      const result = await api.checkpoints(
+        gate,
+        t.revision,
+        () => !res.destroyed && performance.now() < deadline,
+      );
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      if (!state.history || !state.workingCopies) deny(404, 'metadata');
+      const checkedAt = auth.fence(t, state);
+      const next = new Map<string, string>();
+      const items = result.items.map(({ id: internal, ...fields }) => {
+        const handle =
+          [...(t.checkpoints ?? [])].find(([, saved]) => internal === saved)?.[0] ?? randomUUID();
+        next.set(handle, internal);
+        return { ...fields, handle };
+      });
+      t.checkpoints = next;
+      return send(res, 'Checkpoints', {
+        compareRows: result.compareRows,
+        source: 'paired',
+        scope: t.target,
+        epoch,
+        project: state.project,
+        checkedAt,
+        items,
+        more: result.more,
+      });
+    }
+    if (name === 'environments') {
+      const result = await api.environments(
+        gate,
+        t.revision,
+        () => !res.destroyed && performance.now() < deadline,
+      );
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      if (!state.history || !state.workingCopies) deny(404, 'metadata');
+      const checkedAt = auth.fence(t, state);
+      const next: NonNullable<typeof t.copies> = new Map();
+      const builds: NonNullable<typeof t.builds> = new Map();
+      const items = result.items.map(({ copy, prepared, ...fields }) => {
+        const { generation, revision } = fields;
+        const old = [...(t.copies ?? [])].find(
+          ([, c]) => c.copy === copy && c.generation === generation && c.revision === revision,
+        );
+        const handle = old?.[0] ?? randomUUID();
+        next.set(handle, { copy, generation, revision });
+        let build: string | null = null;
+        if (prepared) {
+          build =
+            [...(t.builds ?? [])].find(
+              ([, v]) => v.copyHandle === handle && v.build === prepared,
+            )?.[0] ?? randomUUID();
+          builds.set(build, { copyHandle: handle, build: prepared });
+        }
+        return { ...fields, handle, prepared: build };
+      });
+      t.copies = next;
+      t.builds = builds;
+      return send(res, 'Environments', {
+        attempt: attemptHandles((t.attempts ??= new Map<string, string>()))(result.capture),
+        checkpoints: result.checkpoints,
+        source: 'paired',
+        scope: t.target,
+        epoch,
+        project: state.project,
+        checkedAt,
+        items,
+        more: result.more,
+      });
     }
     if (name === 'saved') {
       const saved = await api.saved(
@@ -398,9 +664,61 @@ export async function handle(
           : { ...payload(m, 'Cancellation'), action: 'cancel' as const };
       if (intent.epoch !== t.epoch || intent.target !== t.target) deny(409, 'target');
       if (intent.action === 'pin' && 'attempt' in intent) {
+        if (typeof intent.attempt !== 'string') deny(404, 'metadata');
         const capture = t.attempts?.get(intent.attempt);
         if (!capture || !api.pairedCapture(capture)) deny(404, 'metadata');
       }
+      if (intent.action === 'exchange export') {
+        const capture = t.attempts?.get(intent.attempt);
+        if (!capture || !api.pairedCapture(capture) || api.exportMode(capture) !== intent.mode)
+          deny(404, 'metadata');
+      }
+      if (intent.action === 'restore-full' || intent.action === 'restore-database') {
+        const capture = t.attempts?.get(intent.attempt);
+        if (!capture || !api.pairedCapture(capture) || !api.canRestore(capture))
+          deny(404, 'metadata');
+      }
+      const selected =
+        'handle' in intent && typeof intent.handle === 'string'
+          ? t.copies?.get(intent.handle)
+          : undefined;
+      if (
+        'handle' in intent &&
+        (!selected ||
+          selected.revision !== intent.revision ||
+          selected.generation !== intent.generation)
+      )
+        deny(404, 'metadata');
+      const build = intent.action === 'app replace' ? t.builds?.get(intent.build) : undefined;
+      if (intent.action === 'app replace' && (!build || build.copyHandle !== intent.handle))
+        deny(404, 'metadata');
+      const saved =
+        'checkpoint' in intent && intent.checkpoint !== null
+          ? t.checkpoints?.get(intent.checkpoint)
+          : undefined;
+      if ('checkpoint' in intent && intent.checkpoint !== null && !saved) deny(404, 'metadata');
+      const peer =
+        intent.action === 'checkpoint compare' ? t.checkpoints?.get(intent.other) : undefined;
+      if (intent.action === 'checkpoint compare' && (!saved || !peer || peer === saved))
+        deny(404, 'metadata');
+      const checkpoint =
+        saved && peer
+          ? {
+              id: saved,
+              other: peer,
+              ...(intent.action === 'checkpoint compare' && intent.selection
+                ? { selection: intent.selection }
+                : {}),
+            }
+          : intent.action === 'env duplicate'
+            ? {}
+            : intent.action === 'checkpoint create'
+              ? { label: intent.label }
+              : intent.action === 'env reset'
+                ? { loss: intent.loss, ...(saved ? { id: saved } : {}) }
+                : saved
+                  ? { id: saved }
+                  : undefined;
       let change = intent.action === 'organize' ? intent.change : undefined;
       if (change && 'attempt' in change) {
         const capture = t.attempts?.get(change.attempt);
@@ -413,6 +731,18 @@ export async function handle(
         intent.action === 'cancel' ? id : intent.action === 'reconcile' ? intent.operation : null,
         'sequence' in intent ? intent.sequence : 0,
         change,
+        selected,
+        checkpoint,
+        build?.build,
+        intent.action === 'db query'
+          ? { handle: intent.handle, query: intent.query, pageFrom: intent.pageFrom }
+          : undefined,
+        intent.action === 'db edit' ? intent.edit : undefined,
+        intent.action === 'rerun' ||
+          intent.action === 'finding list' ||
+          intent.action === 'finding record'
+          ? intent
+          : undefined,
       );
       await fence();
       auth.touch(t);

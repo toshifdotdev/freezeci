@@ -77,7 +77,7 @@ export async function inspectChange(
     }
     case 'exchange export':
     case 'exchange report': {
-      const { preview } = await outgoing(s, a);
+      const { preview } = await outgoing(s, a, id);
       room(s.root, s.state, preview.wireBytes);
       return { project: s.state.captures.get(a.target)!.project, details: preview };
     }
@@ -109,7 +109,8 @@ export async function exchange(
     if (s.state.seq > 19980) fail('quota');
     if (pending(s.state).length || s.state.transfers.size || drift(s.root, s.state) !== 'ok')
       fail('incomplete');
-    const prepared = await outgoing(s, a);
+
+    const prepared = await outgoing(s, a, id);
     if (canonical(expected) !== canonical(prepared.preview)) fail('conflict');
     return send(s, id, a, prepared, check);
   }

@@ -42,6 +42,9 @@ export type Tab = {
   seen: Set<string>;
   nonces: Map<string, number>;
   cursors: Map<string, View>;
+  checkpoints?: Map<string, string>;
+  builds?: Map<string, { copyHandle: string; build: string }>;
+  copies?: Map<string, { copy: string; generation: number; revision: number }>;
   attempts?: Map<string, string>;
   components?: Map<string, { attempt: string; component: string; manifest: string }>;
   target: string;
@@ -163,6 +166,9 @@ export function sessions(
         tab.nonces.clear();
         tab.cursors.clear();
         tab.attempts?.clear();
+        tab.copies?.clear();
+        tab.checkpoints?.clear();
+        tab.builds?.clear();
         tab.components?.clear();
         tab.seen.clear();
         tab.views.clear();
@@ -299,6 +305,9 @@ export function sessions(
     }
     return t;
   }
+  // A consumed writer can span several authenticated head changes. Never
+  // advance another grant or a tab's stale handles across the epoch fence.
+  const writers = new Set<(tab: Tab, previous: string) => void>();
   function fence(t: Tab, state: Snapshot, refresh = false) {
     const time = active(t);
     if (t.trust !== state.trust) {
@@ -309,13 +318,18 @@ export function sessions(
       if (!refresh) deny(409, 'revision');
       t.cursors.clear();
       t.attempts?.clear();
+      t.copies?.clear();
+      t.checkpoints?.clear();
+      t.builds?.clear();
       t.components?.clear();
       t.nonces.clear();
       t.views.clear();
       delete t.preview;
       t.target = token();
+      const previous = t.epoch;
       t.epoch = token();
       t.revision = state.revision;
+      for (const advance of writers) advance(t, previous);
     }
     return time;
   }
@@ -329,6 +343,7 @@ export function sessions(
       target: t.target,
       reason: state.reason,
       history: state.history,
+      workingCopies: state.history && state.workingCopies,
       canPin: state.reason === 'ready',
     };
   }
@@ -359,8 +374,21 @@ export function sessions(
       return [...tabs.values()].map((t) => t.id);
     },
     grant: (t: Tab) => {
-      const epoch = t.epoch;
-      return { session: t.id, signal: t.abort.signal, valid: () => valid(t) && t.epoch === epoch };
+      let epoch = t.epoch;
+      return {
+        session: t.id,
+        signal: t.abort.signal,
+        valid: () => valid(t) && t.epoch === epoch,
+        followWrite(head) {
+          const advance = (tab: Tab, previous: string) => {
+            if (tab === t && previous === epoch && head() === t.revision) epoch = t.epoch;
+          };
+          writers.add(advance);
+          return () => {
+            writers.delete(advance);
+          };
+        },
+      };
     },
   };
 }

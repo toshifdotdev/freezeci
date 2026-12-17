@@ -12,18 +12,42 @@ import { useForm, useWatch } from 'react-hook-form';
 import { createStore, useStore } from 'zustand';
 import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
 import { Investigations, Recent } from './investigations';
+import { Settings, useDesktopAlerts, type Binding } from './settings';
+import { Diagnostics } from './diagnostics';
+import { Storage } from './storage';
+import { Workbench, type Place, type Template } from './workbench';
+import { Environments } from './environments';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
-import { connection, destinations, problem } from './foundation';
+import { connection, destinations, detailPath, problem } from './foundation';
 import type { Session, View } from './session';
 
 type Display = Wire['Presentation'];
-type Section = 'investigations' | 'activity' | 'overview' | 'preferences';
+type Section =
+  | 'settings'
+  | 'diagnostics'
+  | 'storage'
+  | 'workbench'
+  | 'investigations'
+  | 'environments'
+  | 'activity'
+  | 'overview'
+  | 'preferences';
 type Summary = Pick<
   Wire['Overview'],
   'health' | 'reason' | 'activity' | 'checkedAt' | 'copies' | 'disk'
 > & { started: number };
-const sections: Section[] = ['overview', 'investigations', 'activity', 'preferences'];
+const sections: Section[] = [
+  'overview',
+  'investigations',
+  'environments',
+  'workbench',
+  'storage',
+  'diagnostics',
+  'settings',
+  'activity',
+  'preferences',
+];
 const pinState = {
   setup: 'Setup only',
   ready: 'Eligible for a pin request',
@@ -248,26 +272,87 @@ function RailItem({
   );
 }
 
-export function Dashboard({
-  view,
-  api,
-  children,
-  shortcutEnabled,
-  enableShortcut,
-}: {
+type DashboardProps = {
   shortcutEnabled: boolean;
   enableShortcut: (value: boolean) => void;
   view: View;
   api: Session;
   children: (split: number) => ReactNode;
-}) {
-  const [entry] = useState<'activity' | 'overview' | 'investigations'>(() =>
-    location.pathname === destinations.C02
-      ? 'overview'
-      : location.pathname === destinations.C03
-        ? 'investigations'
-        : 'activity',
+};
+// Pending → ready replaces the authority-bound controls. Layout and the
+// opaque return location live only for this pairing epoch, never in history.
+export function Dashboard(props: DashboardProps) {
+  const [previousTool, rememberTool] = useState<Place>();
+  const [template, saveTemplate] = useState<Template>();
+  return (
+    <Workspace
+      key={props.view.reason}
+      {...props}
+      previousTool={previousTool}
+      rememberTool={rememberTool}
+      template={template}
+      saveTemplate={saveTemplate}
+    />
   );
+}
+function Workspace({
+  view,
+  api,
+  children,
+  shortcutEnabled,
+  enableShortcut,
+  previousTool,
+  rememberTool,
+  template,
+  saveTemplate,
+}: DashboardProps & {
+  previousTool: Place | undefined;
+  rememberTool: (place: Place | undefined) => void;
+  template: Template | undefined;
+  saveTemplate: (template: Template | undefined) => void;
+}) {
+  const [binding, bind] = useState<Binding>('off');
+  const alerts = useDesktopAlerts(api, view.epoch, view.selected);
+  const [work, selectCopy] = useState<Place>();
+  const [editingCopy, protectEditor] = useState(false);
+  const [entry] = useState<
+    | 'diagnostics'
+    | 'settings'
+    | 'storage'
+    | 'workbench'
+    | 'activity'
+    | 'overview'
+    | 'investigations'
+    | 'environments'
+  >(() =>
+    location.pathname === destinations.C14
+      ? 'diagnostics'
+      : location.pathname === destinations.C15
+        ? 'settings'
+        : location.pathname === destinations.C13
+          ? 'storage'
+          : location.pathname === destinations.C08 ||
+              location.pathname === destinations.C09 ||
+              location.pathname === destinations.C11 ||
+              location.pathname === destinations.C10
+            ? 'workbench'
+            : location.pathname === destinations.C07
+              ? 'environments'
+              : location.pathname === destinations.C02 ||
+                  (location.pathname === '/' &&
+                    !view.activityPending &&
+                    !view.working &&
+                    !view.plan &&
+                    !view.selected &&
+                    !view.unresolved &&
+                    api.menu().some((c) => c.id === 'investigations') &&
+                    (view.reason === 'ready' || view.reason === 'pinned'))
+                ? 'overview'
+                : location.pathname === destinations.C03 || detailPath(location.pathname)
+                  ? 'investigations'
+                  : 'activity',
+  );
+  const [reading, selectReading] = useState(0);
   const [pane, show] = useState<Section>('activity');
   const [arriving, arrive] = useState(entry !== 'activity');
   const [host, report] = useState<Summary>();
@@ -305,7 +390,14 @@ export function Dashboard({
   const mounted = useRef(false);
   const active = useRef(false);
   const history = api.menu().some((c) => c.id === 'investigations');
-  const historyView = pane === 'investigations' || (pane === 'overview' && history);
+  const historyView =
+    pane === 'settings' ||
+    pane === 'diagnostics' ||
+    pane === 'storage' ||
+    pane === 'workbench' ||
+    pane === 'environments' ||
+    pane === 'investigations' ||
+    (pane === 'overview' && history);
   const project = view.project === 'checkout' ? 'Checkout' : 'Reservation';
   const dirty =
     !!values &&
@@ -321,7 +413,26 @@ export function Dashboard({
           : view.plan?.decision === 'waiting' || view.plan?.decision === 'approved'
             ? 'Finish the terminal review first.'
             : '';
+  const openCopies =
+    api.menu().some((item) => item.id === 'environments') && !blocked
+      ? () => go('environments')
+      : undefined;
+  const action = view.selected?.action;
+  const relatedTool = action?.startsWith('db ')
+    ? 'database'
+    : action === 'app logs'
+      ? 'logs'
+      : action === 'rerun' || action?.startsWith('finding ')
+        ? 'runner'
+        : undefined;
+  const resume: Place | undefined =
+    relatedTool &&
+    relatedTool !== previousTool?.section &&
+    !(relatedTool === 'database' && previousTool?.layout?.panels.includes('database'))
+      ? { section: relatedTool }
+      : previousTool;
   function unavailable(id: Destination) {
+    if (editingCopy) return 'Finish the temporary edit or discard its draft.';
     return id === 'activity' && view.unresolved && !busy && !view.working && !dirty && !stale
       ? ''
       : blocked;
@@ -355,6 +466,15 @@ export function Dashboard({
           } else if (entry !== 'activity') {
             try {
               api.access().select(entry);
+              // A reload can restore only the public destination, never a selection.
+              if (entry === 'overview' && location.pathname === '/')
+                window.history.replaceState(null, '', destinations.C02);
+              if (entry === 'investigations' && detailPath(location.pathname)) {
+                window.history.replaceState(null, '', destinations.C03);
+                tell(
+                  'Choose an investigation again. Private selections are cleared when the page closes.',
+                );
+              }
               arrive(false);
               show(entry);
               if (entry === 'overview') void request(entry);
@@ -383,7 +503,7 @@ export function Dashboard({
     window.scrollTo({ top: 0, behavior: 'instant' });
     if (heading && heading.getBoundingClientRect().bottom > window.innerHeight)
       heading.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-  }, [pane]);
+  }, [pane, reading]);
   async function request(task: 'overview' | 'preferences' | 'discard' | 'validate' | 'save') {
     if (active.current || !current()) return;
     active.current = true;
@@ -468,19 +588,63 @@ export function Dashboard({
       tell('Display settings changed. Reload before editing.');
     }
   }
-  function address(id: Destination) {
+  function requestReview(change: NonNullable<Parameters<Session['plan']>[1]>) {
+    if (blocked || active.current || !current() || (editingCopy && change.kind !== 'mutation'))
+      return;
+    try {
+      address('activity');
+      api.access().select('activity');
+    } catch {
+      api.end('Navigation unavailable. Pair again from the terminal.');
+      return;
+    }
+    show('activity');
+    void api.plan(null, change);
+  }
+  function address(id: Destination, tool?: Place) {
     // Only fixed read destinations can enter history. Ordinary single-capture
     // sessions stay on the root unless opened directly on Overview.
     if (!history && location.pathname === '/') return;
     const path =
-      id === 'overview' ? destinations.C02 : id === 'investigations' ? destinations.C03 : '/';
+      id === 'settings'
+        ? destinations.C15
+        : id === 'diagnostics'
+          ? destinations.C14
+          : id === 'storage'
+            ? destinations.C13
+            : id === 'overview'
+              ? destinations.C02
+              : id === 'investigations'
+                ? destinations.C03
+                : id === 'environments'
+                  ? destinations.C07
+                  : id === 'workbench'
+                    ? tool?.section === 'database'
+                      ? destinations.C09
+                      : tool?.section === 'runner'
+                        ? destinations.C11
+                        : tool?.section === 'logs'
+                          ? destinations.C10
+                          : destinations.C08
+                    : '/';
     if (path !== location.pathname) window.history.pushState(null, '', path);
   }
-  function go(id: Destination) {
+  function openOperation(operation?: string) {
+    if (!document.hidden) go('activity', undefined, operation);
+  }
+  function go(id: Destination, tool?: Place, operation?: string) {
     if (unavailable(id) || active.current || !current()) return;
     if (historyView && !api.menu().some((item) => item.id === id && item.purpose === 'read'))
       return;
-    if (id === 'investigations' && pane === id) {
+    if (
+      pane === id &&
+      (id === 'workbench' ||
+        id === 'diagnostics' ||
+        id === 'settings' ||
+        id === 'storage' ||
+        id === 'environments' ||
+        (id === 'investigations' && !detailPath(location.pathname)))
+    ) {
       content.current?.querySelector('h1')?.focus();
       return;
     }
@@ -489,7 +653,14 @@ export function Dashboard({
       if (pane === 'preferences') scope.discard();
       scope.select(id, view.selected ?? undefined);
       try {
-        address(id);
+        if (pane === id && detailPath(location.pathname)) {
+          window.history.replaceState(
+            null,
+            '',
+            id === 'overview' ? destinations.C02 : destinations.C03,
+          );
+          selectReading((v) => v + 1);
+        } else address(id, tool);
       } catch {
         api.end('Navigation unavailable. Pair again from the terminal.');
         return;
@@ -499,7 +670,18 @@ export function Dashboard({
         report(undefined);
         show(id);
         void request(id);
-      } else if (id === 'investigations') {
+      } else if (
+        id === 'diagnostics' ||
+        id === 'settings' ||
+        id === 'storage' ||
+        id === 'investigations' ||
+        id === 'environments' ||
+        id === 'workbench'
+      ) {
+        if (id === 'workbench' && pane !== id) {
+          selectCopy(tool);
+          rememberTool(undefined);
+        }
         show(id);
       } else if (id === 'preferences') {
         baseline(undefined);
@@ -507,7 +689,8 @@ export function Dashboard({
         void request(id);
       } else {
         show('activity');
-        if (id === 'pin') void api.plan(null);
+        if (id === 'activity' && operation) void api.select(operation);
+        else if (id === 'pin') void api.plan(null);
         else if (id === 'cancel' || id === 'reconcile') {
           if (view.selected) void api.plan(view.selected);
         } else if (pane === 'activity') content.current?.querySelector('h1')?.focus();
@@ -518,6 +701,25 @@ export function Dashboard({
   }
   return (
     <div
+      onKeyDown={(event) => {
+        if (
+          !history ||
+          binding === 'off' ||
+          event.defaultPrevented ||
+          event.repeat ||
+          event.nativeEvent.isComposing ||
+          event.altKey ||
+          event.ctrlKey === event.metaKey ||
+          event.shiftKey !== (binding === 'shift') ||
+          event.code !== 'Comma' ||
+          !(event.target instanceof HTMLElement) ||
+          event.target.isContentEditable ||
+          event.target.closest('dialog,input,textarea,select,[role=textbox]')
+        )
+          return;
+        event.preventDefault();
+        go('settings');
+      }}
       className="workspace"
       data-theme={pane === 'preferences' || source === 'saved' ? values?.theme : undefined}
       data-collapse={collapsed}
@@ -598,7 +800,7 @@ export function Dashboard({
             <CommandDrawer
               entries={api.menu().filter((entry) => !historyView || entry.purpose === 'read')}
               go={go}
-              blocked={blocked}
+              blocked={editingCopy ? 'Finish the temporary edit or discard its draft.' : blocked}
               project={project}
               location={labels[pane]}
               shortcutEnabled={shortcutEnabled}
@@ -607,12 +809,13 @@ export function Dashboard({
           </div>
         </div>
         <NetworkStatus />
-        {blocked && (
+        {(blocked || editingCopy) && (
           <p
             id="navigation-paused"
             className={dirty && !stale && !busy && !view.working ? 'sr-only' : undefined}
           >
-            {blocked}
+            {blocked ||
+              'Temporary edit in progress. Submit for review or discard the draft to switch views.'}
           </p>
         )}
         <div ref={content} tabIndex={-1} className="view">
@@ -631,23 +834,100 @@ export function Dashboard({
               )}
             </div>
           )}
+          {pane === 'activity' && !arriving && history && (
+            <div className="action-rail">
+              {resume && api.menu().some((item) => item.id === 'workbench' && item.enabled) && (
+                <button
+                  type="button"
+                  className="jump"
+                  disabled={!!blocked}
+                  onClick={() => go('workbench', resume)}
+                >
+                  {resume === previousTool ? '← Resume ' : 'Open '}
+                  {resume.section === 'runner'
+                    ? 'Test runner'
+                    : resume.section === 'logs'
+                      ? 'Logs and traces'
+                      : resume.section === 'database'
+                        ? 'Database'
+                        : 'Workbench'}
+                </button>
+              )}
+              {openCopies && view.selected && (
+                <button type="button" className="jump" onClick={openCopies}>
+                  Inspect working copies
+                </button>
+              )}
+              {(view.reason === 'hold' || view.selected?.state === 'uncertain') && (
+                <button
+                  type="button"
+                  className="jump"
+                  disabled={!!blocked}
+                  onClick={() => go('diagnostics')}
+                >
+                  Review recovery steps
+                </button>
+              )}
+            </div>
+          )}
           {arriving ? (
             <p role="status">Checking the local service…</p>
+          ) : pane === 'diagnostics' ? (
+            <Diagnostics openOperation={openOperation} api={api} go={go} blocked={!!blocked} />
+          ) : pane === 'settings' ? (
+            <Settings
+              alerts={alerts}
+              api={api}
+              go={go}
+              blocked={!!blocked}
+              values={saved}
+              shortcut={shortcutEnabled}
+              enable={enableShortcut}
+              binding={binding}
+              bind={bind}
+              saver={saver}
+              reduce={(value) => display.setState({ saver: value })}
+            />
+          ) : pane === 'storage' ? (
+            <Storage api={api} blocked={!!blocked} open={() => go('investigations')} />
+          ) : pane === 'workbench' ? (
+            <Workbench
+              openOperation={openOperation}
+              api={api}
+              initial={work}
+              rememberPlace={rememberTool}
+              template={template}
+              saveTemplate={saveTemplate}
+              editingCopy={editingCopy}
+              protectEditor={protectEditor}
+              presentation={source === 'saved' ? saved : undefined}
+              project={project}
+              blocked={!!blocked}
+              go={go}
+              request={requestReview}
+            />
+          ) : pane === 'environments' ? (
+            <Environments
+              openWorkbench={(selection, database) =>
+                go('workbench', { selection, section: database ? 'database' : 'workspace' })
+              }
+              api={api}
+              project={project}
+              blocked={!!blocked}
+              checkpoint={(request) => requestReview({ kind: 'checkpoint', request })}
+              request={(item, action) =>
+                requestReview(
+                  action ? { kind: 'control', action, ...item } : { kind: 'facts', ...item },
+                )
+              }
+            />
           ) : pane === 'investigations' ? (
             <Investigations
+              openOperation={openOperation}
+              key={reading}
+              openCopies={openCopies}
               api={api}
-              request={(change) => {
-                if (blocked || active.current || !current()) return;
-                try {
-                  address('activity');
-                } catch {
-                  api.end('Navigation unavailable. Pair again from the terminal.');
-                  return;
-                }
-                api.access().select('activity');
-                show('activity');
-                void api.plan(null, change);
-              }}
+              request={requestReview}
             />
           ) : pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
@@ -662,7 +942,30 @@ export function Dashboard({
                   go('overview');
                 }}
               />
-              {history && <Recent api={api} project={project} all={() => go('investigations')} />}
+              {history && (
+                <Recent
+                  openOperation={openOperation}
+                  request={requestReview}
+                  key={reading}
+                  openCopies={openCopies}
+                  api={api}
+                  project={project}
+                  all={() => go('investigations')}
+                />
+              )}
+              {api.menu().some((item) => item.id === 'environments') && (
+                <div className="record-line originals">
+                  <h2>Working copies</h2>
+                  <button
+                    type="button"
+                    className="jump"
+                    disabled={!!blocked}
+                    onClick={() => go('environments')}
+                  >
+                    View copies for the paired capture →
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -716,9 +1019,10 @@ export function Dashboard({
               )}
             </>
           )}
-          {message && (pane === 'activity' || (pane === 'overview' && host)) && (
-            <p role="alert">{message}</p>
-          )}
+          {message &&
+            (pane === 'activity' || pane === 'investigations' || (pane === 'overview' && host)) && (
+              <p role="alert">{message}</p>
+            )}
         </div>
       </div>
     </div>

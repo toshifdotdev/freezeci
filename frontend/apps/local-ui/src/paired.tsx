@@ -7,19 +7,59 @@ import { trusted } from './client';
 import { session, type Session, type View } from './session';
 
 import { Welcome } from './welcome';
+import { RunReader } from './runner';
+import { QueryGrid, ComparisonGrid } from './database';
 import { Dashboard } from './dashboard';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
+const environmentActions = {
+  rerun: 'Run isolated test',
+  'finding list': 'Review run history',
+  'finding record': 'Record finding',
+  'db edit': 'Temporary database edit',
+  'db reconcile': 'Reconcile database ticket',
+  'db query': 'Browse database page',
+  'app inspect': 'Inspect application runtime',
+  'app logs': 'Service check events',
+  'app files': 'Verify application file',
+  'app preview': 'Check passive readiness',
+  'app prepare': 'Prepare retry build',
+  'app replace': 'Replace application build',
+  'checkpoint compare': 'Compare checkpoints',
+  'env duplicate': 'Duplicate working copy',
+  'env reset': 'Reset working copy',
+  'checkpoint create': 'Save checkpoint',
+  'checkpoint verify': 'Verify checkpoint',
+  'checkpoint branch': 'Branch from checkpoint',
+  'checkpoint restore': 'Restore as new copy',
+  'checkpoint remove': 'Delete checkpoint',
+  'env stop': 'Stop services',
+  'env resume': 'Resume services',
+  'env inspect': 'Verify working copy',
+  'env recover': 'Recover resources',
+  'env remove': 'Remove working copy',
+  'env idle-stop': 'Stop idle services',
+};
 const records = {
+  'exchange export': 'Encrypted local export',
+  ...environmentActions,
+  'restore-full': 'App + database restore',
+  'restore-database': 'Database restore',
+  facts: 'Database read',
   organize: 'Saved project items',
   pin: 'Pin request',
   cancel: 'Cancellation',
   reconcile: 'Reconciliation',
 };
 const titles = {
+  'exchange export': 'Export one encrypted archive',
+  ...environmentActions,
+  'restore-full': 'Restore app and database',
+  'restore-database': 'Restore database only',
+  facts: 'Read one database record',
   organize: 'Change saved project items',
   pin: 'Pin capture',
-  cancel: 'Cancel queued pin',
+  cancel: 'Review operation cancellation',
   reconcile: 'Reconcile record',
 };
 const outcomes = {
@@ -28,7 +68,13 @@ const outcomes = {
   started: 'Started',
   uncertain: 'Outcome unconfirmed',
   failed: 'Failed',
-  abandoned: 'No effect recorded',
+  abandoned: 'Closed without a result',
+  'reconciled-retained': 'Copy retained · Reconciled',
+  'reconciled-committed': 'Committed · Reconciled',
+  'reconciled-rolled-back': 'Rolled back · Reconciled',
+  'reconciled-removed': 'Copy removed · Reconciled',
+  'reconciled-published': 'Archive published locally · Reconciled',
+  'reconciled-aborted': 'Export aborted · Reconciled',
   cancelled: 'Cancelled',
   denied: 'Declined',
   expired: 'Decision expired',
@@ -36,16 +82,330 @@ const outcomes = {
 const reasons = {
   ready: 'Keep this capture locally with a new pin. Approve in the terminal.',
   pinned: 'This capture is pinned. The original stays in your local library.',
-  pending: 'A pin is already in progress. Select its record to check progress.',
+  pending: 'An operation is already in progress. Select its record to check progress.',
   setup: 'Choose a source to start.',
   hold: 'An unresolved operation is blocking new pins. Inspect the record or use the terminal.',
 };
+function FactPreview({
+  api,
+  operation,
+  comparison,
+  database,
+  logs,
+  history,
+  busy,
+}: {
+  api: Session;
+  operation: string;
+  comparison: boolean;
+  database: boolean;
+  logs: boolean;
+  history: boolean;
+  busy: boolean;
+}) {
+  const [view, setView] = useState<
+    | 'ready'
+    | 'opening'
+    | 'unavailable'
+    | 'cleared'
+    | Wire['RunHistory']
+    | Wire['ServiceEvents']
+    | Wire['QueryResult']
+    | Wire['ComparisonResult']
+  >('ready');
+  const [json, format] = useState(false);
+  const request = useRef<AbortController | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const label = useRef<HTMLHeadingElement>(null);
+  function purge() {
+    request.current?.abort();
+    clearTimeout(timer.current);
+    setView('cleared');
+  }
+  useLayoutEffect(() => {
+    const hide = () => {
+      if (request.current) purge();
+    };
+    window.addEventListener('offline', hide);
+    document.addEventListener('visibilitychange', hide);
+    return () => {
+      window.removeEventListener('offline', hide);
+      document.removeEventListener('visibilitychange', hide);
+      request.current?.abort();
+      clearTimeout(timer.current);
+    };
+  }, []);
+  useLayoutEffect(() => {
+    if (view !== 'ready' && view !== 'opening') label.current?.focus();
+  }, [view]);
+  async function open() {
+    if (request.current || !trusted()) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setView('opening');
+    try {
+      const value = await api.facts(
+        operation,
+        controller.signal,
+        comparison,
+        database,
+        logs,
+        history,
+      );
+      if (controller.signal.aborted) return;
+      if (!api.alive(value.epoch) || !trusted()) return purge();
+      timer.current = setTimeout(purge, 60000);
+      setView(value);
+    } catch {
+      if (!controller.signal.aborted) setView('unavailable');
+    }
+  }
+  const result = typeof view === 'object' ? view : null;
+  const comparisonPage = result && 'tables' in result ? result : null;
+  const totals = comparisonPage?.tables;
+  const row = result && 'row' in result ? result.row : undefined;
+  const fields =
+    row?.table === 'orders'
+      ? { status: row.status, amount_cents: row.amountCents }
+      : row
+        ? { sku: row.sku, available: row.available }
+        : null;
+  return (
+    <section
+      className="fact-reader"
+      aria-label={
+        history
+          ? 'Approved run history'
+          : logs
+            ? 'Approved service checks'
+            : comparison
+              ? 'Approved comparison'
+              : 'Approved database record'
+      }
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && result) {
+          event.stopPropagation();
+          purge();
+        }
+      }}
+    >
+      <h3 ref={label} tabIndex={-1}>
+        {history
+          ? 'Test runner'
+          : logs
+            ? 'Service verification'
+            : comparison
+              ? 'Checkpoint comparison'
+              : row
+                ? (row.table === 'orders' ? 'Orders' : 'Inventory') + ' · 1 record'
+                : 'Read-only result'}
+      </h3>
+      {result && 'runs' in result ? (
+        <RunReader
+          page={result}
+          busy={busy}
+          clear={purge}
+          record={(request) => {
+            if (!trusted() || !api.alive(result.epoch)) return purge();
+            purge();
+            void api.plan(null, { kind: 'runner', request });
+          }}
+        />
+      ) : result && 'events' in result ? (
+        <div
+          className="fact-values"
+          onCopy={(e) => e.preventDefault()}
+          onCut={(e) => e.preventDefault()}
+          onDragStart={(e) => e.preventDefault()}
+        >
+          <h4>Recorded service checks</h4>
+          <p>
+            Generation {result.generation} · Revision {result.revision}.{' '}
+            {result.at === null
+              ? 'Verification time unavailable.'
+              : 'Verification time ' + new Date(result.at).toISOString()}
+          </p>
+          <p>Up to 16 recorded checks. Durations are per check. No daemon output.</p>
+          {!result.events.length && <p>No events recorded.</p>}
+          <dl className="receipt-fields">
+            {result.events.map((event, i) => (
+              <div key={i}>
+                <dt>{event.stage}</dt>
+                <dd>
+                  {event.state} · {event.ms} ms
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <Button className="quiet-action" onPress={purge}>
+            Clear checks
+          </Button>
+        </div>
+      ) : result && 'rows' in result ? (
+        <QueryGrid
+          page={result}
+          busy={busy}
+          clear={purge}
+          next={(request) => {
+            if (!trusted() || !api.alive(result.epoch)) return purge();
+            purge();
+            void api.plan(null, { kind: 'database', request });
+          }}
+        />
+      ) : totals ? (
+        <div
+          className="fact-values"
+          onCopy={(event) => event.preventDefault()}
+          onCut={(event) => event.preventDefault()}
+          onDragStart={(event) => event.preventDefault()}
+        >
+          <p>
+            Source → comparison checkpoint. Counts cover all records.{' '}
+            {comparisonPage?.detail
+              ? 'Only the approved page is shown.'
+              : 'Values and identifiers stay on the host.'}
+          </p>
+          <dl className="receipt-fields">
+            {totals.map((t) => (
+              <div key={t.table}>
+                <dt>{t.table}</dt>
+                <dd>
+                  {t.left} → {t.right} records <br />
+                  {t.added} added · {t.removed} removed · {t.modified} changed ·{' '}
+                  {t.left - t.removed - t.modified} unchanged
+                </dd>
+              </div>
+            ))}
+          </dl>
+          {comparisonPage?.detail && <ComparisonGrid result={comparisonPage.detail} />}
+          <p>Clears in one minute or on leaving the receipt.</p>
+          <Button className="quiet-action" onPress={purge}>
+            Clear comparison
+          </Button>
+        </div>
+      ) : result && 'row' in result && row && fields ? (
+        <>
+          <p>
+            Generation {result.generation} · Revision {result.revision}
+          </p>
+          <p>
+            As of{' '}
+            <time dateTime={new Date(row.at).toISOString()}>
+              {new Date(row.at).toISOString().replace('T', ' ').slice(0, 19)} UTC
+            </time>
+          </p>
+          <div className="fact-format" role="group" aria-label="Record format">
+            <button type="button" aria-pressed={!json} onClick={() => format(false)}>
+              Fields
+            </button>
+            <button type="button" aria-pressed={json} onClick={() => format(true)}>
+              JSON
+            </button>
+          </div>
+          <div
+            className="fact-values"
+            onCopy={(event) => event.preventDefault()}
+            onCut={(event) => event.preventDefault()}
+            onDragStart={(event) => event.preventDefault()}
+          >
+            {json ? (
+              <pre>
+                <code>{JSON.stringify(fields, null, 2)}</code>
+              </pre>
+            ) : (
+              <dl className="receipt-fields">
+                {Object.entries(fields).map(([key, value]) => (
+                  <div key={key}>
+                    <dt>
+                      <code>{key}</code>
+                    </dt>
+                    <dd>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </div>
+          <p>Snapshot only. Clears after one minute or when you leave this record.</p>
+          <Button className="quiet-action" onPress={purge}>
+            Clear record
+          </Button>
+        </>
+      ) : view === 'ready' ? (
+        <>
+          <p>
+            Available once in the requesting tab for up to one minute after the read. The receipt
+            stores no row values.
+          </p>
+          <Button className="quiet-action" onPress={() => void open()}>
+            {history
+              ? 'View history and compare'
+              : logs
+                ? 'View service checks'
+                : database
+                  ? 'View approved page'
+                  : comparison
+                    ? 'View approved comparison'
+                    : 'View approved record'}
+          </Button>
+        </>
+      ) : (
+        <p role="status">
+          {view === 'opening'
+            ? 'Checking access…'
+            : view === 'cleared'
+              ? 'Record cleared. Start a new review in Environments to read it again.'
+              : 'No result available in this tab. Check Environments before starting a new review.'}
+        </p>
+      )}
+    </section>
+  );
+}
+
+const stages: Record<Wire['Frame']['stage'], string> = {
+  editing: 'Checking the one-use edit ticket',
+  witness: 'Checking transaction outcome',
+  readiness: 'Checking readiness',
+  isolation: 'Checking network isolation',
+  'read-only-state': 'Checking current data',
+  'resume-db': 'Resuming PostgreSQL',
+  'resume-app': 'Resuming the application',
+  stop: 'Stopping services',
+  removal: 'Removing the selected generation',
+  rerun: 'Creating disposable test copy',
+  browser: 'Checking isolated browser',
+  snapshot: 'Saving encrypted checkpoint',
+  switch: 'Switching active generation',
+  retire: 'Retiring previous resources',
+  'safe-stop': 'Stopping services for recovery',
+  authorized: 'Terminal approval recorded',
+  authentication: 'Authenticating original',
+  decryption: 'Decrypting evidence',
+  archive: 'Checking saved image',
+  database: 'Preparing database volume',
+  tools: 'Starting PostgreSQL',
+  'isolation-before': 'Checking isolation',
+  inventory: 'Checking inventory',
+  import: 'Importing the database',
+  schema: 'Checking schema',
+  facts: 'Verifying saved facts',
+  application: 'Starting application',
+  'isolation-after': 'Verifying network isolation',
+  smoke: 'Checking application response',
+  'original-again': 'Rechecking original',
+  encrypt: 'Encrypting selected objects',
+  commit: 'Checking local publication',
+  finished: 'Checking final receipt',
+};
 function Outcome({
+  progress,
+  api,
   row,
   busy,
   plan,
   uniquePrefix,
 }: {
+  api: Session;
+  progress: View['progress'];
   row: Wire['Status'];
   busy: boolean;
   plan: () => void;
@@ -60,33 +420,154 @@ function Outcome({
       </div>
       <div className="record-line">
         <span className="index">{records[row.action]}</span>
-        <h2>{outcomes[row.state]}</h2>
+        <h2>
+          {row.action === 'facts' && row.state === 'abandoned'
+            ? 'Read closed without a result'
+            : outcomes[row.state]}
+        </h2>
       </div>
+      {progress && progress.operation === row.operation && !row.receipt && (
+        <div className="restore-progress">
+          <span className="index">
+            Last reported stage · {(progress.elapsedMs / 1000).toFixed(1)} s
+          </span>
+          <h3 role="status">{stages[progress.stage]}</h3>
+          <p>
+            {row.action === 'rerun'
+              ? 'Check the final operation receipt and local observation separately.'
+              : row.action === 'exchange export'
+                ? 'Keep this tab paired. Confirm local publication before sharing anything.'
+                : row.action.startsWith('db ') || row.action.startsWith('finding ')
+                  ? 'Wait for the signed receipt before requesting the next operation.'
+                  : 'Wait for the final receipt before opening this copy.'}
+          </p>
+        </div>
+      )}
       {row.receipt ? (
         <>
           <div className="receipt-result" data-state={row.receipt.result}>
             <Glyph name={row.receipt.result === 'complete' ? 'check' : 'cancel'} />
+            {row.receipt.id !== row.operation ? 'Reconciliation ' : ''}
             {row.receipt.result} · exit {row.receipt.exit}
             {row.receipt.reason !== 'none' && ' · Reason code: ' + row.receipt.reason}
           </div>
           <p className="receipt-note">
             <Glyph name="info" />
-            {row.action === 'organize'
-              ? row.state === 'expired'
-                ? 'This review expired or the saved items changed. No change applied. Reopen Investigations for a fresh review.'
-                : 'Reopen Investigations to check the current saved items.'
-              : 'Recorded result. Refresh activity to check the capture now.'}
+            {row.action === 'env recover' && row.state === 'complete'
+              ? 'Inspect the copy, then check the original operation in Activity. A separate reconciliation can confirm the retained or removed generation.'
+              : row.state === 'abandoned' &&
+                  [
+                    'facts',
+                    'db query',
+                    'checkpoint verify',
+                    'checkpoint compare',
+                    'finding list',
+                    'app logs',
+                    'app inspect',
+                    'app files',
+                  ].includes(row.action)
+                ? 'Read closed without a result. The record cannot establish whether data was read. A new read needs separate approval.'
+                : row.action === 'exchange export'
+                  ? row.state === 'reconciled-aborted'
+                    ? 'The transfer journal confirms the export was aborted. The reconciliation receipt preserves the earlier failure.'
+                    : row.state === 'reconciled-published'
+                      ? 'The transfer journal confirms local publication despite the earlier error. Delivery and recipient decryption are unverified.'
+                      : row.state === 'complete'
+                        ? 'Encrypted archive written locally. Delivery and recipient decryption are unverified.'
+                        : 'Inspect the terminal and storage journal before trying again. Do not overwrite a destination or delete partial files manually.'
+                  : row.action === 'rerun'
+                    ? 'A completed experiment preserves the browser exit even when the test fails. Check Test runner → History and resolve cleanup warnings before another experiment.'
+                    : row.action === 'finding list'
+                      ? 'Open the history once below after successful verification.'
+                      : row.action === 'finding record'
+                        ? 'Check the signed history before recording another finding. An open lead does not confirm a cause.'
+                        : row.action === 'db edit' || row.action === 'db reconcile'
+                          ? row.state === 'complete'
+                            ? 'Reopen the working copy for the latest revision and transaction outcome. Verification does not carry over.'
+                            : 'Check the working copy and its transaction ticket. Never repeat a change to recover a missing result.'
+                          : row.action.startsWith('app ')
+                            ? row.state !== 'complete'
+                              ? 'Review the operation and retained resources before any further change.'
+                              : row.action === 'app prepare'
+                                ? 'The prepared build is recorded locally. Review replacement separately in Workbench.'
+                                : row.action === 'app replace'
+                                  ? 'The generation changed. Reopen the working copy before further inspection.'
+                                  : row.action === 'app preview'
+                                    ? 'The isolated readiness probe passed. No interactive access was granted.'
+                                    : row.action === 'app logs'
+                                      ? 'This receipt grants no further access. Open the recorded checks once below.'
+                                      : row.action === 'app files'
+                                        ? 'The approved application entry matched its recorded digest. No file contents were returned.'
+                                        : 'The isolated service passed the runtime checks at inspection time.'
+                            : row.action.startsWith('checkpoint ')
+                              ? row.state === 'complete'
+                                ? 'Check Environments for the current checkpoint history and copies.'
+                                : 'Inspect retained checkpoints and working copies before making another change.'
+                              : row.action.startsWith('env ')
+                                ? row.state === 'complete' ||
+                                  row.state === 'reconciled-retained' ||
+                                  row.state === 'reconciled-removed'
+                                  ? 'Check the latest service and volume state in Environments.'
+                                  : 'Check the original operation and retained resources in Environments before requesting more changes.'
+                                : row.action === 'restore-full' || row.action === 'restore-database'
+                                  ? row.state === 'reconciled-retained'
+                                    ? 'The recovery check confirmed a retained copy. Review its service and verification state in Environments.'
+                                    : row.state === 'reconciled-removed'
+                                      ? 'The recovery check confirmed removal. No restore was repeated.'
+                                      : row.state === 'complete'
+                                        ? 'The copy passed restore checks. Review its latest state in Environments.'
+                                        : row.state === 'denied' ||
+                                            row.state === 'expired' ||
+                                            row.state === 'abandoned'
+                                          ? 'The review closed before restore started. The original stays read-only.'
+                                          : 'Check Environments for any retained resources. Review recovery in the terminal before trying again.'
+                                  : row.action === 'cancel' && row.state === 'complete'
+                                    ? 'Cancellation request recorded. Check the original operation for its final outcome and cleanup.'
+                                    : row.action === 'facts' || row.action === 'db query'
+                                      ? 'The receipt records the read outcome. It cannot authorize another read.'
+                                      : row.action === 'organize'
+                                        ? row.state === 'expired'
+                                          ? 'This review expired or the saved items changed. No change applied. Reopen Investigations for a fresh review.'
+                                          : 'Reopen Investigations to check the current saved items.'
+                                        : 'Recorded result. Refresh activity to check the capture now.'}
           </p>
+          {(row.action === 'finding list' ||
+            row.action === 'app logs' ||
+            row.action === 'db query' ||
+            row.action === 'facts' ||
+            row.action === 'checkpoint compare') &&
+            row.state === 'complete' && (
+              <FactPreview
+                key={row.operation}
+                comparison={row.action === 'checkpoint compare'}
+                database={row.action === 'db query'}
+                history={row.action === 'finding list'}
+                logs={row.action === 'app logs'}
+                busy={busy}
+                api={api}
+                operation={row.operation}
+              />
+            )}
         </>
       ) : (
         <p>
           {row.cancellable
-            ? 'Waiting to start. Cancellation needs a separate terminal decision.'
+            ? row.state === 'started'
+              ? 'Import in progress. Request cancellation in the terminal before the stage changes.'
+              : 'Waiting to start. Cancellation needs a separate terminal decision.'
             : row.recoverable
-              ? 'The signed record is available for reconciliation. This will never repeat the pin.'
-              : row.state === 'queued' || row.state === 'started' || row.state === 'uncertain'
-                ? 'Waiting for a verified outcome. Do not submit again.'
-                : 'No receipt is available for this record.'}
+              ? 'The signed record is available for reconciliation. This will never repeat the request.'
+              : row.state === 'uncertain' &&
+                  (row.action === 'db edit' || row.action === 'db reconcile')
+                ? 'Review the pending ticket in Workbench → Database. Do not reapply the edit.'
+                : row.state === 'uncertain' && row.action === 'exchange export'
+                  ? 'Check storage health and the transfer journal for this operation in the terminal. Do not resend the archive.'
+                  : row.state === 'uncertain' &&
+                      (row.action.startsWith('restore-') || row.action.startsWith('env '))
+                    ? 'Inspect this generation in Environments. If recovery is offered, compare the original operation and volume impact in the terminal. Then check this record again.'
+                    : row.state === 'queued' || row.state === 'started' || row.state === 'uncertain'
+                      ? 'Waiting for a verified outcome. Do not submit again.'
+                      : 'No receipt is available for this record.'}
         </p>
       )}
       <dl className="receipt-fields">
@@ -111,22 +592,59 @@ function Outcome({
             <dt>For operation</dt>
             <dd>
               <code>{row.subject}</code>
+              <button
+                type="button"
+                className="jump"
+                disabled={busy}
+                onClick={() => {
+                  if (row.subject) void api.select(row.subject);
+                }}
+              >
+                Check original operation
+              </button>
             </dd>
           </div>
         )}
         <div>
           <dt>Terminal decision</dt>
-          <dd>Decision unavailable</dd>
+          <dd>
+            {row.state === 'denied'
+              ? 'Declined'
+              : row.state === 'expired'
+                ? 'Expired'
+                : 'Decision unavailable'}
+          </dd>
         </div>
         {row.receipt && row.receipt.id !== row.operation && (
           <div>
-            <dt>Receipt ID</dt>
+            <dt>Reconciliation receipt ID</dt>
             <dd>
               <code className="receipt-id">{row.receipt.id}</code>
+              <button
+                type="button"
+                className="jump"
+                disabled={busy}
+                onClick={() => {
+                  if (row.receipt) void api.select(row.receipt.id);
+                }}
+              >
+                Open reconciliation receipt
+              </button>
             </dd>
           </div>
         )}
       </dl>
+      {!row.receipt && (
+        <Button
+          className="quiet-action"
+          isDisabled={busy}
+          onPress={() => {
+            void api.select(row.operation);
+          }}
+        >
+          Check this operation
+        </Button>
+      )}
       {(row.cancellable || row.recoverable) && (
         <Button className="quiet-action" isDisabled={busy} onPress={plan}>
           {row.cancellable ? 'Review cancellation' : 'Review reconciliation'}
@@ -289,24 +807,46 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             {plan.decision === 'waiting' ? (
               <p>
                 Check the target and effect in your trusted terminal. Decide there only if the
-                reference matches.
+                reference matches.{' '}
+                {plan.action === 'exchange export' &&
+                  'Compare the exact recipient and selection. A disclosed archive cannot be recalled.'}
               </p>
             ) : plan.decision === 'approved' ? (
               <Button
                 className="action"
-                isDisabled={working}
+                isDisabled={working || !!view.unresolved}
                 onPress={() => {
                   void api.submit();
                 }}
               >
                 Submit approved{' '}
-                {plan.action === 'organize'
-                  ? 'change'
-                  : plan.action === 'pin'
-                    ? 'pin'
-                    : plan.action === 'cancel'
-                      ? 'cancellation'
-                      : 'reconciliation'}
+                {plan.action === 'exchange export'
+                  ? 'local export'
+                  : plan.action === 'rerun'
+                    ? 'rerun'
+                    : plan.action === 'finding list'
+                      ? 'history read'
+                      : plan.action === 'finding record'
+                        ? 'finding'
+                        : plan.action === 'db edit'
+                          ? 'temporary edit'
+                          : plan.action === 'db reconcile'
+                            ? 'ticket check'
+                            : plan.action.startsWith('app ') ||
+                                plan.action.startsWith('checkpoint ') ||
+                                plan.action.startsWith('env ')
+                              ? 'operation'
+                              : plan.action === 'restore-full' || plan.action === 'restore-database'
+                                ? 'restore'
+                                : plan.action === 'db query' || plan.action === 'facts'
+                                  ? 'read'
+                                  : plan.action === 'organize'
+                                    ? 'change'
+                                    : plan.action === 'pin'
+                                      ? 'pin'
+                                      : plan.action === 'cancel'
+                                        ? 'cancellation'
+                                        : 'reconciliation'}
               </Button>
             ) : (
               <p>
@@ -317,7 +857,18 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                     : 'This approval is no longer active.'}
               </p>
             )}
-            {busy && (
+            {(plan.decision === 'denied' || plan.decision === 'expired') && (
+              <Button
+                className="quiet-action"
+                isDisabled={busy}
+                onPress={() => {
+                  void api.select(plan.operation);
+                }}
+              >
+                Check decision record
+              </Button>
+            )}
+            {(plan.decision === 'waiting' || plan.decision === 'approved') && (
               <p>
                 Valid until{' '}
                 <time dateTime={new Date(plan.expires).toISOString()}>
@@ -446,7 +997,9 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
               </div>
             )}
             <Outcome
-              key={selected.operation}
+              key={view.epoch + selected.operation}
+              api={api}
+              progress={view.progress}
               row={selected}
               uniquePrefix={!collisions.has(selected.operation.slice(0, 8))}
               busy={busy}
@@ -536,7 +1089,15 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                       }}
                     >
                       <span className="operation-name">
-                        <Glyph name={item.action === 'organize' ? 'receipt' : item.action} />
+                        <Glyph
+                          name={
+                            item.action === 'pin' ||
+                            item.action === 'cancel' ||
+                            item.action === 'reconcile'
+                              ? item.action
+                              : 'receipt'
+                          }
+                        />
                         <span className="sr-only">View details for </span>
                         {records[item.action]}
                       </span>
@@ -589,7 +1150,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
       </div>
       <p className="footnote">
         Switching away clears this tab. Check activity after pairing again. Closing a tab does not
-        cancel a started pin.
+        cancel a started pin or restore.
       </p>
     </>
   );
@@ -781,7 +1342,7 @@ export function Paired() {
                 <Welcome key={view.epoch} api={api} workspace={view.project === 'workspace'} />
               ) : (
                 <Dashboard
-                  key={view.epoch + view.reason}
+                  key={view.epoch}
                   view={view}
                   api={api}
                   shortcutEnabled={shortcutEnabled}

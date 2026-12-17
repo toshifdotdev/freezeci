@@ -35,6 +35,7 @@ import { locked } from '../database.js';
 import { fail } from '../errors.js';
 import {
   get,
+  isLabAction,
   permission,
   register,
   mark,
@@ -134,6 +135,7 @@ async function prepare(
   b: Seed,
   abort?: AbortSignal,
   permit?: Permit,
+  editDecision?: { approved: number; monotonic: number; deadline: number; guard?: () => void },
 ) {
   const { id, scope, owner, created } = b;
   if (isExchange(a) && a.command !== 'storage sweep') {
@@ -152,6 +154,12 @@ async function prepare(
             const guard = (boundary = false) => {
               check();
               if (boundary) {
+                // The transfer journal advances the head after the first effect.
+                // Recheck the live tab and approval at the final install boundary.
+                if (permit) {
+                  if (!permit.beforePublication) fail('denied');
+                  permit.beforePublication();
+                }
                 const fresh = get(current, id);
                 if (fresh?.kind !== 'operation' || fresh.digest !== envelope.digest || fresh.cancel)
                   fail('cancelled');
@@ -161,6 +169,11 @@ async function prepare(
             const item = get(current, id);
             if (item?.kind !== 'operation' || item.digest !== envelope.digest || item.cancel)
               fail('cancelled');
+            if (permit) {
+              if (a.command !== 'exchange export') fail('denied');
+              guard(true);
+              permit.effect(current);
+            }
             return exchange(current, a, id, plan.details, guard);
           }),
         ),
@@ -192,7 +205,35 @@ async function prepare(
                   'cancelled',
                 );
                 demand(Date.now() >= created && Date.now() < envelope.expires, 'expiry');
+                // A reset may write a safety checkpoint before switching generation.
+                // Fence the approved source once under this exclusive writer lock.
+                if (
+                  !isLabAction(action.command) ||
+                  [
+                    'finding list',
+                    'app logs',
+                    'app inspect',
+                    'app files',
+                    'app preview',
+                    'checkpoint compare',
+                    'db query',
+                  ].includes(action.command)
+                )
+                  permit?.effect(current);
               };
+              if (
+                isLabAction(action.command) &&
+                ![
+                  'finding list',
+                  'app logs',
+                  'app inspect',
+                  'app files',
+                  'app preview',
+                  'checkpoint compare',
+                  'db query',
+                ].includes(action.command)
+              )
+                permit?.effect(current);
               return investigate({
                 s: current,
                 action,
@@ -200,6 +241,8 @@ async function prepare(
                 digest: envelope.digest,
                 signal,
                 expires: envelope.expires,
+                ...(editDecision ? { editDecision } : {}),
+                ...(permit?.comparison ? { comparison: permit.comparison } : {}),
                 check,
               });
             }),
@@ -260,7 +303,11 @@ async function prepare(
               generation: a.generation,
             }
           : fail('unsupported');
-    const api = restoring(o, { operation: id, copy: scope, issued: created, owner });
+    const api = restoring(
+      o,
+      { operation: id, copy: scope, issued: created, owner },
+      permit?.effect,
+    );
     const view = await api.preview(intent);
     if (view.result !== 'preview') {
       api.close();
@@ -480,10 +527,26 @@ export async function perform(
   if (run.signal.aborted) fail('cancelled');
   if (run.decide && (await run.decide(structuredClone(p))) !== true)
     fail(run.signal.aborted ? 'cancelled' : 'denied');
+  // A web submission can arrive well after the owner answered in the terminal.
+  // Carry the original decision time through the queue, never renew it here.
+  const editDecision =
+    p.action.command === 'db edit'
+      ? permit
+        ? permit.editDecision
+        : { approved: Date.now(), monotonic: performance.now(), deadline: p.expires }
+      : undefined;
+  if (
+    p.action.command === 'db edit' &&
+    (!editDecision ||
+      editDecision.approved < p.created ||
+      editDecision.approved > Date.now() ||
+      Date.now() >= Math.min(p.expires, editDecision.deadline, editDecision.approved + 60000))
+  )
+    fail('expired');
   return access(o, true, async (s) => {
     validate(s, p);
     if (run.signal.aborted) fail('cancelled');
-    const prepared = await prepare(o, s, p.action, p, run.signal, permit);
+    const prepared = await prepare(o, s, p.action, p, run.signal, permit, editDecision);
     try {
       if (prepared.project !== p.project || canonical(prepared.details) !== canonical(p.details))
         fail('conflict');

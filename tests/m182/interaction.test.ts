@@ -3,6 +3,13 @@ import { randomUUID } from 'node:crypto';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { session, type View } from '../../frontend/apps/local-ui/src/session.ts';
 import * as wire from '../../frontend/apps/local-ui/src/client.ts';
+import {
+  parseSelect,
+  validPage,
+  statement,
+  defaults,
+  related,
+} from '../../frontend/apps/local-ui/src/query.ts';
 import { row } from './fixture.ts';
 
 // Virtual time checks the complete retry schedule without asking the host to
@@ -19,6 +26,7 @@ function create() {
     target: 'b'.repeat(64),
     epoch: 'c'.repeat(64),
     history: false,
+    workingCopies: false,
     canPin: true,
     project: 'reservation',
     reason: 'ready',
@@ -46,7 +54,18 @@ function create() {
     investigation: vi.fn<wire.Client['investigation']>(),
     components: vi.fn<wire.Client['components']>(),
     component: vi.fn<wire.Client['component']>(),
+    configuration: vi.fn<wire.Client['configuration']>(),
     discover: vi.fn<wire.Client['discover']>(),
+    facts: vi.fn<wire.Client['facts']>(),
+    diagnostics: vi.fn<wire.Client['diagnostics']>(),
+    report: vi.fn<wire.Client['report']>(),
+    storage: vi.fn<wire.Client['storage']>(),
+    dependencies: vi.fn<wire.Client['dependencies']>(),
+    findings: vi.fn<wire.Client['findings']>(),
+    channels: vi.fn<wire.Client['channels']>(),
+    comparison: vi.fn<wire.Client['comparison']>(),
+    checkpoints: vi.fn<wire.Client['checkpoints']>(),
+    environments: vi.fn<wire.Client['environments']>(),
     saved: vi.fn<wire.Client['saved']>(),
     search: vi.fn<wire.Client['search']>(),
     projects: vi.fn<wire.Client['projects']>(),
@@ -117,6 +136,33 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   expect(port.submit).not.toHaveBeenCalled();
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('waits for the selected receipt lease and does not replay a lost row response', async () => {
+  const { caps, ui, port } = create();
+  const record = { ...row(), action: 'facts' as const };
+  caps.history = true;
+  caps.workingCopies = true;
+  port.status.mockResolvedValue(record);
+  port.renew.mockImplementation(async (views) => ({ ...caps, views }));
+  port.facts.mockRejectedValue(new wire.Refused(404));
+  await ui.pair('synthetic');
+  await ui.select(record.operation);
+  const controller = new AbortController();
+  const refused = expect(ui.facts(record.operation, controller.signal)).rejects.toMatchObject({
+    status: 404,
+  });
+  expect(port.facts).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(5500);
+  await refused;
+  expect(port.facts).toHaveBeenCalledExactlyOnceWith(
+    caps.target,
+    record.operation,
+    controller.signal,
+  );
+  await expect(ui.facts(randomUUID(), controller.signal)).rejects.toMatchObject({ status: 409 });
+  expect(port.facts).toHaveBeenCalledOnce();
+  ui.stop();
 });
 
 it('binds pin review to an attempt and reconciles superseded collection decisions', async () => {
@@ -363,7 +409,10 @@ it('Q5 never submits a waiting plan consumed elsewhere, even after a repeated ap
     expect(last().plan?.decision).toBe('approved');
     await vi.advanceTimersByTimeAsync(2000);
     expect(last().plan?.decision).toBe('consumed');
+    expect(last().unresolved).toBe(plan.operation);
     expect(last().message).toContain('no longer available');
+    await ui.plan(null);
+    expect(port.preview).toHaveBeenCalledOnce();
     await ui.submit();
     await vi.advanceTimersByTimeAsync(1100);
     expect(port.decision).toHaveBeenCalledTimes(4);
@@ -708,7 +757,23 @@ it('Q6 holds preknown identity through a lost reply, missing receipt and an expl
   ui.stop();
 });
 it('E0 clears interrupted pairing before a delayed first list can reveal records', async () => {
-  for (const path of ['/start/', '/investigations/', '/overview/other/']) {
+  for (const path of [
+    '/projects/',
+    '/start/',
+    '/investigations/',
+    '/investigation/',
+    '/evidence/',
+    '/restore/',
+    '/environments/',
+    '/workbench/',
+    '/database/',
+    '/settings/',
+    '/diagnostics/',
+    '/storage/',
+    '/runner/',
+    '/logs/',
+    '/overview/other/',
+  ]) {
     const denied = create();
     await denied.ui.pair('synthetic', path);
     expect(denied.port.close).toHaveBeenCalledOnce();
@@ -791,6 +856,56 @@ it('E0 keeps activity masked until a fresh local probe succeeds within the previ
     vi.useRealTimers();
   }
 });
+it('keeps the original receipt reachable after a rotated status check is interrupted', async () => {
+  const { port, caps, ui, last } = create();
+  const original = row();
+  port.status.mockResolvedValueOnce(original);
+  await ui.pair('synthetic');
+  await ui.select(original.operation);
+  const updated = { ...caps, epoch: 'e'.repeat(64) };
+  port.epoch.mockReturnValue(updated.epoch);
+  port.renew.mockResolvedValue(updated);
+  port.status.mockRejectedValueOnce(new wire.Refused(429));
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(last()).toMatchObject({
+    activityPending: true,
+    epoch: updated.epoch,
+    selected: null,
+    unresolved: original.operation,
+  });
+  await ui.select(randomUUID());
+  await ui.refresh();
+  await ui.plan(null);
+  expect(port.preview).not.toHaveBeenCalled();
+  port.status.mockResolvedValueOnce(original);
+  await ui.checkOutcome();
+  expect(last()).toMatchObject({ selected: original, unresolved: null });
+  expect(port.status.mock.calls.map((call) => call[0])).toEqual(Array(3).fill(original.operation));
+  expect(port.submit).not.toHaveBeenCalled();
+  ui.stop();
+});
+
+it('allows a held session to request exact copy recovery, without opening ordinary controls', async () => {
+  const { port, caps, ui, plan } = create();
+  Object.assign(caps, { history: true, workingCopies: true, reason: 'hold', canPin: false });
+  const source = { kind: 'control' as const, handle: randomUUID(), generation: 2, revision: 3 };
+  await ui.pair('synthetic');
+  await ui.plan(null, { ...source, action: 'env remove' });
+  expect(port.preview).not.toHaveBeenCalled();
+  port.preview.mockResolvedValueOnce({ ...plan, action: 'env recover' });
+  await ui.plan(null, { ...source, action: 'env recover' });
+  expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+    target: caps.target,
+    epoch: caps.epoch,
+    handle: source.handle,
+    generation: 2,
+    revision: 3,
+    action: 'env recover',
+  });
+  expect(port.submit).not.toHaveBeenCalled();
+  ui.stop();
+});
+
 it('E0 discards delayed rotation results after a newer navigation takes ownership', async () => {
   for (const phase of ['list', 'status']) {
     const { port, caps, ui, last, received } = create();
@@ -1020,4 +1135,132 @@ it('Q7 rechecks an authenticated status after a terminal event and never infers 
   expect(port.submit).not.toHaveBeenCalled();
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('binds each restore mode to the selected attempt with no automatic submission', async () => {
+  for (const mode of ['full', 'database-only'] as const) {
+    const { ui, port, caps, plan } = create();
+    const attempt = randomUUID();
+    const action = mode === 'full' ? ('restore-full' as const) : ('restore-database' as const);
+    caps.history = true;
+    caps.workingCopies = true;
+    port.preview.mockResolvedValueOnce({ ...plan, action });
+    await ui.pair('synthetic');
+    await ui.plan(null, { kind: 'restore', mode, attempt });
+    expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+      action,
+      attempt,
+      target: caps.target,
+      epoch: caps.epoch,
+    });
+    expect(port.submit).not.toHaveBeenCalled();
+    ui.stop();
+  }
+});
+
+it('binds copy review to the current generation, receipt revision and tab handle', async () => {
+  const { ui, port, caps } = create();
+  caps.history = true;
+  caps.workingCopies = true;
+  await ui.pair('synthetic');
+  const item = { handle: randomUUID(), generation: 5, revision: 2, action: 'env stop' as const };
+  await ui.plan(null, { kind: 'control', ...item });
+  expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+    ...item,
+    target: caps.target,
+    epoch: caps.epoch,
+  });
+  expect(port.submit).not.toHaveBeenCalled();
+  ui.stop();
+});
+
+it('shares the synthetic projection grammar and never accepts a free-form query', () => {
+  for (const table of [
+    'orders',
+    'payments',
+    'deliveries',
+    'inventory',
+    'reservations',
+    'adjustments',
+  ] as const) {
+    const q = defaults(table);
+    const project = ['orders', 'payments', 'deliveries'].includes(table)
+      ? 'checkout'
+      : 'reservation';
+    expect(parseSelect(statement(q), project)).toEqual(q);
+    expect(
+      parseSelect(statement(q), project === 'checkout' ? 'reservation' : 'checkout'),
+    ).toBeNull();
+  }
+  const source =
+    "SELECT status FROM orders WHERE status = 'pending' ORDER BY stable_key DESC LIMIT 2";
+  expect(parseSelect(source, 'checkout')).toEqual({
+    fields: ['status'],
+    table: 'orders',
+    filter: { field: 'status', equals: 'pending' },
+    direction: 'desc',
+    limit: 2,
+  });
+  const numeric = 'select delta from adjustments where delta=-2 order by stable_key asc limit 20';
+  expect(parseSelect(numeric, 'reservation')?.filter).toEqual({ field: 'delta', equals: '-2' });
+  for (const text of [
+    source + ';',
+    source + ' -- test',
+    source + ' UNION ' + source,
+    source.replace('status', '*'),
+    source.replace('status', 'status,status'),
+    source.replace('status', 'marker'),
+    source.replace('status', 'lower(status)'),
+    source.replace('WHERE status', 'WHERE amount_cents'),
+    source.replace('orders', 'orders JOIN payments'),
+    source.replace('stable_key', 'marker'),
+    source.replace('pending', 'a'.repeat(49)),
+    source.replace('LIMIT 2', 'LIMIT 21'),
+    source.replace('SELECT', 'DELETE'),
+    source.replace('orders', '(select status from orders)'),
+    source.replace('orders', 'orders/*x*/'),
+    source + ' '.repeat(384),
+  ])
+    expect(parseSelect(text, 'checkout')).toBeNull();
+});
+
+it('rejects mismatched fields, filters, pages and unsafe field references before display', () => {
+  const query = { ...defaults('inventory'), fields: ['available' as const], limit: 1 };
+  const page = {
+    project: 'reservation' as const,
+    query,
+    offset: 0,
+    total: 1,
+    rows: [['8']],
+    review: 'a'.repeat(12),
+  };
+  expect(validPage(page)).toBe(true);
+  expect(validPage({ ...page, project: 'checkout' })).toBe(false);
+  expect(validPage({ ...page, query: { ...query, fields: ['sku'] } })).toBe(false);
+  expect(validPage({ ...page, query: { ...query, fields: ['status'] }, rows: [['pending']] })).toBe(
+    false,
+  );
+  expect(
+    validPage({ ...page, query: { ...query, filter: { field: 'available', equals: '9' } } }),
+  ).toBe(false);
+  expect(validPage({ ...page, rows: [['8', '9']] })).toBe(false);
+  expect(validPage({ ...page, rows: [['hidden']] })).toBe(false);
+  expect(validPage({ ...page, offset: 1 })).toBe(false);
+  expect(validPage({ ...page, review: null, query: { ...query, fields: ['sku'] } })).toBe(true);
+});
+
+it('proposes only visible inventory keys and independent first-page queries', () => {
+  const query = defaults('inventory');
+  const next = related('reservation', query, ['77', '10']);
+  expect(next).toEqual({ ...defaults('reservations'), filter: { field: 'sku', equals: '77' } });
+  expect(related('reservation', next!, ['77', '4', 'pending'])).toEqual({
+    ...query,
+    filter: { field: 'sku', equals: '77' },
+  });
+  expect(related('checkout', query, ['77', '10'])).toBeNull();
+  expect(related('reservation', { ...query, fields: ['available'] }, ['77'])).toBeNull();
+  expect(related('checkout', defaults('orders'), ['pending', '10'])).toBeNull();
+  expect(related('reservation', defaults('adjustments'), ['1', '2'])).toBeNull();
+  for (const value of ['-1', '0', '01', '100000', '1;', '77\n'])
+    expect(related('reservation', query, [value, '1'])).toBeNull();
 });

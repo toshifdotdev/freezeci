@@ -185,7 +185,12 @@ export function review(p: Envelope) {
     ...labels,
     '',
     'Exact approval scope',
-    ...fields(p.action).map((x) => x.replace(/^recipient +/, 'Recipient key   ')),
+    ...fields(
+      p.action.command === 'exchange report' &&
+        (p.action.kind === 'support' || p.action.kind === 'field')
+        ? { ...p.action, proof: 'withheld' }
+        : p.action,
+    ).map((x) => x.replace(/^recipient +/, 'Recipient key   ')),
     ...fields(d).map((x) => x.replace(/^recipient +/, 'Recipient hash  ')),
     'Owner           ' + p.principal,
     'Library         ' + p.library,

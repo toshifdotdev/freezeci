@@ -66,7 +66,37 @@ export const exchangeQueries = [
   'storage dependencies',
   'storage health',
 ] as const;
+export const SupportDestination = z.strictObject({ recipient, file });
+const count = z.int().nonnegative();
+const support = z.strictObject({
+  command: z.literal('exchange report'),
+  kind: z.literal('support'),
+  target: Id,
+  ...SupportDestination.shape,
+  request: Id,
+  checkedAt: count,
+  fields: z.strictObject({
+    health: z.enum(['ready', 'pinned']).nullable(),
+    availableMiB: count.nullable(),
+    copiesNeedingAttention: count.nullable(),
+    operations: z.strictObject({ unknown: count, failed: count, active: count }).nullable(),
+  }),
+  proof: signed,
+});
+export type SupportReport = z.infer<typeof support>;
+const field = support.extend({
+  kind: z.literal('field'),
+  fields: z.strictObject({
+    table: z.enum(['orders', 'payments', 'inventory', 'reservations', 'adjustments']),
+    field: z.enum(['status', 'amount_cents', 'available', 'qty', 'delta']),
+    value: z.string().regex(/^(?:[a-z][a-z0-9_-]{0,47}|-?[0-9]{1,10})$/),
+  }),
+});
+export type FieldReport = z.infer<typeof field>;
+export type SelectedReport = SupportReport | FieldReport;
 export const Exchange = z.union([
+  field,
+  support,
   z.strictObject({ command: z.literal('exchange init') }),
   z.strictObject({
     command: z.enum(['exchange trust', 'exchange revoke']),

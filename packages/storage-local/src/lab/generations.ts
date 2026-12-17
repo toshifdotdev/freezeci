@@ -9,10 +9,12 @@ import { machine, type Evidence } from '../restore/eligibility.js';
 import { find, verifyCapture } from '../evidence.js';
 import { commit, type Rows } from './checkpoints.js';
 export type Context = {
+  comparison?: import('./explorer.js').PageSelection;
   s: Session;
   id: string;
   digest: string;
   expires: number;
+  editDecision?: { approved: number; monotonic: number; deadline: number; guard?: () => void };
   signal: AbortSignal;
   action: Study;
   check: () => void;

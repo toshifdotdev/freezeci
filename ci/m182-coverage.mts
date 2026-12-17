@@ -56,7 +56,7 @@ const tracked = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
       !path.endsWith('.d.ts'),
   );
 assert.deepEqual(files, tracked.sort());
-// Keep the SDK as a separate ledger. It may never change the 127-file gates.
+// Keep the SDK as a separate ledger. It may never change the 140-file gates.
 const sdk = 'packages/sdk/src/index.ts';
 assert.deepEqual(
   execFileSync('git', ['ls-files', 'packages/sdk/src'], { encoding: 'utf8' })
@@ -380,7 +380,7 @@ try {
     writeFileSync(dist, inserted);
     assert.equal(readFileSync(dist, 'utf8'), inserted);
   }
-  assert.equal(nodes.size, 127);
+  assert.equal(nodes.size, 140);
   assert.equal(original.size, 108);
   if (!native) {
     // Independent attribution witness for the existing non-TTY consumer case.
@@ -634,8 +634,8 @@ function aggregate() {
   console.log('M182 coverage components', ...tally(files, browserHits));
   if (shortfalls) {
     // Return only bounded counts grouped by one-based ordinal in the approved inventory.
-    // Four files per row keeps all 127 entries within the existing reporter budget.
-    assert.equal(files.length, 127);
+    // Four files per row keeps all 140 entries within the existing reporter budget.
+    assert.equal(files.length, 140);
     // One-based file ordinal. Each code is the original line times ten plus
     // 0 for a clause, 1 for false/nullish or 2 for true/present.
     for (const [i, file] of files.entries()) {

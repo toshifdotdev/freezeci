@@ -5,6 +5,11 @@ import { Glyph } from '@freezeci/ui';
 type Choice = ReturnType<typeof commands>[number];
 export const labels = {
   overview: 'Overview',
+  environments: 'Environments',
+  diagnostics: 'Diagnostics',
+  settings: 'Settings',
+  storage: 'Storage',
+  workbench: 'Workbench',
   investigations: 'Investigations',
   activity: 'Operations',
   preferences: 'Appearance',
@@ -14,6 +19,11 @@ export const labels = {
 };
 export type Destination = Choice['id'];
 const terms: Record<Destination, string> = {
+  diagnostics: 'health report recovery local offline help support',
+  settings: 'keyboard shortcuts privacy general security integrations settings',
+  storage: 'disk space retention usage cleanup dependencies library location',
+  workbench: 'inspect compare debugging application panels layouts',
+  environments: 'copy copies database generation services inspection',
   overview: 'machine project summary health',
   investigations: 'search attempts evidence failure tests repository commit',
   activity: 'activity receipt result history records outcome',

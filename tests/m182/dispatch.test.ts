@@ -1,3 +1,11 @@
+import { verifySupport } from '../../packages/storage-local/src/exchange/outgoing.ts';
+import * as exchange from '../../packages/storage-local/src/exchange/operations.ts';
+import { canonical } from '@freezeci/contracts/v1';
+import {
+  matchesContrast,
+  seedContrast,
+  type Note,
+} from '../../packages/storage-local/src/lab/state.ts';
 import * as space from '../../packages/storage-local/src/files.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
@@ -25,9 +33,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { activity, events, recovery } from '../../packages/storage-local/src/developer/views.ts';
 import { initialize } from '../../packages/storage-local/src/index.ts';
-import { openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
+import { exportField, openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
 import { projectSnapshot } from '../../packages/storage-local/src/ledger.ts';
-import { signature } from '../../packages/storage-local/src/keys.ts';
+import { sha, signature } from '../../packages/storage-local/src/keys.ts';
 import { presentation } from '../../packages/storage-local/src/developer/presentation.ts';
 import { sql, transaction } from '../../packages/storage-local/src/database.ts';
 import {
@@ -1302,6 +1310,70 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
   expect(native.history).toBeUndefined();
   const scoped = await openDispatch(store, { ...pick, history: true }, outcome);
   const history = scoped.history!;
+  expect(scoped.environments).toBeUndefined();
+  expect(scoped.checkpoints).toBeUndefined();
+  const enabled = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true },
+    outcome,
+  );
+  const input = {
+    session: randomUUID(),
+    action: 'facts' as const,
+    subject: null,
+    sequence: 0,
+    facts: { copy: randomUUID(), generation: 1, revision: 0 },
+  };
+  for (const action of ['restore-full', 'restore-database'] as const) {
+    await expect(
+      enabled.prepare({ session: randomUUID(), action, sequence: 0, subject: null }),
+    ).rejects.toMatchObject({ reason: 'denied' });
+  }
+  await expect(enabled.prepare(input)).rejects.toMatchObject({ reason: 'denied' });
+  const study = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewFacts: true },
+    outcome,
+  );
+  await expect(study.prepare(input)).rejects.toMatchObject({ reason: 'unavailable' });
+  await expect(
+    study.prepare({ ...input, facts: { ...input.facts, revision: -1 } }),
+  ).rejects.toMatchObject({ reason: 'denied' });
+  await expect(study.prepare({ ...input, action: 'pin' })).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  study.history!.close();
+  const rev = (await enabled.check()).revision;
+  expect(enabled.checkpoints).toBeUndefined();
+  const copies = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewCheckpoints: true },
+    outcome,
+  );
+  expect(await copies.checkpoints!(rev, () => true)).toEqual({ items: [], more: false });
+  await expect(copies.checkpoints!(rev, () => false)).rejects.toMatchObject({ reason: 'conflict' });
+  const verify = {
+    session: randomUUID(),
+    action: 'checkpoint verify' as const,
+    subject: null,
+    sequence: 0,
+    checkpoint: { id: randomUUID() },
+  };
+  await expect(enabled.prepare(verify)).rejects.toMatchObject({ reason: 'denied' });
+  await expect(copies.prepare(verify)).rejects.toMatchObject({ reason: 'unavailable' });
+  copies.history!.close();
+  expect(await enabled.environments!(rev, () => true)).toEqual({
+    items: [],
+    more: false,
+    checkpoints: false,
+  });
+  await expect(enabled.environments!('wrong', () => true)).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  await expect(enabled.environments!(rev, () => false)).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  enabled.history!.close();
   expect(await native.check(true)).not.toHaveProperty('observation');
   expect(await scoped.check(true)).not.toHaveProperty('observation');
   const chosen = await openDispatch(
@@ -1476,4 +1548,772 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   await deletion.claim(true, () => {});
   expect((await list()).views).toEqual([]);
   expect(await audit()).toEqual(before);
+});
+
+it('recognizes a repaired generation only through its matching signed recovery chain', async () => {
+  const { native, store, pick, change, operation, audit, before } = await interrupted();
+  const copy = randomUUID(),
+    retry = randomUUID(),
+    last = randomUUID();
+  const dest = {
+    copy,
+    generation: 1,
+    manifest: input.manifest,
+    mode: 'database-only' as const,
+    plan: sha(operation),
+  };
+  await change((row) => {
+    row.command = 'restore';
+    Object.assign(row.dispatch!, {
+      action: 'restore-database',
+      destination: dest,
+      claim: null,
+      native: null,
+    });
+  });
+  await access(store, true, async (s) => {
+    const original = get(s, operation);
+    if (original?.kind !== 'operation' || !original.dispatch) throw Error('missing original');
+    let previous = original;
+    for (const id of [retry, last]) {
+      const repair = structuredClone(original);
+      repair.id = id;
+      repair.command = 'env recover';
+      repair.digest = sha(id);
+      repair.events = [];
+      repair.dispatch = {
+        ...original.dispatch,
+        action: 'env recover',
+        plan: randomUUID(),
+        submission: sha(randomUUID()),
+        destination: { ...dest, plan: sha(id) },
+        repairOf: {
+          operation: previous.id,
+          digest: previous.digest,
+          plan: previous.dispatch!.destination!.plan,
+        },
+      };
+      transaction(s.db, () => put(s, repair));
+      if (id === last)
+        push(s, {
+          schema: 'freezeci.progress/1',
+          stream: id,
+          operation: id,
+          sequence: 1,
+          stage: 'finished',
+          elapsedMs: 1,
+          terminal: true,
+          result: success('env recover', id, {}, 'complete'),
+        });
+      previous = repair;
+    }
+  });
+  const scan = records.scan;
+  const work = {
+    ...dest,
+    capture: pick.capture,
+    intent: 'receipt',
+    result: 'complete',
+    operation: last,
+    plan: sha(last),
+    action: 'recover',
+    phase: 'removed',
+    volumeCleared: true,
+  };
+  const sample = vi.spyOn(records, 'scan').mockImplementation((s) => {
+    s.state.work.set(copy, { ...work } as Parameters<typeof s.state.work.set>[1]);
+    return scan(s);
+  });
+  try {
+    const status = async () => (await native.list()).find((row) => row.operation === operation);
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: true, receipt: null });
+    work.generation++;
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+    work.generation--;
+    work.plan = sha('foreign');
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+    work.plan = sha(last);
+    work.volumeCleared = false;
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+    work.volumeCleared = true;
+    await access(store, true, async (s) => {
+      const record = get(s, retry);
+      if (record?.kind !== 'operation' || !record.dispatch?.repairOf) throw Error('missing repair');
+      record.dispatch.repairOf.digest = sha('unrelated');
+      transaction(s.db, () => put(s, record));
+    });
+    await expect(native.list()).rejects.toMatchObject({ reason: 'untrusted' });
+    expect(await audit()).toEqual(before);
+  } finally {
+    sample.mockRestore();
+  }
+});
+
+it('reserves cancellation, native repair and both reconciliation rows through a degraded restore', async () => {
+  const { store, native, pin } = await create();
+  const plan = await native.prepare(pin);
+  const { operation } = await plan.claim(true, () => {});
+  await access(store, true, async (s) => {
+    const row = get(s, operation);
+    if (row?.kind !== 'operation' || !row.dispatch) throw Error('missing reservation');
+    const save = () => transaction(s.db, () => put(s, row));
+    row.command = 'restore';
+    row.dispatch.action = 'restore-full';
+    row.dispatch.phase = 'started';
+    row.dispatch.claim = null;
+    row.dispatch.native = null;
+    save();
+    expect(records.capacity(s)).toEqual({ entries: 1, outstanding: 4 });
+    expect(() => records.reserveRows(4092, 4, false)).toThrow('quota');
+    expect(() => records.reserveRows(4091, 4, false)).not.toThrow();
+    row.cancel = true;
+    save();
+    expect(records.capacity(s).outstanding).toBe(3);
+    expect(() => records.reserveRows(4092, 3, false)).not.toThrow();
+    const result = {
+      ...failure('restore', operation, new Error('receipt loss'), true),
+      status: 'degraded' as const,
+    };
+    push(s, {
+      schema: 'freezeci.progress/1',
+      stream: operation,
+      operation,
+      sequence: 1,
+      stage: 'finished',
+      elapsedMs: 1,
+      terminal: true,
+      result,
+    });
+    expect(records.capacity(s).outstanding).toBe(3);
+    expect(() => records.reserveRows(4093, 3, false)).toThrow('quota');
+  });
+  expect((await native.read(operation)).status).toMatchObject({
+    state: 'uncertain',
+    receipt: null,
+    recoverable: false,
+  });
+  expect((await native.check()).reason).toBe('hold');
+});
+it('keeps the last repair places for the exact pending edit or copy and both independent receipts', async () => {
+  for (const action of ['db edit', 'env stop', 'restore-database'] as const) {
+    const { store, operation, change } = await interrupted();
+    const copy = randomUUID();
+    const mutation = { copy, generation: 1, revision: 2, ticket: operation };
+    const destination = {
+      copy,
+      generation: 1,
+      mode: 'database-only' as const,
+      manifest: input.manifest,
+      plan: sha(operation),
+    };
+    const edit = action === 'db edit';
+    await change((row) => {
+      row.command = action === 'restore-database' ? 'restore' : action;
+      row.cancel = action === 'restore-database';
+      Object.assign(row.dispatch!, {
+        action,
+        claim: null,
+        native: null,
+        ...(edit ? { mutation } : { destination }),
+      });
+    });
+    await access(store, true, async (s) => {
+      const original = get(s, operation);
+      if (original?.kind !== 'operation' || !original.dispatch) throw Error('missing hold');
+      const held = records.capacity(s).outstanding;
+      expect(held).toBe(3);
+      expect(() => records.reserveRows(4094, held, false)).toThrow('quota');
+      expect(() => records.reserveRows(4092, held, false)).not.toThrow();
+      const id = randomUUID();
+      const command = edit ? 'db reconcile' : 'env recover';
+      const repair: Activity = {
+        ...original,
+        id,
+        command,
+        digest: sha(id),
+        cancel: false,
+        events: [],
+        dispatch: {
+          ...original.dispatch,
+          action: command,
+          phase: 'queued',
+          plan: randomUUID(),
+          submission: sha(id),
+          ...(edit
+            ? { mutation }
+            : {
+                destination: { ...destination, plan: sha(id) },
+                repairOf: { operation, digest: original.digest, plan: destination.plan },
+              }),
+        },
+      };
+      const admit = (item: Activity) =>
+        records.reserveRows(4093, records.capacity(s, undefined, item).outstanding, false);
+      const crossed = structuredClone(repair);
+      if (edit) crossed.dispatch!.mutation!.revision++;
+      else crossed.dispatch!.repairOf!.digest = sha('different');
+      expect(() => admit(crossed)).toThrow('quota');
+      for (const phase of ['denied', 'expired', 'cancelled', 'abandoned'] as const) {
+        const declined = structuredClone(repair);
+        declined.dispatch!.phase = phase;
+        expect(() => admit(declined)).toThrow('quota');
+      }
+      expect(() => admit(repair)).not.toThrow();
+      transaction(s.db, () => put(s, repair));
+      expect(records.capacity(s).outstanding).toBe(2);
+      repair.dispatch!.phase = 'started';
+      transaction(s.db, () => put(s, repair));
+      push(s, {
+        schema: 'freezeci.progress/1',
+        stream: id,
+        operation: id,
+        sequence: 1,
+        stage: 'finished',
+        elapsedMs: 1,
+        terminal: true,
+        result: { ...failure(command, id, new Error('receipt loss'), true), status: 'degraded' },
+      });
+      const remaining = records.capacity(s).outstanding;
+      expect(remaining).toBe(2);
+      expect(() => records.reserveRows(4094, remaining, false)).toThrow('quota');
+      expect(() => records.reserveRows(4094, remaining - 1, false)).not.toThrow();
+      expect(() => records.reserveRows(4095, remaining - 2, false)).not.toThrow();
+    });
+  }
+});
+it('requires the original read grant to close an interrupted reader and never replays it', async () => {
+  for (const action of [
+    'facts',
+    'db query',
+    'app inspect',
+    'app files',
+    'app logs',
+    'finding list',
+    'checkpoint verify',
+    'checkpoint compare',
+  ] as const) {
+    const { native, pin, operation, change, store, pick, audit, before } = await interrupted();
+    await change((row) => {
+      row.command = action === 'facts' ? 'db rows' : action;
+      row.dispatch!.action = action;
+      row.dispatch!.claim = null;
+      row.dispatch!.native = null;
+    });
+    expect((await native.read(operation)).status).toMatchObject({
+      state: 'uncertain',
+      recoverable: true,
+      receipt: null,
+    });
+    const follow = { ...pin, subject: operation, action: 'reconcile' as const, sequence: 1 };
+    await expect(native.prepare(follow)).rejects.toMatchObject({ reason: 'denied' });
+    const enabled = await openDispatch(
+      store,
+      {
+        ...pick,
+        history: true,
+        workingCopies: true,
+        reviewFacts: true,
+        reviewDatabase: true,
+        reviewApplication: true,
+        reviewLogs: true,
+        reviewRuns: true,
+        reviewCheckpoints: true,
+      },
+      outcome,
+    );
+    try {
+      const recovery = await enabled.prepare(follow);
+      expect(recovery.challenge.subject?.disposition).toBe('absent');
+      await recovery.claim(true, () => {});
+      expect((await native.read(operation)).status).toMatchObject({
+        state: 'abandoned',
+        recoverable: false,
+        receipt: { exit: 130, result: 'cancelled' },
+      });
+      expect((await native.check()).reason).toBe('ready');
+      expect(await audit()).toEqual(before);
+    } finally {
+      enabled.history?.close();
+    }
+  }
+});
+
+it('keeps interrupted experiments and writers on hold without a durable outcome', async () => {
+  for (const action of [
+    'app preview',
+    'app prepare',
+    'app replace',
+    'finding record',
+    'rerun',
+    'checkpoint create',
+    'env reset',
+  ] as const) {
+    const { native, operation, change, audit, before } = await interrupted();
+    await change((row) => {
+      row.command = action;
+      row.dispatch!.action = action;
+      row.dispatch!.claim = null;
+      row.dispatch!.native = null;
+    });
+    expect((await native.read(operation)).status).toMatchObject({
+      state: 'uncertain',
+      recoverable: false,
+      receipt: null,
+    });
+    expect((await native.check()).reason).toBe('hold');
+    expect(await audit()).toEqual(before);
+  }
+});
+
+it('keeps a failed checkpoint switch on hold and requires its launch grant to cancel the queue', async () => {
+  const { store, native, pin, pick } = await create();
+  const plan = await native.prepare(pin);
+  const { operation } = await plan.claim(true, () => {});
+  await access(store, true, async (s) => {
+    const item = get(s, operation);
+    if (item?.kind !== 'operation' || !item.dispatch) throw Error('missing ticket');
+    item.command = 'env reset';
+    item.dispatch.action = 'env reset';
+    item.dispatch.claim = null;
+    item.dispatch.native = null;
+    transaction(s.db, () => put(s, item));
+  });
+  const cancel = { ...pin, action: 'cancel' as const, subject: operation };
+  await expect(native.prepare(cancel)).rejects.toMatchObject({ reason: 'denied' });
+  const dashboard = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewCheckpoints: true },
+    outcome,
+  );
+  const preview = await dashboard.prepare(cancel);
+  expect(preview.challenge.subject?.checkpointAction).toBe('env reset');
+  await access(store, true, async (s) => {
+    const item = get(s, operation);
+    if (item?.kind !== 'operation' || !item.dispatch) throw Error('missing ticket');
+    item.dispatch.phase = 'started';
+    transaction(s.db, () => put(s, item));
+    push(s, {
+      schema: 'freezeci.progress/1',
+      stream: operation,
+      operation,
+      sequence: 1,
+      stage: 'finished',
+      elapsedMs: 2,
+      terminal: true,
+      result: {
+        ...failure('env reset', operation, new Error('retirement interrupted'), true),
+        status: 'degraded',
+        data: { private: 'omitted' },
+      },
+    });
+    expect(records.capacity(s).outstanding).toBe(1);
+    const row = get(s, operation);
+    expect(row?.kind === 'operation' && row.result?.data).toEqual({ redacted: true });
+  });
+  expect((await dashboard.read(operation)).status).toMatchObject({
+    state: 'uncertain',
+    recoverable: false,
+    receipt: null,
+  });
+  expect((await dashboard.check()).reason).toBe('hold');
+  await expect(preview.claim(true, () => {})).rejects.toMatchObject({ reason: 'conflict' });
+  dashboard.history!.close();
+});
+
+it('keeps seed assessments narrow and rejects unresolved comparisons', () => {
+  function group(cleanPass: boolean): Note[] {
+    return ['captured', 'clean', 'captured', 'clean'].map((from, i) => {
+      const id = randomUUID(),
+        pass = cleanPass && from === 'clean';
+      return {
+        id,
+        kind: 'experiment',
+        at: i,
+        revision: 0,
+        generation: 1,
+        copy: 'copy',
+        capture: 'capture',
+        fields: {
+          owner: id,
+          sourceDirty: false,
+          appChanged: false,
+          mutableRevision: 0,
+          profile: 'checkout',
+          view: 'test',
+          source: 'source',
+          build: 'build',
+          browser: 'pinned',
+          initialEvidence: 'manifest',
+          isolated: true,
+          startedFrom: from,
+          seed: from + '-digest',
+          status: pass ? 'passed' : 'failed',
+          classification: pass ? 'passed' : 'matching-failure',
+          exit: { kind: 'exit', code: pass ? 0 : 1 },
+          signature: {
+            version: 1,
+            test: 'test',
+            baseline: 'main-text',
+            observed: pass ? 'unknown' : 'main-text',
+          },
+        },
+      };
+    });
+  }
+  const score = (rows: Note[]) => seedContrast(rows, 'manifest');
+  const rows = group(true);
+  expect(score(rows)).toBe('supported');
+  const link = { version: 1 as const, orderedRuns: rows.map((row) => row.id) };
+  expect(matchesContrast(link, rows)).toBe(true);
+  expect(matchesContrast(undefined, rows)).toBe(false);
+  expect(matchesContrast(link, [rows[0]!, rows[2]!, rows[1]!, rows[3]!])).toBe(false);
+  expect(
+    matchesContrast(link, [rows[0]!, { ...rows[1]!, id: randomUUID() }, rows[2]!, rows[3]!]),
+  ).toBe(false);
+  expect(matchesContrast(link, rows.slice(0, 3))).toBe(false);
+  expect(score(group(false))).toBe('contradicted');
+  expect(score(rows.slice(2))).toBeNull();
+  expect(score([rows[0]!, rows[1]!, rows[0]!, rows[3]!])).toBeNull();
+  expect(seedContrast(rows, 'another')).toBeNull();
+  expect(score([...rows.slice(0, 3), group(false)[3]!])).toBeNull();
+  for (const patch of [
+    { generation: 2 },
+    { copy: 'other' },
+    { capture: 'other' },
+    { revision: 1 },
+  ]) {
+    expect(score([{ ...rows[0]!, ...patch }, ...rows.slice(1)])).toBeNull();
+  }
+  for (const patch of [
+    { profile: 'other' },
+    { source: 'different' },
+    { build: 'other' },
+    { appChanged: true },
+    { browser: null },
+    { seed: 'captured-digest' },
+    { sourceDirty: true },
+    { isolated: false },
+    { startedFrom: 'captured' },
+    { view: 'interact' },
+    { status: 'skipped' },
+    { signature: null },
+    { exit: { kind: 'signal' } },
+    { exit: { kind: 'exit', code: 1 } },
+    { classification: 'interrupted' },
+    { owner: rows[0]!.id },
+  ]) {
+    const other = group(true);
+    Object.assign(other[1]!.fields, patch);
+    expect(score(other)).toBeNull();
+  }
+});
+
+it('requires a fixed terminal destination and denies target or option substitution', async () => {
+  const { pick, store, native, pin, before, audit } = await create();
+  const outgoing = {
+    command: 'exchange export' as const,
+    target: pick.capture,
+    file: 'handoff.freezeci',
+    selection: 'database-only' as const,
+    recipient: 'age1' + 'q'.repeat(58),
+  };
+  const request = { ...pin, action: 'exchange export' as const };
+  await expect(native.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+  await expect(openDispatch(store, { ...pick, outgoing }, outcome)).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  for (const patch of [
+    { target: randomUUID() },
+    { file: '../escape.freezeci' },
+    { recipient: 'not-a-key' },
+  ]) {
+    await expect(
+      openDispatch(store, { ...pick, history: true, outgoing: { ...outgoing, ...patch } }, outcome),
+    ).rejects.toMatchObject({ reason: 'denied' });
+  }
+  const enrolled = await openDispatch(store, { ...pick, history: true, outgoing }, outcome);
+  const substituted = { ...request, file: 'other.freezeci' };
+  await expect(enrolled.prepare(substituted)).rejects.toMatchObject({ reason: 'denied' });
+  expect(await audit()).toEqual(before);
+  expect(await native.list()).toEqual([]);
+});
+
+it('settles an interrupted export only from its authenticated close and the same terminal selection', async () => {
+  for (const published of [false, true]) {
+    const { store, pick, operation, event, change, pin, native } = await interrupted();
+    const outgoing = {
+      command: 'exchange export' as const,
+      target: pick.capture,
+      file: 'handoff.freezeci',
+      selection: 'database-only' as const,
+      recipient: 'age1' + 'q'.repeat(58),
+    };
+    // Inject a signed interrupted dispatch without creating an archive.
+    await change((row) => {
+      row.command = outgoing.command;
+      Object.assign(row.dispatch!, {
+        action: outgoing.command,
+        claim: null,
+        native: null,
+        exportBinding: sha(canonical(outgoing)),
+      });
+    });
+    const request = { ...pin, action: 'reconcile' as const, subject: operation, sequence: 1 };
+    const open = (file: string) =>
+      openDispatch(store, { ...pick, history: true, outgoing: { ...outgoing, file } }, outcome);
+    const enrolled = await open(outgoing.file);
+    expect((await enrolled.read(operation)).status).toMatchObject({
+      state: 'uncertain',
+      recoverable: false,
+    });
+    await event({
+      type: 'exchange',
+      transfer: {
+        direction: 'export',
+        id: operation,
+        capture: pick.capture,
+        peak: 2048,
+        out: outgoing.file,
+        files: { archive: 'pending' },
+      },
+    });
+    await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+    await event({
+      type: 'exchange',
+      closed: operation,
+      ...(published ? { published: 'b'.repeat(64) } : {}),
+    });
+    await expect(native.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+    await expect((await open('unrelated.freezeci')).prepare(request)).rejects.toMatchObject({
+      reason: 'denied',
+    });
+    const ticket = await enrolled.prepare(request);
+    expect(ticket.challenge.subject).toMatchObject({
+      disposition: published ? 'committed' : 'absent',
+    });
+    const before = await enrolled.check();
+    await ticket.claim(true, () => {});
+    expect((await enrolled.read(operation)).status).toMatchObject({
+      state: published ? 'complete' : 'abandoned',
+      recoverable: false,
+      receipt: { exit: published ? 0 : 130 },
+    });
+    expect((await enrolled.check()).revision).toBe(before.revision);
+    await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+  }
+});
+
+it('keeps a journaled export error on hold and signs its exact disposition without rewriting or retrying it', async () => {
+  for (const fault of ['before-journal', 'abort', 'publish', 'catalog'] as const) {
+    const { store, pick, pin, native } = await create();
+    const outgoing = {
+      command: 'exchange export' as const,
+      target: pick.capture,
+      file: 'handoff.freezeci',
+      selection: 'database-only' as const,
+      recipient: 'age1' + 'q'.repeat(58),
+    };
+    const enrolled = await openDispatch(
+      store,
+      { ...pick, history: true, outgoing },
+      {
+        success: idle,
+        failure: (id, error) => failure(outgoing.command, id, error, true),
+      },
+    );
+    // Replace the archive boundary only. Exercise the real dispatch, native
+    // failure path, signed transfer ledger, activity and catalog checks.
+    const inspect = vi.spyOn(exchange, 'inspectChange').mockResolvedValue({
+      project: projects.checkout.definition.projectId,
+      details: {
+        capture: pick.capture,
+        recipient: sha(outgoing.recipient),
+        restoration: outgoing.selection,
+        format: 'freezeci.archive/1',
+      },
+    });
+    const published = sha('encrypted bytes');
+    const send = vi.spyOn(exchange, 'exchange').mockImplementation(async (s, _action, id) => {
+      if (fault !== 'before-journal') {
+        append(s, {
+          type: 'exchange',
+          transfer: {
+            id,
+            direction: 'export',
+            capture: pick.capture,
+            peak: 2048,
+            out: outgoing.file,
+            files: { archive: 'pending' },
+          },
+        });
+        update(s.root, s.state);
+        if (fault === 'catalog') append(s, { type: 'exchange', closed: id, published });
+      }
+      throw new PackagedError(fault === 'catalog' ? 'catalog' : 'ownership');
+    });
+    try {
+      const ticket = await enrolled.prepare({ ...pin, action: outgoing.command });
+      const { operation } = await ticket.claim(true, () => {});
+      const count = () => access(store, false, async (s) => records.capacity(s).outstanding);
+      expect(await count()).toBe(2);
+      await ticket.start(() => {});
+      expect(send).toHaveBeenCalledTimes(1);
+      const original = await events(store, operation);
+      expect(original.result).toMatchObject({
+        ok: false,
+        status: 'failed',
+        data: { redacted: true },
+        problem: { reason: fault === 'catalog' ? 'catalog' : 'ownership' },
+      });
+      const { status } = await enrolled.read(operation);
+      if (fault === 'before-journal') {
+        expect(status).toMatchObject({ state: 'failed', recoverable: false });
+        expect(await count()).toBe(0);
+        expect((await enrolled.check()).reason).toBe('ready');
+        continue;
+      }
+      expect(status).toMatchObject({ state: 'uncertain', recoverable: false, receipt: null });
+      expect((await enrolled.check()).reason).toBe('hold');
+      const request = {
+        ...pin,
+        action: 'reconcile' as const,
+        subject: operation,
+        sequence: status.sequence,
+      };
+      await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+      await access(store, true, async (s) => {
+        if (fault !== 'catalog') {
+          expect(records.capacity(s).outstanding).toBe(2);
+          const row = get(s, operation);
+          if (row?.kind !== 'operation' || !row.owner) throw Error('missing export');
+          const cleanup: Activity = {
+            kind: 'operation',
+            id: randomUUID(),
+            digest: sha('cleanup'),
+            command: 'storage recover',
+            owner: { ...row.owner, target: operation },
+            scope: operation,
+            created: row.created,
+            expires: row.expires,
+            cancel: false,
+            events: [],
+            result: null,
+          };
+          expect(records.capacity(s, undefined, cleanup).outstanding).toBe(1);
+          expect(
+            records.capacity(s, undefined, { ...cleanup, scope: randomUUID() }).outstanding,
+          ).toBe(2);
+          append(s, {
+            type: 'exchange',
+            closed: operation,
+            ...(fault === 'publish' ? { published } : {}),
+          });
+        }
+        update(s.root, s.state);
+      });
+      expect(await count()).toBe(1);
+      expect((await enrolled.read(operation)).status).toMatchObject({
+        state: 'uncertain',
+        recoverable: true,
+        receipt: null,
+      });
+      await expect(native.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+      const repair = await enrolled.prepare(request);
+      expect(repair.challenge.subject).toMatchObject({
+        disposition: fault === 'abort' ? 'absent' : 'committed',
+      });
+      const confirmation = await repair.claim(true, () => {});
+      const resolved = await enrolled.read(operation);
+      expect(resolved.status).toMatchObject({
+        state: fault === 'abort' ? 'reconciled-aborted' : 'reconciled-published',
+        recoverable: false,
+        receipt: { id: confirmation.operation, exit: 0, result: 'complete', reason: 'none' },
+      });
+      expect(resolved.events.every((e) => !e.terminal)).toBe(true);
+      const retained = await events(store, operation);
+      expect(retained.result).toEqual(original.result);
+      expect(retained.events).toEqual(original.events);
+      expect(await count()).toBe(0);
+      expect((await enrolled.check()).reason).toBe('ready');
+      await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+      expect(send).toHaveBeenCalledTimes(1);
+      await access(store, true, async (s) => {
+        const row = get(s, operation);
+        if (row?.kind !== 'operation' || row.dispatch?.resolution?.state !== 'export')
+          throw Error('missing resolution');
+        row.dispatch.resolution.closed = sha('another transfer');
+        transaction(s.db, () => put(s, row));
+      });
+      await expect(enrolled.read(operation)).rejects.toMatchObject({ reason: 'untrusted' });
+    } finally {
+      send.mockRestore();
+      inspect.mockRestore();
+    }
+  }
+});
+
+it('signs only selected support counters for one local destination and refuses stale or substituted requests', async () => {
+  const { store, pick, native, before, audit } = await create();
+  const support = { file: 'check.freezeci', recipient: 'age1' + 'q'.repeat(58) };
+  const report = await openDispatch(store, { ...pick, history: true, support }, outcome);
+  const values = {
+    health: true,
+    operations: true,
+    availableMiB: false,
+    copiesNeedingAttention: false,
+  };
+  await expect(native.prepareSupport(before.head, () => true, values)).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  await expect(report.prepareSupport(before.head, () => false, values)).rejects.toMatchObject({
+    reason: 'denied',
+  });
+  await expect(
+    report.prepareSupport(before.head, () => true, { ...values, health: false, operations: false }),
+  ).rejects.toMatchObject({ reason: 'denied' });
+  const action = await report.prepareSupport(before.head, () => true, values);
+  expect(action.fields).toEqual({
+    health: 'ready',
+    operations: { unknown: 0, active: 0, failed: 0 },
+    availableMiB: null,
+    copiesNeedingAttention: null,
+  });
+  await access(store, false, async (s) => {
+    verifySupport(s, action, action.request);
+    expect(() => verifySupport(s, action, randomUUID())).toThrow();
+    for (const patch of [
+      { file: 'changed.freezeci' },
+      { target: randomUUID() },
+      { recipient: 'age1' + 'r'.repeat(58) },
+      { fields: { ...action.fields, availableMiB: 42 } },
+    ])
+      expect(() => verifySupport(s, { ...action, ...patch }, action.request)).toThrow();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(action.checkedAt + 60000);
+    try {
+      expect(() => verifySupport(s, action, action.request)).toThrow(/^expired$/);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+  expect(await audit()).toEqual(before);
+});
+
+it('offers only one eligible cell without keys, filters or adjacent fields', () => {
+  const query = { table: 'orders', fields: ['status'], limit: 1 };
+  expect(exportField(query, [['pending']])).toEqual({
+    table: 'orders',
+    field: 'status',
+    value: 'pending',
+  });
+  expect(exportField({ ...query, table: 'adjustments', fields: ['delta'] }, [['-1']])).toEqual({
+    table: 'adjustments',
+    field: 'delta',
+    value: '-1',
+  });
+  for (const field of ['id', 'delivery', 'entry', 'sku', 'marker', 'qty', 'unknown'])
+    expect(exportField({ ...query, fields: [field] }, [['42']])).toBeNull();
+  for (const values of [[], [['pending', '42']], [['pending'], ['paid']], [['field with spaces']]])
+    expect(exportField(query, values)).toBeNull();
+  expect(exportField({ ...query, limit: 2 }, [['pending']])).toBeNull();
+  expect(exportField({ ...query, fields: ['status', 'amount_cents'] }, [['pending']])).toBeNull();
 });

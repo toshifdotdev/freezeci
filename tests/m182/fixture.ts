@@ -9,6 +9,7 @@ type Dashboard = Awaited<ReturnType<typeof openDashboard>>;
 export const { build } = hostDescriptor(process.env.GITHUB_SHA ?? 'a'.repeat(40));
 export const state = {
   history: false,
+  workingCopies: false,
   trust: '0'.repeat(64),
   revision: '1'.repeat(64),
   reason: 'ready',
@@ -135,8 +136,38 @@ export function sample(items: Wire['Status'][] = [row()]) {
   let owner = '';
   let saved = appearance();
   const api: Dashboard = {
+    support: undefined,
+    exportMode: () => null,
+    canRestore: () => false,
     pairedCapture: () => false,
     async inspect() {
+      throw new Refusal(404);
+    },
+    takeComparison() {
+      throw new Refusal(404);
+    },
+    storage() {
+      throw new Refusal(404);
+    },
+    dependencies() {
+      throw new Refusal(404);
+    },
+    takeHistory() {
+      throw new Refusal(404);
+    },
+    takeEvents() {
+      throw new Refusal(404);
+    },
+    takePage() {
+      throw new Refusal(404);
+    },
+    takeFacts() {
+      throw new Refusal(404);
+    },
+    async environments() {
+      throw new Refusal(404);
+    },
+    async checkpoints() {
       throw new Refusal(404);
     },
     async saved() {

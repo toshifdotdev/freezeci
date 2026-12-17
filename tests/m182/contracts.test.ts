@@ -59,6 +59,132 @@ const part = {
 } as const;
 const vectors: Wire = {
   Change: { kind: 'add', name: 'Checkout review', attempt: id, revision: key },
+  Diagnostics: {
+    ...scoped,
+    access: { sessions: 1, idleUntil: 2, expires: 3, workingCopies: false },
+    unknown: 0,
+    failed: 0,
+    active: 0,
+    attention: null,
+    availableMiB: null,
+    reason: 'ready',
+  },
+  DiagnosticSelection: { health: true, resources: false, operations: false, copies: false },
+  DiagnosticReport: {
+    review: null,
+    ...scoped,
+    fields: { health: 'ready', operations: null, availableMiB: null, copiesNeedingAttention: null },
+  },
+  Storage: {
+    ...scoped,
+    images: 0,
+    databases: 0,
+    logical: 0,
+    uniquePayload: 0,
+    deduplicationSavings: 0,
+    physical: 0,
+    reserved: 0,
+    capacity: 10000000000,
+    minimumFree: 0,
+    recoveryHeadroom: 0,
+    available: 0,
+    diskFree: 0,
+    workingVolumesLastObserved: 0,
+    checkpoints: 0,
+    pinned: 0,
+    staged: 0,
+    quarantined: 0,
+    pendingDeletion: 0,
+    backup: 0,
+    totalLibrary: 0,
+    externalStaging: 0,
+    residualFiles: 0,
+    missingOrWrongLength: 0,
+    transferReservations: 0,
+    retentionDays: 7,
+    warningPercent: 80,
+    criticalPercent: 95,
+  },
+  StorageSelection: { target: key, epoch: key },
+  Dependencies: {
+    ...scoped,
+    reviewAt: 1,
+    days: 7,
+    eligible: false,
+    pinned: true,
+    active: 0,
+    modified: 0,
+    checkpoints: 0,
+    pending: false,
+    integrity: 'observed',
+    parts: [{ role: 'image', bytes: 10, shared: true, present: true }],
+    estimate: 0,
+  },
+  RunHistory: {
+    ...scoped,
+    contrast: null,
+    operation: id,
+    handle: id,
+    generation: 1,
+    revision: 0,
+    runs: [],
+    findings: [],
+    more: false,
+    otherFindings: false,
+  },
+  ServiceEvents: {
+    ...scoped,
+    operation: id,
+    generation: 1,
+    revision: 0,
+    at: 1,
+    events: [{ stage: 'archive', state: 'pass', ms: 1 }],
+  },
+  FactRequest: { operation: id },
+  ComparisonResult: {
+    detail: null,
+    ...scoped,
+    operation: id,
+    tables: (['orders', 'payments', 'deliveries'] as const).map((table) => ({
+      table,
+      left: 1,
+      right: 1,
+      added: 0,
+      removed: 0,
+      modified: 0,
+    })),
+  },
+  DatabaseEdit: { kind: 'update', before: 12, after: 18 },
+  DatabaseQuery: { table: 'orders', fields: ['status'], filter: null, direction: 'asc', limit: 5 },
+  DatabasePage: {
+    review: null,
+    ...scoped,
+    operation: id,
+    handle: id,
+    generation: 1,
+    revision: 0,
+    query: { table: 'orders', fields: ['status'], filter: null, direction: 'asc', limit: 5 },
+    rows: [['pending']],
+    offset: 0,
+    total: 1,
+    at: 1,
+  },
+  QueryResult: {
+    ...scoped,
+    operation: id,
+    generation: 1,
+    revision: 0,
+    row: { table: 'orders', amountCents: 2400, status: 'pending', at: 1 },
+  },
+  FactResult: {
+    ...scoped,
+    operation: id,
+    generation: 1,
+    revision: 0,
+    row: { table: 'orders', amountCents: 2400, status: 'pending', at: 1 },
+  },
+  Checkpoints: { ...scoped, compareRows: false, items: [], more: false },
+  Environments: { ...scoped, attempt: id, checkpoints: false, items: [], more: false },
   Saved: {
     ...scoped,
     revision: key,
@@ -66,6 +192,32 @@ const vectors: Wire = {
     collections: [{ name: 'Checkout review', size: 1 }],
   },
   Discovery: { source: 'workspace' },
+  Configuration: {
+    handle: id,
+    selector: 'submit-order',
+    retry: false,
+    trace: 'excluded',
+    ci: 'disabled',
+    days: 7,
+    limit: 240000000,
+    timeout: 10000,
+  },
+  ConfigurationReview: {
+    scope: key,
+    epoch: key,
+    checkedAt: 1,
+    policy: key,
+    effect: 'create',
+    handle: id,
+    selector: 'submit-order',
+    retry: false,
+    trace: 'excluded',
+    ci: 'disabled',
+    days: 7,
+    limit: 240000000,
+    timeout: 10000,
+    boundary: 30000,
+  },
   Candidate: {
     scope: key,
     epoch: key,
@@ -106,6 +258,8 @@ const vectors: Wire = {
     manifest: key,
     signer: key,
     origin: 'local',
+    reviewExport: null,
+    reviewRestore: false,
     selection: 'original',
     timing: {
       detectedAt: 1,
@@ -182,6 +336,7 @@ const vectors: Wire = {
     target: key,
     project: 'checkout',
     history: false,
+    workingCopies: false,
     canPin: true,
     reason: 'ready',
     views: [],
@@ -228,8 +383,19 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'close delete session 204',
     'capabilities get capabilities 200',
     'discover post projects/discovery 200',
+    'configuration post configuration/preview 200',
     'config get projects/{id}/config 200',
     'projects get projects 200',
+    'diagnostics get diagnostics 200',
+    'report post diagnostics/preview 200',
+    'storage get storage 200',
+    'dependencies post storage/dependencies 200',
+    'findings post findings/read 200',
+    'channels post channels/read 200',
+    'facts post queries 200',
+    'comparison post comparisons 200',
+    'environments get environments 200',
+    'checkpoints get checkpoints 200',
     'saved get investigations/saved 200',
     'search post investigations/search 200',
     'investigation get investigations/{id} 200',
@@ -247,7 +413,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(22);
+  expect(Object.keys(protocol.paths)).toHaveLength(33);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',
@@ -524,4 +690,116 @@ it('Q7 validates event cursors across resumes and prevents conflicting or late r
   expect(read(terminal)).toBe(false);
   expect(() => read({ ...base, sequence: 4 })).toThrow(/^cursor$/);
   expect(read(terminal)).toBe(false);
+});
+
+it('limits the database request grammar before passing typed intents to storage', () => {
+  const intent = {
+    target: key,
+    epoch: key,
+    handle: id,
+    generation: 1,
+    revision: 0,
+    action: 'db query',
+    query: vectors.DatabaseQuery,
+    pageFrom: null,
+  };
+  const edit = {
+    target: key,
+    epoch: key,
+    handle: id,
+    generation: 1,
+    revision: 0,
+    action: 'db edit',
+    edit: vectors.DatabaseEdit,
+  };
+  for (const good of [
+    intent,
+    edit,
+    ...['previous', 'next'].map((move) => ({ ...intent, pageFrom: { operation: id, move } })),
+  ])
+    expect(dto.Intent.safeParse(good).success).toBe(true);
+  for (const bad of [
+    { ...intent, query: { ...intent.query, fields: ['marker'] } },
+    { ...intent, query: { ...intent.query, limit: 21 } },
+    { ...intent, query: { ...intent.query, cursor: 'raw' } },
+    { ...intent, pageFrom: { operation: id, move: 'start' } },
+    { ...intent, pageFrom: { operation: id, move: 'previous', cursor: 'raw' } },
+    { ...intent, sql: 'select *' },
+    { ...edit, edit: { kind: 'delete', key: 3, before: 10 } },
+    { ...edit, edit: { kind: 'insert', key: 2, value: 1 } },
+    { ...edit, edit: { kind: 'update', before: 12, after: 10001 } },
+    { ...edit, expires: 45000 },
+  ]) {
+    expect(dto.Intent.safeParse(bad).success).toBe(false);
+    expect(accepts(descriptor.schemas.Intent, bad)).toBe(false);
+  }
+});
+
+it('requires an explicit isolated seed and rejects unsupported conclusion labels', () => {
+  const base = { target: key, epoch: key, handle: id, generation: 1, revision: 0 };
+  const run = { ...base, action: 'rerun', from: 'captured' };
+  const lead = {
+    ...base,
+    action: 'finding record',
+    history: id,
+    run: 1,
+    other: null,
+    hypothesis: 'seed-sensitive',
+    review: 'open',
+  };
+  for (const value of [run, { ...run, from: 'clean' }, { ...base, action: 'finding list' }, lead]) {
+    expect(dto.Intent.safeParse(value).success).toBe(true);
+    expect(accepts(descriptor.schemas.Intent, value)).toBe(true);
+  }
+  for (const value of [
+    { ...run, from: 'current' },
+    { ...run, from: undefined },
+    { ...run, browser: 'headed' },
+    { ...run, repeat: 2 },
+    { ...lead, run: 21 },
+    { ...lead, hypothesis: 'raw text' },
+    { ...lead, review: 'confirmed' },
+    { ...lead, experiment: id },
+  ]) {
+    expect(dto.Intent.safeParse(value).success).toBe(false);
+    expect(accepts(descriptor.schemas.Intent, value)).toBe(false);
+  }
+});
+
+it('keeps local monitoring within the selected library and rejects extra disclosure fields', () => {
+  for (const key of ['DiagnosticSelection', 'StorageSelection', 'Configuration'] as const) {
+    for (const extra of [
+      { file: 'canary' },
+      { capture: id },
+      { credentials: 'canary' },
+      { apply: true },
+    ]) {
+      const bad = { ...vectors[key], ...extra };
+      expect(dto[key].safeParse(bad).success).toBe(false);
+      expect(accepts(descriptor.schemas[key], bad)).toBe(false);
+    }
+  }
+});
+
+it('restricts archive requests to the selected attempt and terminal mode', () => {
+  const request = {
+    action: 'exchange export',
+    attempt: id,
+    mode: 'database-only',
+    target: key,
+    epoch: key,
+  };
+  expect(dto.Intent.safeParse(request).success).toBe(true);
+  expect(accepts(descriptor.schemas.Intent, request)).toBe(true);
+  for (const input of [
+    { mode: 'all' },
+    { attempt: key },
+    { recipient: 'other' },
+    { file: 'anything' },
+    { destination: 'remote' },
+    { action: 'exchange adopt' },
+  ]) {
+    expect(dto.Intent.safeParse({ ...request, ...input }).success).toBe(false);
+    expect(accepts(descriptor.schemas.Intent, { ...request, ...input })).toBe(false);
+  }
 });

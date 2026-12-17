@@ -1,17 +1,60 @@
 import type { Wire } from '@freezeci/contracts/descriptor';
-import { workspace, commands, destinations } from './foundation.ts';
+import { workspace, commands, destinations, detailPath } from './foundation.ts';
 import { channel, Refused } from './client.ts';
 import { consume, Gap, jitter, reconnect } from './events.ts';
 
 type Plan = Wire['Plan'];
 type Status = Wire['Status'];
+export type ApplicationRequest = { handle: string; generation: number; revision: number } & (
+  | { action: 'app inspect' | 'app files' | 'app preview' | 'app prepare' }
+  | { action: 'app replace'; build: string }
+);
+export type CheckpointRequest =
+  | {
+      action: 'checkpoint compare';
+      checkpoint: string;
+      other: string;
+      selection: null | Pick<
+        NonNullable<Wire['ComparisonResult']['detail']>,
+        'table' | 'page' | 'changesOnly'
+      >;
+    }
+  | { action: 'env duplicate'; handle: string; generation: number; revision: number }
+  | {
+      action: 'env reset';
+      handle: string;
+      generation: number;
+      revision: number;
+      checkpoint: string | null;
+      loss: 'safety' | 'discard';
+    }
+  | {
+      action: 'checkpoint create';
+      handle: string;
+      generation: number;
+      revision: number;
+      label: string;
+    }
+  | {
+      action:
+        'checkpoint verify' | 'checkpoint branch' | 'checkpoint restore' | 'checkpoint remove';
+      checkpoint: string;
+    };
 export type View = {
+  // Preserve only a public destination across an authority rotation.
+  activityPending?: boolean;
   unresolved: string | null;
   epoch: string;
   project: Wire['Capabilities']['project'];
   reason: Wire['Capabilities']['reason'];
   page: Wire['Page'];
   selected: Status | null;
+  progress?: {
+    operation: string;
+    stage: Wire['Frame']['stage'];
+    sequence: number;
+    elapsedMs: number;
+  } | null;
   plan: Plan | null;
   message: string;
   working: boolean;
@@ -119,6 +162,12 @@ export function session(
     try {
       api.ensure();
       model = { ...model, ...change, epoch: api.epoch() };
+      if (
+        !model.selected ||
+        model.selected.receipt ||
+        model.selected.operation !== model.progress?.operation
+      )
+        model.progress = null;
       if (!offlineCheck) update(model);
     } catch {
       end();
@@ -151,14 +200,18 @@ export function session(
     const began = performance.now();
     const cap = AbortSignal.timeout(120000);
     const signal = AbortSignal.any([cap, original]);
+    let finalRead = false;
     const exhausted = () => {
-      if (!original.aborted)
+      if (!original.aborted && !finalRead) {
+        reviewing.abort();
         display({
+          plan: null,
           selected: null,
           page: { items: [], next: null },
           unresolved: id,
           message: 'Live updates stopped. Check the outcome to read the latest record.',
         });
+      }
     };
     cap.addEventListener('abort', exhausted, { once: true });
     try {
@@ -184,6 +237,70 @@ export function session(
                   if (!signal.aborted) {
                     offset = frame.sequence;
                     cursor = frame.cursor;
+                    if (model?.selected?.operation === id && frame.terminal) {
+                      // Close the cancellation window immediately. The frame is
+                      // a hint only and never establishes a terminal result.
+                      display({
+                        progress: null,
+                        selected: { ...model.selected, cancellable: false },
+                      });
+                    }
+                    if (
+                      model?.selected?.operation === id &&
+                      frame.sequence >= model.selected.sequence &&
+                      (model.selected.action === 'exchange export' ||
+                        model.selected.action === 'rerun' ||
+                        model.selected.action.startsWith('finding ') ||
+                        model.selected.action.startsWith('db ') ||
+                        model.selected.action.startsWith('app ') ||
+                        model.selected.action.startsWith('checkpoint ') ||
+                        model.selected.action.startsWith('env ') ||
+                        model.selected.action === 'restore-full' ||
+                        model.selected.action === 'restore-database') &&
+                      !frame.terminal &&
+                      (!model.progress ||
+                        model.progress.operation !== id ||
+                        model.progress.sequence < frame.sequence)
+                    ) {
+                      // Only an authoritative status response may open the
+                      // interruption control. A later frame closes it immediately.
+                      const selected = model.selected;
+                      display({
+                        ...(selected.cancellable
+                          ? {
+                              selected: {
+                                ...selected,
+                                state: 'started',
+                                cancellable: false,
+                                sequence: frame.sequence,
+                              },
+                            }
+                          : {}),
+                        progress: {
+                          operation: id,
+                          stage: frame.stage,
+                          sequence: frame.sequence,
+                          elapsedMs: frame.elapsedMs,
+                        },
+                      });
+                      if (frame.stage === 'import') {
+                        void api
+                          .status(id, signal)
+                          .then((status) => {
+                            if (
+                              !signal.aborted &&
+                              model?.selected?.operation === id &&
+                              model.progress?.sequence === frame.sequence &&
+                              status.sequence >= frame.sequence &&
+                              status.sequence >= model.selected.sequence
+                            )
+                              display({ selected: status });
+                          })
+                          .catch((error: unknown) => {
+                            if (!signal.aborted && invalidSession(error)) end();
+                          });
+                      }
+                    }
                   }
                 },
                 combined,
@@ -198,14 +315,13 @@ export function session(
           signal.throwIfAborted();
           display({ selected: status });
           if (status.receipt || status.state === 'uncertain') {
-            const page = await api.list('', signal);
-            signal.throwIfAborted();
+            finalRead = true;
             display({
-              page,
               message: status.receipt
                 ? 'Checked against the local operation record.'
                 : 'Outcome unconfirmed. Inspect the record before taking another action.',
             });
+            await refreshList(signal);
             return;
           }
         } catch (error) {
@@ -225,12 +341,11 @@ export function session(
             signal.throwIfAborted();
             display({ selected: status });
             if (status.receipt || status.state === 'uncertain') {
-              const page = await api.list('', signal);
-              signal.throwIfAborted();
+              finalRead = true;
               display({
-                page,
                 message: 'Live updates were interrupted. Showing the latest local record.',
               });
+              await refreshList(signal);
               return;
             }
           } catch (fault) {
@@ -264,7 +379,6 @@ export function session(
     if (closing || life.signal.aborted || renewing) return;
     renewing = true;
     try {
-      const sequence = navigation;
       const selected = model?.selected;
       const previous = caps;
       // Only a request started after the latest offline hint can restore the panel.
@@ -283,7 +397,10 @@ export function session(
         mask();
         observation.abort();
         reviewing.abort();
+        const resumeId = model?.selected?.operation;
+        const restoreActivity = !!(resumeId || model?.unresolved || model?.plan || model?.working);
         display({
+          activityPending: restoreActivity,
           reason: caps.reason,
           page: { items: [], next: null },
           selected: null,
@@ -293,8 +410,28 @@ export function session(
         const rotation = navigation;
         const page = await api.list();
         if (rotation !== navigation) return;
-        const row = sequence === rotation && selected ? await api.status(selected.operation) : null;
-        if (rotation !== navigation) return;
+        // Do not overwrite the result of a concurrent submit or a manual outcome check.
+        if (model?.unresolved || model?.selected) {
+          display({ page });
+          return;
+        }
+        let row: Status | null = null;
+        if (resumeId) {
+          try {
+            row = await api.status(resumeId);
+          } catch (error) {
+            if (rotation !== navigation) return;
+            if (!(error instanceof Refused) || ![404, 409, 429].includes(error.status)) throw error;
+            display({
+              page,
+              unresolved: resumeId,
+              message:
+                'The operation could not be confirmed after the library changed. Check its outcome again.',
+            });
+            return;
+          }
+        }
+        if (rotation !== navigation || model?.unresolved || model?.selected) return;
         display({
           reason: caps.reason,
           page,
@@ -324,6 +461,17 @@ export function session(
       const next = await api.decision(plan);
       signal.throwIfAborted();
       if (next.decision !== plan.decision) {
+        if (next.decision === 'consumed') {
+          observe(null);
+          display({
+            plan: next,
+            selected: null,
+            unresolved: next.operation,
+            message:
+              'This decision is no longer available. Check its recorded outcome before continuing.',
+          });
+          return;
+        }
         display({
           plan: next,
           message:
@@ -336,24 +484,27 @@ export function session(
       }
       plan = next;
     }
-    if (plan.decision === 'denied' || plan.decision === 'expired') {
-      const page = await api.list();
-      signal.throwIfAborted();
-      display({ page });
-    }
+    if (plan.decision === 'denied' || plan.decision === 'expired') await refreshList(signal);
   }
-  async function refreshList() {
+  async function refreshList(signal?: AbortSignal) {
     try {
-      const page = await api.list();
-      display({ page });
+      const page = signal ? await api.list('', signal) : await api.list();
+      if (!signal?.aborted) display({ page });
     } catch (e) {
-      if (closing) return;
+      if (closing || signal?.aborted) return;
       if (invalidSession(e)) return end();
       display({
         page: { items: [], next: null },
         message: 'Record checked. Refresh activity to reload the list.',
       });
     }
+  }
+  function locked() {
+    return (
+      !!model?.unresolved ||
+      model?.plan?.decision === 'waiting' ||
+      model?.plan?.decision === 'approved'
+    );
   }
   async function run(task: (cap: Wire['Capabilities']) => Promise<void>) {
     if (closing || !model || navigating || !caps || offlineCheck || life.signal.aborted) return;
@@ -414,8 +565,20 @@ export function session(
         const allowed =
           path === '/' ||
           (caps.reason === 'setup'
-            ? path === destinations.C01
-            : path === destinations.C02 || (path === destinations.C03 && caps.history));
+            ? path === destinations.C01 || path === destinations.C12
+            : path === destinations.C02 ||
+              ((path === destinations.C14 ||
+                path === destinations.C15 ||
+                path === destinations.C13 ||
+                path === destinations.C03 ||
+                detailPath(path) ||
+                ((path === destinations.C07 ||
+                  path === destinations.C08 ||
+                  path === destinations.C09 ||
+                  path === destinations.C11 ||
+                  path === destinations.C10) &&
+                  caps.workingCopies)) &&
+                caps.history));
         if (!allowed) {
           closing = true;
           clearTimeout(refresh);
@@ -468,8 +631,11 @@ export function session(
     },
     refresh: (cursor = '') =>
       run(async () => {
-        const page = await api.list(cursor);
+        if (locked()) return;
+        reviewing.abort();
         observe(null);
+        display({ plan: null, selected: null });
+        const page = await api.list(cursor);
         display({ page, selected: null, message: 'Activity refreshed.' });
       }),
     checkOutcome: () =>
@@ -478,7 +644,12 @@ export function session(
         if (!id) return;
         try {
           const row = await api.status(id);
-          display({ unresolved: null, selected: row, message: 'Checked the stored operation.' });
+          display({
+            plan: null,
+            unresolved: null,
+            selected: row,
+            message: 'Checked the stored operation.',
+          });
           observe(row);
           await refreshList();
         } catch (e) {
@@ -490,43 +661,235 @@ export function session(
       }),
     select: (id: string) =>
       run(async () => {
-        const row = await api.status(id);
-        display({ selected: row });
-        observe(row);
+        if (locked()) return;
+        const checking = model?.selected?.operation === id && !model.selected.receipt;
+        reviewing.abort();
+        observe(null);
+        display({ plan: null, selected: null });
+        try {
+          const row = await api.status(id);
+          display({ selected: row });
+          observe(row);
+        } catch (error) {
+          if (!checking || invalidSession(error)) throw error;
+          display({
+            unresolved: id,
+            message:
+              'The latest state is unavailable. Check this operation again before making another request.',
+          });
+        }
       }),
-    plan: (row: Status | null, change?: Wire['Change'] | { kind: 'pin'; attempt: string }) =>
-      run(async (cap) => {
+    async facts(
+      operation: string,
+      signal: AbortSignal,
+      comparison = false,
+      database = false,
+      logs = false,
+      history = false,
+    ) {
+      const current = caps;
+      const owner = observation;
+      const check = () => {
+        signal.throwIfAborted();
+        api.ensure();
+        const row = model?.selected;
         if (
-          model?.unresolved ||
-          model?.plan?.decision === 'waiting' ||
-          model?.plan?.decision === 'approved'
+          !current ||
+          !caps ||
+          closing ||
+          offlineCheck ||
+          reconciling ||
+          life.signal.aborted ||
+          owner !== observation ||
+          caps.epoch !== current.epoch ||
+          caps.target !== current.target ||
+          !caps.workingCopies ||
+          !caps.history ||
+          row?.operation !== operation ||
+          row.action !==
+            (history
+              ? 'finding list'
+              : logs
+                ? 'app logs'
+                : database
+                  ? 'db query'
+                  : comparison
+                    ? 'checkpoint compare'
+                    : 'facts') ||
+          row.state !== 'complete' ||
+          row.receipt?.id !== operation
         )
-          return;
+          throw new Refused(409);
+        return caps;
+      };
+      // A04 registers the selected receipt. Wait for it without replaying the one-use POST.
+      const until = performance.now() + 4000;
+      try {
+        while (!check().views.includes(operation) || !api.canSubmit()) {
+          if (performance.now() >= until) throw new Refused(409);
+          await pause(100, signal);
+        }
+        const result = history
+          ? await api.findings(check().target, operation, signal)
+          : logs
+            ? await api.channels(check().target, operation, signal)
+            : comparison
+              ? await api.comparison(check().target, operation, signal)
+              : await api.facts(check().target, operation, signal);
+        if (
+          check().project !== result.project ||
+          database !== 'rows' in result ||
+          history !== 'runs' in result ||
+          logs !== 'events' in result
+        )
+          throw new Refused(0);
+        return result;
+      } catch (error) {
+        if (invalidSession(error)) end();
+        throw error;
+      }
+    },
+    plan: (
+      row: Status | null,
+      change?:
+        | Wire['Change']
+        | {
+            kind: 'mutation';
+            request: { handle: string; generation: number; revision: number } & (
+              { action: 'db edit'; edit: Wire['DatabaseEdit'] } | { action: 'db reconcile' }
+            );
+          }
+        | {
+            kind: 'database';
+            request: Omit<Extract<Wire['Intent'], { action: 'db query' }>, 'target' | 'epoch'>;
+          }
+        | {
+            kind: 'logs';
+            request: { action: 'app logs'; handle: string; revision: number; generation: number };
+          }
+        | {
+            kind: 'runner';
+            request: { handle: string; generation: number; revision: number } & (
+              | { action: 'rerun'; from: 'captured' | 'clean' }
+              | { action: 'finding list' }
+              | Omit<Extract<Wire['Intent'], { action: 'finding record' }>, 'target' | 'epoch'>
+            );
+          }
+        | { kind: 'application'; request: ApplicationRequest }
+        | { kind: 'checkpoint'; request: CheckpointRequest }
+        | { kind: 'pin'; attempt: string }
+        | {
+            kind: 'control';
+            action: Wire['Environments']['items'][number]['controls'][number];
+            handle: string;
+            generation: number;
+            revision: number;
+          }
+        | { kind: 'exchange'; attempt: string; mode: 'full' | 'database-only' }
+        | { kind: 'restore'; attempt: string; mode: 'full' | 'database-only' }
+        | { kind: 'facts'; handle: string; generation: number; revision: number },
+    ) =>
+      run(async (cap) => {
+        if (locked()) return;
         const id = !row ? 'pin' : row.cancellable ? 'cancel' : 'reconcile';
         if (change) {
+          if (
+            (change.kind === 'mutation' ||
+              change.kind === 'database' ||
+              change.kind === 'runner' ||
+              change.kind === 'logs' ||
+              change.kind === 'application' ||
+              change.kind === 'checkpoint' ||
+              change.kind === 'control' ||
+              change.kind === 'facts' ||
+              change.kind === 'restore') &&
+            !cap.workingCopies
+          )
+            throw new Refused(409);
           if (change.kind === 'pin' && !cap.canPin) throw new Refused(409);
-          if (row || !cap.history || !['ready', 'pinned'].includes(cap.reason) || !api.canSubmit())
+          if (
+            row ||
+            !cap.history ||
+            (!['ready', 'pinned'].includes(cap.reason) &&
+              !(
+                cap.reason === 'hold' &&
+                ((change.kind === 'mutation' && change.request.action === 'db reconcile') ||
+                  (change.kind === 'control' && change.action === 'env recover'))
+              )) ||
+            !api.canSubmit()
+          )
             throw new Refused(429);
         } else if (!commands(cap, row ?? undefined).find((item) => item.id === id)?.enabled) return;
+        // Retire the prior question and any one-use result before a new one
+        // can supersede its host-side selection. Keep a cancellation subject visible.
+        reviewing.abort();
+        if (!row) {
+          observe(null);
+          display({ plan: null, selected: null });
+        }
         const target = cap.target,
           epoch = cap.epoch;
         const next =
-          change?.kind === 'pin'
-            ? await api.preview({ target, epoch, action: 'pin', attempt: change.attempt })
-            : change
-              ? await api.preview({ target, epoch, action: 'organize', change })
-              : !row
-                ? await api.preview({ target, epoch, action: 'pin' })
-                : row.cancellable
-                  ? await api.cancel(row.operation, { target, epoch, sequence: row.sequence })
-                  : await api.preview({
+          change?.kind === 'mutation' ||
+          change?.kind === 'database' ||
+          change?.kind === 'runner' ||
+          change?.kind === 'logs' ||
+          change?.kind === 'application' ||
+          change?.kind === 'checkpoint'
+            ? await api.preview({ ...change.request, target, epoch })
+            : change?.kind === 'exchange'
+              ? await api.preview({
+                  action: 'exchange export',
+                  target,
+                  epoch,
+                  attempt: change.attempt,
+                  mode: change.mode,
+                })
+              : change?.kind === 'restore'
+                ? await api.preview({
+                    target,
+                    epoch,
+                    action: change.mode === 'full' ? 'restore-full' : 'restore-database',
+                    attempt: change.attempt,
+                  })
+                : change?.kind === 'facts' || change?.kind === 'control'
+                  ? await api.preview({
                       target,
                       epoch,
-                      operation: row.operation,
-                      sequence: row.sequence,
-                      action: 'reconcile',
-                    });
-        reviewing.abort();
+                      action: change.kind === 'facts' ? 'facts' : change.action,
+                      handle: change.handle,
+                      generation: change.generation,
+                      revision: change.revision,
+                    })
+                  : change?.kind === 'pin'
+                    ? await api.preview({ target, epoch, action: 'pin', attempt: change.attempt })
+                    : change
+                      ? await api.preview({ target, epoch, action: 'organize', change })
+                      : !row
+                        ? await api.preview({ target, epoch, action: 'pin' })
+                        : row.cancellable
+                          ? await api.cancel(row.operation, {
+                              target,
+                              epoch,
+                              sequence: row.sequence,
+                            })
+                          : await api.preview({
+                              target,
+                              epoch,
+                              operation: row.operation,
+                              sequence: row.sequence,
+                              action: 'reconcile',
+                            });
+        if (closing || life.signal.aborted) return;
+        if (model?.unresolved) return;
+        if (caps?.epoch !== epoch || api.epoch() !== epoch) {
+          display({
+            plan: null,
+            message:
+              'The library changed during review. Reopen the current record before making another request.',
+          });
+          return;
+        }
         reviewing = new AbortController();
         const { signal } = reviewing;
         display({ plan: next, message: 'Compare the reference and details in the terminal.' });
@@ -537,7 +900,7 @@ export function session(
     submit: () =>
       run(async () => {
         const plan = model?.plan;
-        if (plan?.decision !== 'approved') return;
+        if (plan?.decision !== 'approved' || model?.unresolved) return;
         // A previous preferences write can leave only the reserved revoke proof.
         // Wait for normal renewal and require a new press. No request went out.
         if (!api.canSubmit()) {

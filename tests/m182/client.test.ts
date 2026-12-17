@@ -19,6 +19,7 @@ const cap: Wire['Capabilities'] = {
   target: key(5),
   epoch: key(6),
   history: false,
+  workingCopies: false,
   canPin: true,
   project: 'checkout',
   reason: 'ready',
@@ -116,7 +117,22 @@ async function refused(fn: Promise<unknown>, status = 0) {
 it('Q3 checks trusted tab context, time, disposal and no retry before transport', async () => {
   const t = setup();
   expect(trusted()).toBe(true);
-  for (const path of ['/start/', '/overview/', '/investigations/']) {
+  for (const path of [
+    '/projects/',
+    '/start/',
+    '/overview/',
+    '/investigations/',
+    '/investigation/',
+    '/evidence/',
+    '/environments/',
+    '/workbench/',
+    '/database/',
+    '/settings/',
+    '/diagnostics/',
+    '/storage/',
+    '/runner/',
+    '/logs/',
+  ]) {
     vi.stubGlobal('location', new URL(path, t.origin));
     expect(trusted()).toBe(true);
   }
@@ -310,6 +326,25 @@ it('Q6 validates per-state receipt identity and rejects phantom success or contr
     { ...base, state: 'uncertain' },
     row(),
   ];
+  for (const state of ['reconciled-published', 'reconciled-aborted'] as const) {
+    const resolved = {
+      ...base,
+      state,
+      action: 'exchange export' as const,
+      receipt: { ...base.receipt!, id: randomUUID() },
+    };
+    t.send(resolved);
+    expect(await t.api.status(id)).toEqual(resolved);
+    for (const invalid of [
+      { ...resolved, action: 'pin' },
+      { ...resolved, receipt: base.receipt },
+      { ...resolved, state: 'complete' },
+      { ...resolved, receipt: { ...resolved.receipt, exit: 1 } },
+    ]) {
+      t.send(invalid);
+      await refused(t.api.status(id));
+    }
+  }
   for (const item of bad) {
     t.send(item);
     await refused(t.api.status(id));
@@ -484,6 +519,9 @@ it('Q6 rejects conflicting action identity and transport metadata even on succes
   t.send(entry, 202);
   expect(await t.api.submit(plan)).toEqual(entry);
   expect(t.writes).toEqual(cap.nonces);
+  const observedFailure = { ...entry, action: 'rerun', receipt: { ...entry.receipt!, exit: 1 } };
+  t.send(observedFailure);
+  expect(await t.api.status(entry.operation)).toEqual(observedFailure);
   for (const change of [{ result: 'failed' }, { reason: 'unavailable' }, { exit: 3 }] as const) {
     t.send({ ...entry, receipt: { ...entry.receipt!, ...change } });
     await refused(t.api.status(entry.operation));
@@ -655,6 +693,8 @@ it('binds private history reads to their selectors and keeps criteria out of pat
     manifest: key(7),
     signer: key(8),
     origin: 'local',
+    reviewExport: null,
+    reviewRestore: false,
     selection: 'original',
     timing: {
       detectedAt: 1,

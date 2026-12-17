@@ -1,4 +1,5 @@
 import createClient from 'openapi-fetch';
+import { validPage } from './query.ts';
 import type { paths } from '@freezeci/contracts/protocol';
 import {
   descriptor,
@@ -65,16 +66,65 @@ async function read<K extends keyof Wire>(res: Response, key: K) {
 function validStatus(status: Wire['Status']) {
   const r = status.receipt;
   if (status.action === 'organize') check(['complete', 'denied', 'expired'].includes(status.state));
-  check((status.action === 'pin' || status.action === 'organize') === (status.subject === null));
   check(
-    status.cancellable === (status.state === 'queued') &&
+    (status.action.startsWith('db ') ||
+      status.action === 'rerun' ||
+      status.action.startsWith('finding ') ||
+      status.action.startsWith('app ') ||
+      status.action.startsWith('checkpoint ') ||
+      status.action.startsWith('env ') ||
+      ['pin', 'exchange export', 'organize', 'facts', 'restore-full', 'restore-database'].includes(
+        status.action,
+      )) ===
+      (status.subject === null),
+  );
+  check(
+    (!status.cancellable ||
+      (status.state === 'queued' &&
+        (status.action === 'pin' ||
+          status.action === 'exchange export' ||
+          status.action.startsWith('db ') ||
+          status.action === 'rerun' ||
+          status.action.startsWith('finding ') ||
+          status.action.startsWith('app ') ||
+          status.action.startsWith('checkpoint ') ||
+          status.action.startsWith('env '))) ||
+      ((status.state === 'queued' || (status.state === 'started' && status.sequence > 0)) &&
+        (status.action === 'restore-full' || status.action === 'restore-database'))) &&
+      (status.state !== 'queued' || status.cancellable || status.action === 'facts') &&
       (!status.recoverable || status.state === 'uncertain'),
   );
   if (['queued', 'started', 'uncertain'].includes(status.state)) check(!r);
   else {
-    check(r && r.id === status.operation && status.sequence > 0);
-    if (status.state === 'complete')
-      check(r.result === 'complete' && r.reason === 'none' && r.exit === 0);
+    const editResult =
+      status.state === 'reconciled-committed' || status.state === 'reconciled-rolled-back';
+    const exportResult =
+      status.state === 'reconciled-published' || status.state === 'reconciled-aborted';
+    const resolved =
+      exportResult ||
+      editResult ||
+      status.state === 'reconciled-retained' ||
+      status.state === 'reconciled-removed';
+    check(
+      r &&
+        status.sequence > 0 &&
+        (resolved
+          ? r.id !== status.operation &&
+            (exportResult
+              ? status.action === 'exchange export'
+              : editResult
+                ? status.action === 'db edit' || status.action === 'db reconcile'
+                : status.action.startsWith('env ') ||
+                  status.action === 'restore-full' ||
+                  status.action === 'restore-database')
+          : r.id === status.operation),
+    );
+    if (status.state === 'complete' || resolved)
+      check(
+        r.result === 'complete' &&
+          r.reason === 'none' &&
+          (r.exit === 0 || status.action === 'rerun'),
+      );
     else if (status.state === 'cancelled' || status.state === 'abandoned')
       check(r.result === 'cancelled' && r.reason === 'cancelled' && r.exit === 130);
     else if (status.state === 'denied' || status.state === 'expired')
@@ -98,9 +148,24 @@ export function trusted() {
     location.protocol === 'http:' &&
     location.hostname === '127.0.0.1' &&
     !!location.port &&
-    ['/', '/start/', '/overview/', '/investigations/'].some(
-      (path) => location.href === location.origin + path,
-    ) &&
+    [
+      '/',
+      '/projects/',
+      '/start/',
+      '/overview/',
+      '/investigations/',
+      '/investigation/',
+      '/evidence/',
+      '/restore/',
+      '/environments/',
+      '/workbench/',
+      '/database/',
+      '/diagnostics/',
+      '/settings/',
+      '/storage/',
+      '/runner/',
+      '/logs/',
+    ].some((path) => location.href === location.origin + path) &&
     !location.search &&
     !navigator.serviceWorker?.controller
   );
@@ -327,6 +392,7 @@ export function channel(signal: AbortSignal) {
           (current.reason === 'setup') ===
             (current.project === 'start' || current.project === 'workspace') &&
           (current.reason !== 'setup' || !current.history) &&
+          (!current.workingCopies || current.history) &&
           current.canPin === (current.reason === 'ready'),
       );
       setLease(current, start);
@@ -340,6 +406,18 @@ export function channel(signal: AbortSignal) {
       );
       check(response.status === 204);
       erase();
+    },
+    async configuration(scope: string, draft: Wire['Configuration'], stop: AbortSignal) {
+      const value = await take(
+        api.POST('/local/v1/configuration/preview', { ...scoped(scope, true, stop), body: draft }),
+        'ConfigurationReview',
+      );
+      check(
+        value.scope === scope &&
+          value.epoch === epoch &&
+          Object.entries(draft).every(([k, v]) => value[k as keyof typeof draft] === v),
+      );
+      return value;
     },
     async discover(
       scope: string,
@@ -374,6 +452,232 @@ export function channel(signal: AbortSignal) {
       );
       check(result.scope === scope && result.epoch === epoch);
       return result;
+    },
+    async diagnostics(scope: string, stop: AbortSignal) {
+      const result = await take(
+        api.GET('/local/v1/diagnostics', scoped(scope, false, stop)),
+        'Diagnostics',
+      );
+      check(result.scope === scope && result.epoch === epoch);
+      return result;
+    },
+    async report(scope: string, body: Wire['DiagnosticSelection'], stop: AbortSignal) {
+      const result = await take(
+        api.POST('/local/v1/diagnostics/preview', { ...scoped(scope, true, stop), body }),
+        'DiagnosticReport',
+      );
+      const f = result.fields;
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          !!f.health === body.health &&
+          !!f.operations === body.operations &&
+          (body.resources || f.availableMiB === null) &&
+          (body.copies || f.copiesNeedingAttention === null),
+      );
+      return result;
+    },
+    async storage(scope: string, stop: AbortSignal) {
+      const result = await take(
+        api.GET('/local/v1/storage', scoped(scope, false, stop)),
+        'Storage',
+      );
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          result.capacity > 0 &&
+          result.warningPercent < result.criticalPercent &&
+          result.criticalPercent <= 100 &&
+          result.logical === result.uniquePayload + result.deduplicationSavings &&
+          result.physical >=
+            result.images +
+              result.databases +
+              result.checkpoints +
+              result.staged +
+              result.pendingDeletion +
+              result.quarantined &&
+          result.available ===
+            Math.max(
+              0,
+              Math.min(
+                result.diskFree - result.minimumFree - result.recoveryHeadroom,
+                result.capacity - result.physical,
+              ) - result.reserved,
+            ),
+      );
+      return result;
+    },
+    async dependencies(scope: string, stop: AbortSignal) {
+      const data = await take(
+        api.POST('/local/v1/storage/dependencies', {
+          ...scoped(scope, true, stop),
+          body: { target: scope, epoch },
+        }),
+        'Dependencies',
+      );
+      check(
+        data.scope === scope &&
+          data.epoch === epoch &&
+          data.modified <= data.active &&
+          (data.eligible
+            ? data.reviewAt <= data.checkedAt &&
+              !data.pinned &&
+              !data.pending &&
+              !data.active &&
+              !data.checkpoints &&
+              data.integrity === 'observed' &&
+              data.parts.every((p) => p.present) &&
+              data.estimate === data.parts.reduce((n, p) => n + (p.shared ? 0 : p.bytes), 0)
+            : data.estimate === 0),
+      );
+      return data;
+    },
+    async findings(scope: string, operation: string, stop: AbortSignal) {
+      const page = await take(
+        api.POST('/local/v1/findings/read', { ...scoped(scope, true, stop), body: { operation } }),
+        'RunHistory',
+      );
+      check(
+        page.scope === scope &&
+          page.epoch === epoch &&
+          page.operation === operation &&
+          (!page.more || page.runs.length === 20) &&
+          (page.contrast === null || page.runs.length >= 4) &&
+          page.runs.every(
+            (run, index) =>
+              [run.seed, run.profile, run.source, run.build].every((key) => key <= index + 1) &&
+              (run.classification !== 'passed' ||
+                (run.status === 'passed' && run.exit.kind === 'exit' && run.exit.code === 0)),
+          ) &&
+          page.findings.every(
+            (f) =>
+              f.run <= page.runs.length &&
+              f.run !== f.other &&
+              ((f.review !== 'supported' && f.review !== 'contradicted') ||
+                (f.other === f.run + 3 && f.hypothesis === 'seed-sensitive')) &&
+              (f.other === null || f.other <= page.runs.length),
+          ),
+      );
+      return page;
+    },
+    async channels(scope: string, operation: string, stop: AbortSignal) {
+      const data = await take(
+        api.POST('/local/v1/channels/read', { ...scoped(scope, true, stop), body: { operation } }),
+        'ServiceEvents',
+      );
+      check(data.scope === scope && data.epoch === epoch && data.operation === operation);
+      return data;
+    },
+    async comparison(scope: string, operation: string, stop: AbortSignal) {
+      const result = await take(
+        api.POST('/local/v1/comparisons', { ...scoped(scope, true, stop), body: { operation } }),
+        'ComparisonResult',
+      );
+      const expected =
+        result.project === 'checkout'
+          ? 'orders,payments,deliveries'
+          : result.project === 'reservation'
+            ? 'inventory,reservations,adjustments'
+            : '';
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          result.operation === operation &&
+          result.tables.map((t) => t.table).join(',') === expected &&
+          result.tables.every(
+            (t) => t.left + t.added === t.right + t.removed && t.removed + t.modified <= t.left,
+          ),
+      );
+      if (result.detail) {
+        const page = result.detail,
+          summary = result.tables.find((t) => t.table === page.table);
+        check(
+          summary &&
+            page.total ===
+              (page.changesOnly
+                ? summary.modified + summary.added + summary.removed
+                : summary.left + summary.added) &&
+            page.records.length === Math.min(20, page.total - 20 * (page.page - 1)) &&
+            new Set(page.records.map((r) => r.join)).size === page.records.length &&
+            new Set(page.fields).size === page.fields.length &&
+            page.records.every(
+              (r) =>
+                (r.before || r.after) &&
+                (!r.before || r.before.length === page.fields.length) &&
+                (!r.after || r.after.length === page.fields.length) &&
+                (!page.changesOnly || JSON.stringify(r.before) !== JSON.stringify(r.after)),
+            ),
+        );
+      }
+      return result;
+    },
+    async facts(scope: string, operation: string, stop: AbortSignal) {
+      const result = await take(
+        api.POST('/local/v1/queries', { ...scoped(scope, true, stop), body: { operation } }),
+        'QueryResult',
+      );
+      check(
+        result.scope === scope &&
+          result.epoch === epoch &&
+          result.operation === operation &&
+          ('row' in result
+            ? (result.project === 'checkout' && result.row.table === 'orders') ||
+              (result.project === 'reservation' && result.row.table === 'inventory')
+            : validPage(result)),
+      );
+      return result;
+    },
+    async checkpoints(scope: string, stop?: AbortSignal) {
+      const data = await take(
+        api.GET('/local/v1/checkpoints', scoped(scope, false, stop)),
+        'Checkpoints',
+      );
+      check(
+        data.scope === scope &&
+          data.epoch === epoch &&
+          (!data.more || data.items.length === 20) &&
+          new Set(data.items.map((row) => row.handle)).size === data.items.length &&
+          data.items.every(
+            (row, index) =>
+              row.number === index + 1 &&
+              (row.parent === null
+                ? !row.ancestor || data.more
+                : row.ancestor &&
+                  row.parent !== row.number &&
+                  data.items[row.parent - 1]?.mode === row.mode),
+          ),
+      );
+      return data;
+    },
+    async environments(scope: string, stop?: AbortSignal) {
+      const data = await take(
+        api.GET('/local/v1/environments', scoped(scope, false, stop)),
+        'Environments',
+      );
+      check(
+        data.scope === scope &&
+          data.epoch === epoch &&
+          (!data.more || data.items.length === 20) &&
+          new Set(data.items.map((item) => item.handle)).size === data.items.length &&
+          data.items.every(
+            (item, i) =>
+              item.number === i + 1 &&
+              (!item.editDatabase || item.reviewDatabase) &&
+              (!item.lastEdit || (item.editDatabase && item.lastEdit.revision <= item.revision)) &&
+              (item.prepared === null || (item.reviewApplication && item.mode === 'full')) &&
+              new Set(item.controls).size === item.controls.length &&
+              (!item.controls.includes('env remove') || item.phase === 'stopped') &&
+              (!item.controls.includes('env resume') || item.phase === 'stopped') &&
+              (!item.controls.includes('env idle-stop') ||
+                (item.phase === 'running' && item.idleMinutes > 0)) &&
+              (!item.verified ||
+                (item.verifiedAt !== null &&
+                  item.phase === 'running' &&
+                  !item.modified &&
+                  item.recovery === 'none')),
+          ),
+      );
+      return data;
     },
     async saved(scope: string, stop?: AbortSignal) {
       const data = await take(
@@ -506,7 +810,14 @@ export function channel(signal: AbortSignal) {
     async decision(plan: Wire['Plan']) {
       const next = await take(api.GET('/local/v1/plans/{id}', at(plan.plan)), 'Plan');
       for (const k of Object.keys(plan) as (keyof typeof plan)[])
-        if (k !== 'decision') check(next[k] === plan[k]);
+        if (
+          k === 'expires' &&
+          plan.action === 'db edit' &&
+          plan.decision === 'waiting' &&
+          next.decision !== 'waiting'
+        )
+          check(next.expires <= plan.expires);
+        else if (k !== 'decision') check(next[k] === plan[k]);
       return next;
     },
     async submit(plan: Wire['Plan']) {

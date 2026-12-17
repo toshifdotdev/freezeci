@@ -6,6 +6,7 @@ import {
   Notice,
   Id,
   Hash,
+  type SelectedReport,
   type Response,
   type Confirm,
   type Decision,
@@ -54,6 +55,7 @@ async function invoke(
   input: Input,
   call: Call & { signal: AbortSignal },
   version: string,
+  support?: SelectedReport,
 ): Promise<Response> {
   const { cmd, args, has, v, number, interactive } = input;
   const id = call.requestId!,
@@ -164,6 +166,16 @@ async function invoke(
     if (cmd === 'storage retention') return api.retention(call);
     if (cmd === 'storage health') return api.diagnostics(call);
     if (cmd.startsWith('exchange ') || cmd === 'storage sweep' || cmd === 'storage recover') {
+      if (support) {
+        if (
+          cmd !== 'exchange report' ||
+          v('kind') !== support.kind ||
+          id !== support.request ||
+          exact(args[0]) !== support.target
+        )
+          invalid('denied');
+        return apply(await api.plan(Change.parse(support), planning));
+      }
       const request =
         cmd === 'exchange init'
           ? { command: cmd }
@@ -409,7 +421,11 @@ async function invoke(
   }
 }
 
-export async function developer(argv: readonly string[], version: string) {
+export async function developer(
+  argv: readonly string[],
+  version: string,
+  support?: SelectedReport,
+) {
   let id: string = randomUUID(),
     cmd = 'command';
   const abort = new AbortController();
@@ -459,6 +475,7 @@ export async function developer(argv: readonly string[], version: string) {
       input,
       { requestId: id, signal: abort.signal, onEvent: observer },
       version,
+      support,
     );
   } catch (error) {
     result = failure(cmd, id, error);

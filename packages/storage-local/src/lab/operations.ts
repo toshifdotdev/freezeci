@@ -257,7 +257,7 @@ async function dispatch(c: Context): Promise<Record<string, unknown>> {
           alignment: aligned
             ? 'stable-keys'
             : 'Independent snapshots. No shared capture and schema.',
-          tables: aligned ? compare(e.approved, rows, right.rows) : null,
+          tables: aligned ? compare(e.approved, rows, right.rows, c.comparison) : null,
         };
       }
       default:

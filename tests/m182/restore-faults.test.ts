@@ -512,6 +512,9 @@ function transaction({ s, e, w }: Harness) {
   c.signal = abort.signal;
   const edit = { kind: 'update', before: 5, after: 6 } as const;
   c.action = { command: 'db edit', target: w.copy, edit };
+  const approved = Date.now();
+  c.editDecision = { approved, monotonic: performance.now(), deadline: approved + 60000 };
+  const window = 'open:' + approved + ':' + (approved + 60000);
   const key = 'purchase-' + randomUUID();
   const rows = new Map([
     ['orders', [key + '\tpending\t5']],
@@ -552,7 +555,7 @@ function transaction({ s, e, w }: Harness) {
     if (db !== w.db) unexpected.push('db');
     if (sql.startsWith('SELECT CASE WHEN to_regnamespace')) return model.control;
     if (sql.startsWith('BEGIN;SET LOCAL lock_timeout=2000;CREATE SCHEMA')) {
-      if (!sql.includes("VALUES ('" + c.id + "','" + c.digest + "',1,'open');COMMIT"))
+      if (!sql.includes("VALUES ('" + c.id + "','" + c.digest + "',1,'" + window + "');COMMIT"))
         unexpected.push('ticket');
       if (model.interruptSetup) throw Error('setup interrupted');
       model.control = 'trusted';
@@ -613,6 +616,8 @@ function transaction({ s, e, w }: Harness) {
     next,
     key,
     ticket,
+    window,
+    decision: c.editDecision,
     id: c.id,
   };
 }
@@ -633,6 +638,7 @@ it('Q6 settles a lost write reply by ticket and observed facts, including cancel
         before,
         after,
         ticket,
+        window,
         key,
       } = transaction(h);
       const committed = fault === 'reply',
@@ -673,7 +679,16 @@ it('Q6 settles a lost write reply by ticket and observed facts, including cancel
       expect(writes).toHaveLength(Number(!setup));
       expect(fences).toHaveLength(Number(!setup));
       if (!setup) {
-        expect(writes[0]).toContain(ticket + " AND status='open' FOR UPDATE");
+        expect(writes[0]).toContain(ticket + " AND status='" + window + "' FOR UPDATE");
+        const sql = writes[0]!;
+        const lock = sql.indexOf('LOCK TABLE sales.orders IN EXCLUSIVE MODE');
+        expect(lock).toBeGreaterThan(sql.indexOf('FOR UPDATE'));
+        expect(sql.indexOf('clock_timestamp()')).toBeGreaterThan(lock);
+        expect(sql.indexOf('WITH changed')).toBeGreaterThan(sql.indexOf('clock_timestamp()'));
+        expect(sql.lastIndexOf('clock_timestamp()')).toBeGreaterThan(
+          sql.indexOf("SET status='committed'"),
+        );
+        expect(sql.lastIndexOf('clock_timestamp()')).toBeLessThan(sql.indexOf('COMMIT'));
         expect(writes[0]).toContain(
           "UPDATE sales.orders SET amount_cents=6 WHERE marker='" +
             key +
@@ -863,6 +878,20 @@ it('Q6 keeps competing findings bound to actual experiments on one copy and comp
     expect(writes).toEqual([]);
     expect(unexpected).toEqual([]);
   });
+});
+
+it('rejects expired or inconsistent edit decisions before arming a database ticket', async () => {
+  for (const fault of ['deadline', 'clock', 'monotonic']) {
+    await scenario(async (h) => {
+      const { decision, writes, start } = transaction(h);
+      if (fault === 'deadline') decision.deadline = decision.approved;
+      if (fault === 'clock') decision.approved = Date.now() + 60000;
+      if (fault === 'monotonic') decision.monotonic -= 65000;
+      await expect(start()).rejects.toMatchObject({ issue: 'expiry' });
+      expect(writes).toEqual([]);
+      expect(h.w.pending).toBeUndefined();
+    });
+  }
 });
 it('Q6 shows missing replacement images and refuses incompatible snapshot provenance before allocating a working copy', async () => {
   await scenario(async (h) => {
@@ -1358,6 +1387,20 @@ it('Q7 distinguishes rejected submissions, duplicate traffic and malformed respo
     expect(calls).toHaveLength(1);
   });
 }, 20000);
+it('discloses inherited changes before removing a copy at revision zero', async () => {
+  await scenario(async ({ s, w }) => {
+    Object.assign(w, { phase: 'running', result: 'complete', revision: 0, dirty: true });
+    restore.checkpoint(s, w, 'receipt');
+    const api = environments({ home: s.root, provider: 'disposable' });
+    try {
+      expect(
+        await api.preview({ action: 'remove', copy: w.copy, generation: w.generation }),
+      ).toMatchObject({ result: 'preview', plan: { dirty: true } });
+    } finally {
+      api.close();
+    }
+  });
+});
 it('Q5 binds promotion to the failed full sample and displays an omitted image only on a database-only preview', async () => {
   await scenario(async ({ s, e, w, calls }) => {
     Object.assign(w, { phase: 'running', result: 'complete', verified: true });

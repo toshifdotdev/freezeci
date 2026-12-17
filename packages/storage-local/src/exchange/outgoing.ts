@@ -4,9 +4,10 @@ import {
   canonical,
   archiveLimits as limits,
   type Exchange,
+  type SelectedReport,
 } from '@freezeci/contracts/v1';
 import { find, verifyCapture } from '../evidence.js';
-import { sha, signature } from '../keys.js';
+import { authenticated, sha, signature } from '../keys.js';
 import { fail } from '../errors.js';
 import { append, type Session } from '../ledger.js';
 import { room } from '../accounting.js';
@@ -34,7 +35,29 @@ const omitted = [
   'environment',
   'attachments',
 ];
-export async function outgoing(s: Session, a: Outgoing) {
+// A reviewed projection is a point-in-time observation. Only the local journal
+// signer can issue a projection for this head, destination and one request.
+export function supportMessage(s: Session, report: Omit<SelectedReport, 'proof'>) {
+  return Buffer.from(
+    'freezeci.support-selection/1\0' +
+      canonical([s.id, s.principal, s.state.hash, s.ring.epoch, report]),
+  );
+}
+export function verifySupport(s: Session, a: SelectedReport, id: string) {
+  const { proof, ...report } = a;
+  if (
+    a.request !== id ||
+    !Object.values(a.fields).some((v) => v !== null) ||
+    !authenticated(s.ring.ledger.pub, supportMessage(s, report), proof)
+  )
+    fail('denied');
+  if (Date.now() < a.checkedAt || Date.now() >= a.checkedAt + 60000) fail('expired');
+}
+export async function outgoing(s: Session, a: Outgoing, request?: string) {
+  if (a.command === 'exchange report' && (a.kind === 'support' || a.kind === 'field')) {
+    if (!request) fail('denied');
+    verifySupport(s, a, request);
+  }
   destination(s, a.file);
   const c = find(s, a.target),
     p = c.producer;
@@ -64,21 +87,23 @@ export async function outgoing(s: Session, a: Outgoing) {
   if (a.command === 'exchange report') {
     // Fixed projections only. Raw application logs and arbitrary table names never enter a report.
     const data =
-      a.kind === 'table'
-        ? { columns: ['role', 'bytes'], rows: c.parts.map((x) => [x.role, x.size]) }
-        : a.kind === 'log'
-          ? {
-              events: [
-                { stage: 'capture', outcome: d.outcome.status },
-                { stage: 'cleanup', outcome: d.timing.cleanup },
-              ],
-            }
-          : {
-              capture: c.completeness,
-              order: d.timing.order,
-              verified: true,
-              componentCount: c.parts.length,
-            };
+      a.kind === 'support' || a.kind === 'field'
+        ? Object.fromEntries(Object.entries(a.fields).filter(([, value]) => value !== null))
+        : a.kind === 'table'
+          ? { columns: ['role', 'bytes'], rows: c.parts.map((x) => [x.role, x.size]) }
+          : a.kind === 'log'
+            ? {
+                events: [
+                  { stage: 'capture', outcome: d.outcome.status },
+                  { stage: 'cleanup', outcome: d.timing.cleanup },
+                ],
+              }
+            : {
+                capture: c.completeness,
+                order: d.timing.order,
+                verified: true,
+                componentCount: c.parts.length,
+              };
     const report = {
       schema: 'freezeci.' + a.kind + '/1',
       data,
@@ -195,6 +220,12 @@ export async function send(
   check();
   if (inspectWire(partial(s, id), check).wire !== v.wire) fail('ownership');
   check(true);
+  if (
+    a.command === 'exchange report' &&
+    (a.kind === 'support' || a.kind === 'field') &&
+    (a.request !== id || Date.now() < a.checkedAt || Date.now() >= a.checkedAt + 60000)
+  )
+    fail('expired');
   install(s, id, 'archive');
   const after = inspectWire(join(outbox(s), a.file), check);
   if (after.wire !== v.wire) fail('ownership');

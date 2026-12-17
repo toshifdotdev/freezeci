@@ -3,11 +3,16 @@ import { inventory, free } from './files.js';
 import { live, pending, type State } from './model.js';
 import { sizeOnDisk } from './objects.js';
 import { fail } from './errors.js';
-export function usage(root: string, state: State) {
+export function usage(
+  root: string,
+  state: State,
+  measured?: (role: string, bytes: number) => void,
+) {
   const items = inventory(root);
   const { capacity, minimumFree } = state.limits;
   const active = live(state),
     ops = pending(state);
+  const roles = measured ? new Map<string, string>() : undefined;
   const expected = new Map<string, number>(),
     held = new Set<string>(),
     removing = new Set<string>();
@@ -29,6 +34,7 @@ export function usage(root: string, state: State) {
       const key = 'objects/' + p.file;
       logical += p.size;
       if (!expected.has(key)) {
+        roles?.set(key, p.role);
         payload += p.size;
         expected.set(key, sizeOnDisk(p.size));
         if (items.get(key) !== sizeOnDisk(p.size)) missing++;
@@ -57,6 +63,7 @@ export function usage(root: string, state: State) {
     if (transfer) remaining.set(transfer.id, Math.max(0, remaining.get(transfer.id)! - size));
     total += size;
     if (expected.has(key)) {
+      measured?.(roles?.get(key) ?? 'other', size);
       unique += size;
       if (held.has(key)) pinned += size;
     } else if (transfer) {

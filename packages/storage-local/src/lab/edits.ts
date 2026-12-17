@@ -80,12 +80,51 @@ export function prepareEdit(p: Profile, rows: Rows, edit: Edit) {
   after.set(table, next.sort());
   return { after: hashRows(after), sql, table: scope.table };
 }
+// Previous open tickets remain reconcilable, never executable. New tickets
+// bind both times in the signed work record and the locked PostgreSQL row.
+function openTicket(w: Work) {
+  const window = w.pending?.window;
+  if (window === undefined) return 'open';
+  demand(
+    window &&
+      Number.isSafeInteger(window.approved) &&
+      window.approved > 0 &&
+      Number.isSafeInteger(window.deadline) &&
+      window.deadline > window.approved &&
+      window.deadline - window.approved <= 60000,
+    'receipt',
+  );
+  return 'open:' + window.approved + ':' + window.deadline;
+}
+function editWindow(c: Context) {
+  const decision = c.editDecision;
+  demand(decision, 'expiry');
+  const { approved, monotonic } = decision;
+  const deadline = Math.min(c.expires, decision.deadline, approved + 60000);
+  const elapsed = performance.now() - monotonic,
+    now = Date.now();
+  demand(
+    Number.isSafeInteger(approved) &&
+      approved > 0 &&
+      Number.isSafeInteger(deadline) &&
+      elapsed >= 0 &&
+      now >= approved &&
+      now < deadline &&
+      elapsed < deadline - approved &&
+      Math.abs(now - approved - elapsed) < 1000,
+    'expiry',
+  );
+  decision.guard?.();
+  return { approved, deadline };
+}
 // A pending catalog record fences every other operation on this generation.
 // A row lock orders rollback reconciliation against a statement already in flight.
 export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit: Edit) {
+  const window = editWindow(c);
   await control(w);
   const change = prepareEdit(p, rows, edit);
   c.check();
+  editWindow(c);
   w.revision = (w.revision ?? 0) + 1;
   w.pending = {
     id: c.id,
@@ -94,6 +133,7 @@ export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit
     before: w.facts,
     after: change.after,
     kind: edit.kind,
+    window,
   };
   w.dirty = true;
   w.verified = false;
@@ -103,28 +143,39 @@ export async function editRows(c: Context, w: Work, p: Profile, rows: Rows, edit
   checkpoint(c.s, w, 'pending-mutation');
   progress.getStore()?.('editing');
   const predicate = whereTicket(w);
+  const ticket = openTicket(w);
   const n = p.definition.schema;
   const setup = `BEGIN;SET LOCAL lock_timeout=2000;CREATE SCHEMA IF NOT EXISTS fz_control;
  REVOKE ALL ON SCHEMA fz_control FROM PUBLIC;
  CREATE TABLE IF NOT EXISTS fz_control.edits(id uuid PRIMARY KEY,plan text NOT NULL,revision bigint UNIQUE NOT NULL,status text NOT NULL);
- INSERT INTO fz_control.edits VALUES ('${c.id}','${c.digest}',${w.revision},'open');COMMIT`;
+ INSERT INTO fz_control.edits VALUES ('${c.id}','${c.digest}',${w.revision},'${ticket}');COMMIT`;
   try {
     await query(w.db, setup);
     demand(await control(w), 'permissions');
     w.pending.armed = true;
     checkpoint(c.s, w, 'mutation-armed');
     c.check();
+    editWindow(c);
+    const sent = Date.now();
+    demand(sent >= window.approved && sent < window.deadline, 'expiry');
+    // PostgreSQL clock_timestamp advances across lock waits. Abort the
+    // transaction on backward clock movement or a late statement.
+    const fence = `SELECT 1/((ms >= ${sent} AND ms < ${window.deadline})::int) FROM
+      (SELECT floor(extract(epoch FROM clock_timestamp())*1000)::bigint AS ms) AS inspected;`;
     // All identifiers come from fixed profiles. Dynamic parts are validated UUIDs,
     // hashes, integers and the checked original primary key. No user SQL.
     const sql = `BEGIN; SET LOCAL statement_timeout=4000; SET LOCAL lock_timeout=2000;
- SELECT 1/count(*) FROM (SELECT id FROM fz_control.edits WHERE ${predicate} AND status='open' FOR UPDATE) AS ticket;
+ SELECT 1/count(*) FROM (SELECT id FROM fz_control.edits WHERE ${predicate} AND status='${ticket}' FOR UPDATE) AS ticket;
+ LOCK TABLE ${change.table} IN EXCLUSIVE MODE;
  CREATE ROLE fz_editor NOLOGIN;
  GRANT USAGE ON SCHEMA ${n} TO fz_editor;
  GRANT SELECT,${edit.kind.toUpperCase()} ON ${change.table} TO fz_editor;
  SET LOCAL ROLE fz_editor;
+ ${fence}
  WITH changed AS (${change.sql} RETURNING 1) SELECT 1/(count(*)=1)::int FROM changed;
  RESET ROLE; DROP OWNED BY fz_editor; DROP ROLE fz_editor;
  UPDATE fz_control.edits SET status='committed' WHERE ${predicate};
+ ${fence}
  COMMIT`;
     await query(w.db, sql, 'postgres', c.signal);
   } catch {
@@ -178,7 +229,9 @@ export async function reconcileEdit(c: Context, w: Work, p: Profile) {
   const verdict = has
     ? await query(
         w.db,
-        "BEGIN;SET LOCAL lock_timeout=4000;UPDATE fz_control.edits SET status=CASE WHEN status='open' THEN 'rolled-back' ELSE status END WHERE " +
+        "BEGIN;SET LOCAL lock_timeout=4000;UPDATE fz_control.edits SET status=CASE WHEN status='" +
+          openTicket(w) +
+          "' THEN 'rolled-back' ELSE status END WHERE " +
           whereTicket(w) +
           ' RETURNING status;COMMIT',
       )

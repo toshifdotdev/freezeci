@@ -165,24 +165,58 @@ export function browse(s: Session, w: Work, p: Profile, rows: Rows, q: Browse) {
     asOf: Date.now(),
   };
 }
-export function compare(p: Profile, a: Rows, b: Rows) {
+export type PageSelection = { table: string; page: number; changesOnly: boolean };
+export function compare(p: Profile, a: Rows, b: Rows, selection?: PageSelection) {
   return schema(p).tables.map(({ table }) => {
     const left = records(p, a, table),
       right = records(p, b, table);
     const keys = new Set([...left.keys(), ...right.keys()]);
+    const differences = [...keys].flatMap((key) => {
+      const before = left.get(key) ?? null,
+        after = right.get(key) ?? null;
+      return canonical(before) === canonical(after)
+        ? []
+        : [{ record: key.slice(0, 16), before, after }];
+    });
+    // Keys never leave this function on the paired projection. Pagination is
+    // over the verified union, after alignment and optional change filtering.
+    function project() {
+      if (!selection || selection.table !== table) return {};
+      const ordered = [...keys]
+        .sort()
+        .filter(
+          (key) =>
+            !selection.changesOnly ||
+            canonical(left.get(key) ?? null) !== canonical(right.get(key) ?? null),
+        );
+      const offset = (selection.page - 1) * 20;
+      demand(
+        Number.isInteger(selection.page) &&
+          offset >= 0 &&
+          offset <= 200 &&
+          (!offset || offset < ordered.length),
+        'stale',
+      );
+      return {
+        page: {
+          total: ordered.length,
+          rows: ordered.slice(offset, offset + 20).map((key) => ({
+            before: left.get(key) ?? null,
+            after: right.get(key) ?? null,
+          })),
+        },
+      };
+    }
+    // Aggregate the full aligned set before bounding row detail.
     return {
       table,
       left: left.size,
       right: right.size,
-      changes: [...keys]
-        .flatMap((key) => {
-          const before = left.get(key) ?? null,
-            after = right.get(key) ?? null;
-          return canonical(before) === canonical(after)
-            ? []
-            : [{ record: key.slice(0, 16), before, after }];
-        })
-        .slice(0, 20),
+      added: differences.filter((d) => d.before === null).length,
+      removed: differences.filter((d) => d.after === null).length,
+      modified: differences.filter((d) => d.before !== null && d.after !== null).length,
+      ...project(),
+      changes: differences.slice(0, 20),
       limit: 20,
     };
   });

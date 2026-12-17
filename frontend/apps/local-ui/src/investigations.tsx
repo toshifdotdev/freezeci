@@ -99,7 +99,17 @@ function parse(fields: Draft, limit: number) {
 }
 
 type Organizer = { mode: 'views' | 'collections'; row?: Page['items'][number] };
-type Propose = (change: Wire['Change'] | { kind: 'pin'; attempt: string }) => void;
+type Propose = (
+  change:
+    | Wire['Change']
+    | {
+        kind: 'runner';
+        request: { action: 'finding list'; handle: string; generation: number; revision: number };
+      }
+    | { kind: 'exchange'; attempt: string; mode: 'full' | 'database-only' }
+    | { kind: 'restore'; attempt: string; mode: 'full' | 'database-only' }
+    | { kind: 'pin'; attempt: string },
+) => void;
 
 function ProjectItems({
   menu,
@@ -334,7 +344,17 @@ function stampForRow(time: number) {
   return new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
 }
 
-export function Investigations({ api, request }: { api: Session; request: Propose }) {
+export function Investigations({
+  api,
+  request,
+  openCopies,
+  openOperation,
+}: {
+  openOperation: (id: string) => void;
+  openCopies: (() => void) | undefined;
+  api: Session;
+  request: Propose;
+}) {
   const [menu, present] = useState<Organizer>();
   const [detail, open] = useState<string>();
   const refreshed = useRef(0);
@@ -468,12 +488,15 @@ export function Investigations({ api, request }: { api: Session; request: Propos
     <>
       {detail && (
         <Investigation
+          openOperation={openOperation}
+          request={request}
           key={detail}
           api={api}
           attempt={detail}
           source={via.current}
           items={page?.items ?? []}
           onBack={back}
+          openCopies={openCopies}
           onOpen={onOpen}
         />
       )}
@@ -782,7 +805,21 @@ type Highlights = {
   components?: Wire['Components'];
 };
 
-export function Recent({ api, all, project }: { api: Session; all: () => void; project: string }) {
+export function Recent({
+  request,
+  api,
+  all,
+  project,
+  openCopies,
+  openOperation,
+}: {
+  openOperation: (id: string) => void;
+  openCopies: (() => void) | undefined;
+  request: Propose;
+  api: Session;
+  all: () => void;
+  project: string;
+}) {
   const [feed, report] = useState<Highlights>();
   const [error, explain] = useState('');
   const [version, retry] = useState(0);
@@ -890,12 +927,15 @@ export function Recent({ api, all, project }: { api: Session; all: () => void; p
     <>
       {detail && (
         <Investigation
+          openOperation={openOperation}
+          request={request}
           key={detail}
           attempt={detail}
           api={api}
           items={feed ? [...feed.failures, ...feed.pins] : []}
           source={via.current}
           onBack={back}
+          openCopies={openCopies}
           onOpen={jump}
           backLabel="Recent failures"
         />

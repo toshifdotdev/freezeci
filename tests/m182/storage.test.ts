@@ -1385,6 +1385,25 @@ it('Q4 isolates signed row cursors across copies, generations, revisions and fil
       );
       expect(diff.find((v) => v.table === 'orders')!.changes).toHaveLength(3);
       expect(JSON.stringify(diff)).not.toContain(marker);
+      const sample = Array.from(
+        { length: 21 },
+        (_, index) => 'debug-' + (index + 3) + '\tpending\t' + index,
+      );
+      const many = new Map([['orders', sample]]);
+      const delta = (page: number) =>
+        compare(p, new Map(), many, { table: 'orders', page, changesOnly: true })[0]!;
+      const first = delta(1),
+        last = delta(2);
+      expect(first.added).toBe(21);
+      expect(first.page?.total).toBe(21);
+      expect(first.page?.rows).toHaveLength(20);
+      expect(last.page?.rows).toHaveLength(1);
+      expect(
+        new Set([...first.page!.rows, ...last.page!.rows].map((x) => x.after?.amount_cents)).size,
+      ).toBe(21);
+      expect(JSON.stringify(last.page)).not.toContain('debug-');
+      expect(() => delta(3)).toThrow(/^stale$/);
+      expect(() => compare(p, many, new Map([['orders', [a, a]]]))).toThrow(/^facts$/);
       expect(diff.filter((v) => v.table !== 'orders').every((v) => v.changes.length === 0)).toBe(
         true,
       );

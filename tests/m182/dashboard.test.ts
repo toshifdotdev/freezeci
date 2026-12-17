@@ -23,7 +23,12 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-async function harness(answer: Terminal = async () => true, history = false) {
+async function harness(
+  answer: Terminal = async () => true,
+  history = false,
+  facts = false,
+  reports = false,
+) {
   const op = randomUUID();
   const request = {
     operation: op,
@@ -62,6 +67,11 @@ async function harness(answer: Terminal = async () => true, history = false) {
     history: history
       ? { search: vi.fn(), inspect: vi.fn(), revoke: vi.fn(), close: vi.fn() }
       : undefined,
+    environments: undefined,
+    checkpoints: undefined,
+    storage: vi.fn<Port['storage']>(),
+    prepareSupport: vi.fn<Port['prepareSupport']>(),
+    dependencies: vi.fn<Port['dependencies']>(),
     saved: vi.fn<Port['saved']>(),
     preferences: vi.fn<Port['preferences']>(async (_, valid) => {
       if (!valid()) throw new StorageError('revoked');
@@ -75,7 +85,21 @@ async function harness(answer: Terminal = async () => true, history = false) {
   };
   vi.mocked(openDispatch).mockResolvedValueOnce(port);
   const api = await openDashboard(
-    history ? { ...selection, history: true } : selection,
+    facts
+      ? {
+          ...selection,
+          history: true,
+          workingCopies: true,
+          reviewFacts: true,
+          reviewDatabase: true,
+          ...(reports
+            ? { support: { file: 'check.freezeci', recipient: 'age1' + 'q'.repeat(58) } }
+            : {}),
+          editDatabase: true,
+        }
+      : history
+        ? { ...selection, history: true }
+        : selection,
     answer,
     () => trusted,
   );
@@ -432,4 +456,303 @@ it('E0 binds the foreground and live gate at preference commit time', async () =
   h.trusted(true);
   await h.api.close();
   await expect(h.api.preferences(h.gate, state.revision)).rejects.toMatchObject({ status: 401 });
+});
+
+it('delivers a read once in the requesting session and purges on revocation', async () => {
+  const facts = { copy: randomUUID(), generation: 1, revision: 0 };
+  const blocked = await harness();
+  await expect(
+    blocked.api.preview(blocked.gate, 'facts', null, 0, undefined, facts),
+  ).rejects.toMatchObject({ status: 404 });
+  expect(blocked.port.prepare).not.toHaveBeenCalled();
+  await blocked.api.close();
+  for (const revoke of [false, true]) {
+    const h = await harness(async () => true, true, true);
+    Object.assign(h.ticket.challenge, {
+      facts: { ...facts, table: 'orders', limit: 1, fields: ['status', 'amount_cents'] },
+    });
+    const row = { table: 'orders', status: 'pending', amountCents: 2599, at: 12 } as const;
+    h.start.mockImplementationOnce(async (guard, signal, give) => {
+      guard();
+      if (!signal?.aborted) give?.(row);
+    });
+    const { operation } = await h.api.preview(h.gate, 'facts', null, 0, undefined, facts);
+    await flush();
+    expect(() => h.api.takeFacts(h.gate, operation)).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+    await h.submit();
+    await flush();
+    expect(h.start).toHaveBeenCalledOnce();
+    expect(() => h.api.takeFacts({ ...h.gate, session: randomUUID() }, operation)).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+    expect(() => h.api.takeFacts(h.gate, randomUUID())).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+    if (revoke) h.api.revoke(h.gate.session);
+    else expect(h.api.takeFacts(h.gate, operation)).toEqual({ row, generation: 1, revision: 0 });
+    expect(() => h.api.takeFacts(h.gate, operation)).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+    await h.api.close();
+  }
+});
+
+it.each(['pin', 'db query'] as const)(
+  'keeps a submitted %s alive when cancellation review is denied or malformed',
+  async (action) => {
+    const h = await harness(
+      async (challenge) => challenge.reference === h.request.reference,
+      true,
+      true,
+    );
+    try {
+      if (action === 'pin') await h.plan();
+      else
+        await h.api.preview(
+          h.gate,
+          action,
+          null,
+          0,
+          undefined,
+          { copy: randomUUID(), generation: 1, revision: 0 },
+          undefined,
+          undefined,
+          {
+            handle: randomUUID(),
+            pageFrom: null,
+            query: {
+              table: 'orders',
+              fields: ['status'],
+              limit: 1,
+              filter: null,
+              direction: 'desc',
+            },
+          },
+        );
+      await flush();
+      await h.submit();
+      const rejected = {
+        ...h.ticket,
+        request: {
+          ...h.request,
+          operation: randomUUID(),
+          submission: randomUUID(),
+          plan: randomUUID(),
+          reference: '123456abcdef',
+        },
+        challenge: { ...h.ticket.challenge, reference: '123456abcdef' },
+      };
+      vi.mocked(h.port.prepare).mockResolvedValueOnce(rejected);
+      await h.api.preview(h.gate, 'cancel', h.request.operation, 0);
+      await flush();
+      expect(h.api.decision(h.gate, rejected.request.plan).decision).toBe('denied');
+      vi.mocked(h.port.prepare).mockRejectedValueOnce(new StorageError('conflict'));
+      await expect(h.api.preview(h.gate, 'cancel', h.request.operation, 0)).rejects.toMatchObject({
+        status: 409,
+      });
+      await vi.waitFor(() => expect(h.start).toHaveBeenCalledOnce(), {
+        timeout: 12500,
+        interval: 200,
+      });
+      expect(h.withdraw).not.toHaveBeenCalled();
+    } finally {
+      h.control.abort();
+      await h.api.close();
+    }
+  },
+  15000,
+);
+
+it('binds page continuation to a consumed read and rejects guessed cursors and disabled edits', async () => {
+  const copy = { copy: randomUUID(), generation: 1, revision: 0 };
+  const browse = {
+    handle: randomUUID(),
+    pageFrom: { operation: randomUUID(), move: 'next' as const },
+    query: {
+      table: 'orders' as const,
+      fields: ['status' as const],
+      limit: 1,
+      filter: null,
+      direction: 'desc' as const,
+    },
+  };
+  const blocked = await harness();
+  await expect(
+    blocked.api.preview(
+      blocked.gate,
+      'db query',
+      null,
+      0,
+      undefined,
+      copy,
+      undefined,
+      undefined,
+      browse,
+    ),
+  ).rejects.toMatchObject({ status: 404 });
+  await expect(
+    blocked.api.preview(
+      blocked.gate,
+      'db edit',
+      null,
+      0,
+      undefined,
+      copy,
+      undefined,
+      undefined,
+      undefined,
+      { kind: 'update', before: 2, after: 3 },
+    ),
+  ).rejects.toMatchObject({ status: 404 });
+  expect(blocked.port.prepare).not.toHaveBeenCalled();
+  await blocked.api.close();
+  const h = await harness(async () => true, true, true);
+  await expect(
+    h.api.preview(h.gate, 'db query', null, 0, undefined, copy, undefined, undefined, browse),
+  ).rejects.toMatchObject({ status: 409 });
+  expect(h.port.prepare).not.toHaveBeenCalled();
+  await h.api.close();
+});
+it('starts the short edit timer when the owner decides, never on submit', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const h = await harness(async () => true, true, true);
+  const copy = { copy: randomUUID(), generation: 1, revision: 0 };
+  const proposal = await h.api.preview(
+    h.gate,
+    'db edit',
+    null,
+    0,
+    undefined,
+    copy,
+    undefined,
+    undefined,
+    undefined,
+    { kind: 'update', before: 5, after: 9 },
+  );
+  await flush();
+  const decision = h.api.decision(h.gate, proposal.plan);
+  expect(decision.decision).toBe('approved');
+  expect(decision.expires).toBe(Date.now() + 60000);
+  vi.setSystemTime(decision.expires);
+  expect(h.api.decision(h.gate, proposal.plan).decision).toBe('expired');
+  await expect(h.submit()).rejects.toMatchObject({ status: 409 });
+  expect(h.start).not.toHaveBeenCalled();
+  await h.api.close();
+});
+
+it('reviews a previous page without returning native anchors or caching projected values', async () => {
+  const h = await harness(async () => true, true, true);
+  const copy = { copy: randomUUID(), generation: 1, revision: 0 };
+  const handle = randomUUID();
+  const query = {
+    table: 'orders' as const,
+    fields: ['status' as const],
+    limit: 1,
+    filter: null,
+    direction: 'asc' as const,
+  };
+  const prepare = (pageFrom: { operation: string; move: 'next' | 'previous' } | null) =>
+    h.api.preview(h.gate, 'db query', null, 0, undefined, copy, undefined, undefined, {
+      handle,
+      query,
+      pageFrom,
+    });
+  const anchor = randomUUID();
+  const read = async (index: number) => {
+    h.start.mockImplementationOnce(async (guard, _abort, _facts, _comparison, _events, page) => {
+      guard();
+      page?.({
+        at: 12,
+        total: 2,
+        rows: [[index ? 'paid' : 'pending']],
+        next: index ? null : anchor,
+      });
+    });
+    await flush();
+    await h.submit();
+    await vi.waitFor(() => expect(h.start).toHaveBeenCalledTimes(index + 1), {
+      timeout: 12500,
+      interval: 200,
+    });
+    const result = h.api.takePage(h.gate, h.request.operation);
+    expect(result.offset).toBe(index);
+    expect(JSON.stringify(result)).not.toContain(anchor);
+    expect(() => h.api.takePage(h.gate, h.request.operation)).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+  };
+  try {
+    const first = await prepare(null);
+    await read(0);
+    await expect(prepare({ operation: first.operation, move: 'previous' })).rejects.toMatchObject({
+      status: 409,
+    });
+    h.request.operation = randomUUID();
+    const second = await prepare({ operation: first.operation, move: 'next' });
+    expect(h.port.prepare).toHaveBeenLastCalledWith(
+      expect.objectContaining({ database: { ...query, offset: 1, cursor: anchor } }),
+    );
+    await read(1);
+    await expect(prepare({ operation: first.operation, move: 'previous' })).rejects.toMatchObject({
+      status: 409,
+    });
+    await expect(prepare({ operation: second.operation, move: 'next' })).rejects.toMatchObject({
+      status: 409,
+    });
+    h.request.operation = randomUUID();
+    await prepare({ operation: second.operation, move: 'previous' });
+    expect(h.port.prepare).toHaveBeenLastCalledWith(
+      expect.objectContaining({ database: { ...query, offset: 0 } }),
+    );
+    expect(h.claim).toHaveBeenCalledTimes(2);
+  } finally {
+    h.control.abort();
+    await h.api.close();
+  }
+}, 30000);
+
+it('keeps the signed support selection in terminal custody and invalidates old or revoked references', async () => {
+  const h = await harness(async () => true, true, true, true);
+  const review = h.api.support!;
+  const fields = {
+    health: 'ready' as const,
+    operations: null,
+    copiesNeedingAttention: null,
+    availableMiB: null,
+  };
+  const preview = () =>
+    review.preview(
+      h.gate,
+      state.revision,
+      { health: true, operations: false, copies: false, resources: false },
+      () => true,
+    );
+  let n = 0;
+  vi.mocked(h.port.prepareSupport).mockImplementation(async () => ({
+    kind: 'support',
+    command: 'exchange report',
+    file: 'check.freezeci',
+    recipient: 'age1' + 'q'.repeat(58),
+    request: randomUUID(),
+    target: selection.capture,
+    checkedAt: Date.now(),
+    fields,
+    proof: String(++n).padStart(128, '0'),
+  }));
+  try {
+    const a = await preview();
+    expect(a).toEqual({ fields, review: expect.stringMatching(/^[0-9a-f]{12}$/) });
+    const b = await preview();
+    expect(review.take(a.review)).toBeUndefined();
+    expect(review.take(b.review)?.fields).toEqual(fields);
+    expect(review.take(b.review)).toBeUndefined();
+    const c = await preview();
+    h.api.revoke(h.gate.session);
+    expect(review.take(c.review)).toBeUndefined();
+    expect(h.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
 });

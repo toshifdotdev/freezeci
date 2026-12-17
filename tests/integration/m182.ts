@@ -585,7 +585,10 @@ try {
       const begin = performance.now();
       await page.getByLabel('Pairing code', { exact: true }).fill(t.code);
       await button(page, 'Pair tab').click();
-      await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
+      if (history) {
+        await page.getByRole('heading', { name: 'This machine' }).waitFor();
+        await page.locator('.host').waitFor();
+      } else await page.getByRole('heading', { name: 'Capture activity' }).waitFor();
       if (!probe) pairTime.push(Math.ceil(performance.now() - begin));
       assert(!foreign.length);
       opened = true;
@@ -894,7 +897,7 @@ try {
     const host = await open(undefined, id, true);
     try {
       const { page, t } = host;
-      await button(page, 'Overview').click();
+      assert.equal(page.url(), t.origin + '/overview/');
       await expect(page.locator('.host')).toContainText('rounded down');
       await expect(page.locator('.workspace')).toContainText('running at last receipt');
       await expect(page.locator('.recent .attempt-row').first()).toBeVisible();

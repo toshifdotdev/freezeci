@@ -162,6 +162,7 @@ export function channel(signal: AbortSignal): Client {
         target: project.scope,
         epoch: project.epoch,
         history: false,
+        workingCopies: false,
         canPin: true,
         reason: 'ready',
         views,
@@ -186,7 +187,40 @@ export function channel(signal: AbortSignal): Client {
     async components() {
       throw new Refused(404);
     },
+    async configuration() {
+      throw new Refused(404);
+    },
     async discover() {
+      throw new Refused(404);
+    },
+    async diagnostics() {
+      throw new Refused(404);
+    },
+    async report() {
+      throw new Refused(404);
+    },
+    async storage() {
+      throw new Refused(404);
+    },
+    async dependencies() {
+      throw new Refused(404);
+    },
+    async findings() {
+      throw new Refused(404);
+    },
+    async channels() {
+      throw new Refused(404);
+    },
+    async comparison() {
+      throw new Refused(404);
+    },
+    async facts() {
+      throw new Refused(404);
+    },
+    async environments() {
+      throw new Refused(404);
+    },
+    async checkpoints() {
       throw new Refused(404);
     },
     async saved() {

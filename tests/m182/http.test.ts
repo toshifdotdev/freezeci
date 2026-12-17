@@ -608,7 +608,7 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
     second = await grants(b, other);
   const get = (name: string, scope = first.target) =>
     call(key.message(prefix + name, { tab: a, scope }));
-  for (const name of ['projects', 'overview', 'preferences']) {
+  for (const name of ['projects', 'overview', 'preferences', 'environments']) {
     expect((await get(name, '')).status).toBe(400);
     expect((await get(name, second.target)).status).toBe(404);
     const signed = key.message(prefix + name, { tab: a, scope: first.target });
@@ -626,10 +626,15 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
   });
   expect(overview.raw).not.toMatch(/Bearer|127\.0|CANARY|token|path|hostname/);
   const ready = await fixture.api.check();
+  expect((await get('environments')).status).toBe(404);
+  expect((await get('checkpoints')).status).toBe(404);
+  expect((await get('storage')).status).toBe(404);
+  expect((await get('diagnostics')).status).toBe(404);
   const observation = { availableMiB: 238, retained: 4, lastRunning: 1, attention: 2 };
   const scopedCheck = vi.spyOn(fixture.api, 'check').mockImplementation(async (overview) => ({
     ...ready,
     history: true,
+    workingCopies: true,
     ...(overview ? { observation } : {}),
   }));
   try {
@@ -638,6 +643,108 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
       copies: { source: 'receipts', retained: 4, lastRunning: 1, attention: 2 },
     });
     expect((await get('projects')).raw).not.toMatch(/availableMiB|lastRunning/);
+    const diagnostics = await get('diagnostics');
+    expect(dto.Diagnostics.parse(JSON.parse(diagnostics.raw))).toMatchObject({
+      availableMiB: 238,
+      attention: 2,
+      access: {
+        sessions: 1,
+        workingCopies: true,
+        idleUntil: expect.any(Number),
+        expires: expect.any(Number),
+      },
+    });
+    expect(diagnostics.raw).not.toMatch(/CANARY|operation"|hostname|paths|bearer/i);
+    expect((await get('storage')).status).toBe(404);
+    const capture = randomUUID();
+    const copy = randomUUID();
+    const receipt = {
+      copy,
+      phase: 'running',
+      verified: true,
+      generation: 1,
+      revision: 0,
+      modified: false,
+      mode: 'database-only',
+      verifiedAt: 10,
+      diskBytes: 2048,
+      lastActive: 10,
+      recovery: 'none',
+      replacement: false,
+      editDatabase: false,
+      lastEdit: null,
+      reviewDatabase: false,
+      reviewFacts: false,
+      origin: 'original',
+      fromGeneration: null,
+      lastAction: 'restore',
+      outcome: 'complete',
+      verification: { passed: 3, failed: 0, skipped: 1 },
+      reviewRuns: false,
+      reviewLogs: false,
+      reviewApplication: false,
+      prepared: null,
+      controls: [] as Wire['Environments']['items'][number]['controls'],
+      idleMinutes: 0,
+      number: 1,
+      edits: 0,
+    } as const;
+    const copies = vi
+      .spyOn(fixture.api, 'environments')
+      .mockResolvedValue({ items: [receipt], more: false, capture, checkpoints: false });
+    try {
+      const lookup = async (tab: typeof a, scope: string, signer: typeof key) => {
+        const reply = await call(signer.message(prefix + 'environments', { tab, scope }));
+        expect(reply.raw).not.toContain(copy);
+        expect(reply.raw).not.toContain(capture);
+        return dto.Environments.parse(JSON.parse(reply.raw)).items[0]!.handle;
+      };
+      const handle = await lookup(a, first.target, key);
+      expect(await lookup(a, first.target, key)).toBe(handle);
+      expect(await lookup(b, second.target, other)).not.toBe(handle);
+      copies.mockResolvedValueOnce({
+        items: [{ ...receipt, generation: 2 }],
+        more: false,
+        capture,
+        checkpoints: false,
+      });
+      const id = randomUUID();
+      const snapshots = vi.spyOn(fixture.api, 'checkpoints').mockResolvedValue({
+        compareRows: false,
+        more: false,
+        items: [
+          {
+            id,
+            number: 1,
+            label: 'baseline',
+            generation: 2,
+            revision: 0,
+            created: 10,
+            bytes: 512,
+            mode: 'database-only',
+            replacement: false,
+            parent: null,
+            ancestor: false,
+            dependents: 0,
+          },
+        ],
+      });
+      try {
+        const read = async (tab: typeof a, scope: string, signer: typeof key) => {
+          const reply = await call(signer.message(prefix + 'checkpoints', { tab, scope }));
+          expect(reply.raw).not.toContain(id);
+          return dto.Checkpoints.parse(JSON.parse(reply.raw)).items[0]!.handle;
+        };
+        const saved = await read(a, first.target, key);
+        expect(await read(a, first.target, key)).toBe(saved);
+        expect(await read(b, second.target, other)).not.toBe(saved);
+      } finally {
+        snapshots.mockRestore();
+      }
+      expect(await lookup(a, first.target, key)).not.toBe(handle);
+    } finally {
+      copies.mockRestore();
+    }
   } finally {
     scopedCheck.mockRestore();
   }
@@ -783,7 +890,23 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
   const { http, key, pair, call, fixture } = await host();
   for (const header of ['Purpose', 'Sec-Purpose', 'Next-Router-Prefetch', 'RSC'])
     await http.get('/').set(documentHeaders).set(header, 'prefetch').expect(403);
-  for (const path of ['/start/', '/overview/', '/investigations/']) {
+  for (const path of [
+    '/projects/',
+    '/start/',
+    '/overview/',
+    '/investigations/',
+    '/investigation/',
+    '/evidence/',
+    '/restore/',
+    '/environments/',
+    '/workbench/',
+    '/database/',
+    '/settings/',
+    '/diagnostics/',
+    '/storage/',
+    '/runner/',
+    '/logs/',
+  ]) {
     await http.get(path).set(documentHeaders).expect(200, 'local');
     await http.get(path).set(documentHeaders).set('Sec-Fetch-Site', 'cross-site').expect(403);
     await http.get(path).set(documentHeaders).set('Sec-Fetch-Dest', 'iframe').expect(403);
@@ -799,6 +922,8 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
     '/overview',
     '/overview/id/',
     '/investigations/other/',
+    '/evidence/private/',
+    '/investigation/42/',
     '/_next/data/private.json',
     '/settings/',
   ])
@@ -1008,7 +1133,9 @@ it('scopes investigation search, denies implicit history and burns each proof on
     component,
     state: 'missing',
   });
-  expect(inspect).toHaveBeenCalledTimes(3);
+  const repeated = await get('captures/' + attempt + '/components');
+  expect(dto.Components.parse(JSON.parse(repeated.raw)).items).toEqual(result.items);
+  expect(inspect).toHaveBeenCalledTimes(4);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
   const pin = async (handle: string) => {
     const cap = await capabilities();
@@ -1053,6 +1180,7 @@ it('scopes discovery to a paired setup tab and never accepts a browser path', as
     reason: 'setup',
     canPin: false,
     history: false,
+    workingCopies: false,
   });
   const request = (body: unknown) =>
     key.message(prefix + 'projects/discovery', {
@@ -1072,6 +1200,14 @@ it('scopes discovery to a paired setup tab and never accepts a browser path', as
   const check = (id: string) =>
     call(key.message(prefix + 'projects/' + id + '/config', { tab, scope: current.target }));
   expect((await check(randomUUID())).status).toBe(404);
+  const invalidDraft = key.message(prefix + 'configuration/preview', {
+    method: 'POST',
+    tab,
+    scope: current.target,
+    content: JSON.stringify({ handle, root: '.', yaml: 'CANARY' }),
+    nonce: current.nonces.shift()!,
+  });
+  expect((await call(invalidDraft)).status).toBe(400);
   const matched = await check(handle);
   expect(dto.Candidate.parse(JSON.parse(matched.raw))).toMatchObject({
     handle,

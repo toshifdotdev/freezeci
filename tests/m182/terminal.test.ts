@@ -102,6 +102,53 @@ it('Q1 and Q3 reject unsafe startup and missing foreground authority before any 
     ['--project-history'],
     ['--organize'],
     [...pick, '--organize'],
+    ['--review-runs'],
+    [...pick, '--project-history', '--export-mode', 'full'],
+    [
+      ...pick,
+      '--export-recipient',
+      'age1' + 'q'.repeat(58),
+      '--export-mode',
+      'full',
+      '--export-file',
+      'handoff.freezeci',
+    ],
+    [
+      ...pick,
+      '--project-history',
+      '--export-recipient',
+      'age1' + 'q'.repeat(58),
+      '--export-mode',
+      'full',
+      '--export-file',
+      '../escape.freezeci',
+    ],
+    [...pick, '--project-history', '--review-runs'],
+    [...pick, '--project-history', '--working-copies', '--review-logs'],
+    ['--review-checkpoints'],
+    ['--review-application'],
+    ['--manage-copies'],
+    [...pick, '--project-history', '--manage-copies'],
+    ['--review-restore'],
+    [...pick, '--project-history', '--review-restore'],
+    ['--review-database'],
+    [...pick, '--project-history', '--working-copies', '--edit-database'],
+    ['--review-facts'],
+    [...pick, '--project-history', '--review-facts'],
+    ['--working-copies'],
+    [...pick, '--working-copies'],
+    [
+      ...pick,
+      '--project-history',
+      '--export-mode',
+      'field',
+      '--export-file',
+      'row.freezeci',
+      '--export-recipient',
+      'age1' + 'q'.repeat(58),
+    ],
+    ['--storage-summary'],
+    [...pick, '--storage-summary'],
     ['--machine-summary'],
     [...pick, '--machine-summary'],
     ['--home', 'test'],
@@ -177,7 +224,24 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
     '4747',
     '--open',
     '--project-history',
+    '--storage-summary',
     '--machine-summary',
+    '--working-copies',
+    '--review-restore',
+    '--manage-copies',
+    '--review-application',
+    '--review-logs',
+    '--review-runs',
+    '--export-mode',
+    'database-only',
+    '--export-recipient',
+    'age1' + 'q'.repeat(58),
+    '--export-file',
+    'handoff.freezeci',
+    '--review-checkpoints',
+    '--review-facts',
+    '--review-database',
+    '--edit-database',
     '--organize',
   ]);
   try {
@@ -188,7 +252,24 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
       expect.objectContaining({ terminal: true, historySize: 0 }),
     );
     const [options, answer, active] = vi.mocked(openDashboard).mock.calls[0]!;
-    expect(options).toMatchObject({ history: true, machineSummary: true, organize: true });
+    expect(options).toMatchObject({
+      history: true,
+      outgoing: {
+        command: 'exchange export',
+        target: pick[1],
+        selection: 'database-only',
+        recipient: 'age1' + 'q'.repeat(58),
+        file: 'handoff.freezeci',
+      },
+      machineSummary: true,
+      workingCopies: true,
+      reviewFacts: true,
+      reviewDatabase: true,
+      editDatabase: true,
+      reviewRestore: true,
+      manageCopies: true,
+      organize: true,
+    });
     expect(lines.join('')).toContain('No live daemon inspection');
     expect(active()).toBe(true);
     const ctrl = new AbortController();
@@ -372,6 +453,187 @@ it('Q3 revokes terminal authority during awaited startup, code issuance, input a
       signals.emit('SIGTERM');
       await job;
       vi.unstubAllGlobals();
+    }
+  }
+});
+
+it('rejects unsafe limit drafts and previews only exact terminal integers for the selected library', async () => {
+  const { host, send, signals, free } = setup();
+  const review = vi.fn(async () => ({ exit: 0, stderr: '', stdout: 'plan' }));
+  const job = ui([...pick, '--project-history', '--storage-summary', '--home', 'selected'], review);
+  try {
+    await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+    send('review limits 10000000000 5 7 80 95 --apply');
+    send('review limits 10000000000 536870912 7 95 95');
+    send('review limits 10000000000 536870912 7 75 95 --home');
+    expect(host.all).not.toHaveBeenCalled();
+    send('review limits 10000000000 536870912 7 75 95');
+    expect((await job).stdout).toBe('plan');
+    expect(review).toHaveBeenCalledExactlyOnceWith([
+      'storage',
+      'limits',
+      '10000000000',
+      '536870912',
+      '7',
+      '75',
+      '95',
+      '--home',
+      'selected',
+    ]);
+    free();
+  } finally {
+    signals.emit('SIGTERM');
+    await job;
+  }
+});
+
+it.each(['field', 'support'] as const)(
+  'keeps the %s selection and proof out of command arguments',
+  async (kind) => {
+    const { host, send, fixture, signals, free } = setup();
+    const recipient = 'age1' + 'q'.repeat(58);
+    const base = {
+      command: 'exchange report' as const,
+      request: randomUUID(),
+      target: pick[1]!,
+      recipient,
+      file: 'help.freezeci',
+      checkedAt: Date.now(),
+      proof: 'b'.repeat(128),
+    };
+    const receipt =
+      kind === 'field'
+        ? {
+            ...base,
+            kind,
+            fields: { table: 'orders' as const, field: 'status' as const, value: 'pending' },
+          }
+        : {
+            ...base,
+            kind,
+            fields: {
+              health: 'ready' as const,
+              operations: null,
+              availableMiB: null,
+              copiesNeedingAttention: null,
+            },
+          };
+    fixture.api.support = {
+      mode: kind,
+      preview: vi.fn(),
+      take: (code) => (code === 'fa1234567890' ? receipt : undefined),
+    };
+    const review = vi.fn(async () => ({ exit: 0, stderr: '', stdout: 'ok' }));
+    const job = ui(
+      [
+        ...pick,
+        '--home',
+        'selected',
+        '--project-history',
+        ...(kind === 'field' ? ['--working-copies', '--review-database'] : []),
+        '--export-mode',
+        kind,
+        '--export-file',
+        receipt.file,
+        '--export-recipient',
+        recipient,
+      ],
+      review,
+    );
+    try {
+      await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+      send('review ' + (kind === 'field' ? 'support' : 'field') + ' fa1234567890 --apply');
+      send('review ' + kind + ' fa1234567891 --apply');
+      expect(host.all).not.toHaveBeenCalled();
+      send('review ' + kind + ' fa1234567890 --apply');
+      expect((await job).exit).toBe(0);
+      expect(review).toHaveBeenCalledExactlyOnceWith(
+        [
+          'exchange',
+          'report',
+          pick[1],
+          '--home',
+          'selected',
+          '--kind',
+          kind,
+          '--request-id',
+          receipt.request,
+          '--apply',
+        ],
+        receipt,
+      );
+      free();
+    } finally {
+      signals.emit('SIGTERM');
+      await job;
+    }
+  },
+);
+
+it('hands only the enrolled capture to a fresh terminal review after a clean drain', async () => {
+  const { host, send, free, signals } = setup();
+  const review = vi.fn(async (_args: readonly string[]) => {
+    expect(host.all).toHaveBeenCalled();
+    expect(host.close).toHaveBeenCalledOnce();
+    free();
+    return { exit: 0, stdout: 'preview', stderr: '' };
+  });
+  const job = ui([...pick, '--home', 'selected', '--project-history', '--storage-summary'], review);
+  try {
+    await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+    send('review cleanup another --apply');
+    send('review import sample.freezeci');
+    expect(host.all).not.toHaveBeenCalled();
+    send('review cleanup');
+    expect(await job).toMatchObject({ stdout: 'preview' });
+    expect(review).toHaveBeenCalledExactlyOnceWith([
+      'storage',
+      'sweep',
+      pick[1],
+      '--home',
+      'selected',
+    ]);
+  } finally {
+    signals.emit('SIGTERM');
+    await job;
+  }
+});
+
+it('rejects import paths and cancels the handoff on shutdown failure, extra input or interruption', async () => {
+  for (const fault of ['close', 'signal', 'buffer', 'none']) {
+    const { host, send, free, signals, fixture } = setup();
+    vi.mocked(openWelcome).mockResolvedValueOnce(fixture.api);
+    if (fault === 'close') vi.mocked(host.close).mockRejectedValueOnce(Error('private'));
+    const review = vi.fn(async (_args: readonly string[]) => ({
+      exit: 0,
+      stdout: 'reviewed',
+      stderr: '',
+    }));
+    const job = ui([], review);
+    try {
+      await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+      send('review cleanup --apply');
+      send('review import ../other.freezeci --apply');
+      send('review import sample.freezeci --home');
+      expect(host.all).not.toHaveBeenCalled();
+      send('review import sample.freezeci --apply');
+      if (fault === 'signal') signals.emit('SIGTERM');
+      if (fault === 'buffer') send('approve');
+      const result = await job;
+      if (fault === 'none') {
+        expect(review).toHaveBeenCalledExactlyOnceWith([
+          'exchange',
+          'adopt',
+          'sample.freezeci',
+          '--apply',
+        ]);
+        expect(result.stdout).toBe('reviewed');
+      } else expect(review).not.toHaveBeenCalled();
+      if (fault === 'close') expect(result.exit).toBe(5);
+      free();
+    } finally {
+      signals.emit('SIGTERM');
+      await job;
     }
   }
 });

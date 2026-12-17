@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { Button, Glyph } from '@freezeci/ui';
 import { Refused } from './client';
+import { Adoption } from './exchange';
+import { Configuration } from './configuration';
 import type { Session } from './session';
 
 type Source = Wire['Discovery']['source'];
@@ -173,6 +175,7 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
 }
 
 export function Welcome({ api, workspace }: { api: Session; workspace: boolean }) {
+  const [editing, edit] = useState(false);
   const [chosen, choose] = useState<Source>();
   const [entry, show] = useState<Candidate>();
   const [error, tell] = useState('');
@@ -192,12 +195,13 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
   useLayoutEffect(() => {
     if (!entry && back.current?.isConnected) back.current.focus();
     else heading.current?.focus();
-  }, [!!entry]);
+  }, [!!entry, editing]);
   useEffect(() => {
     if (!entry) return;
     const timer = setTimeout(() => {
       sequence.current++;
       wait(false);
+      edit(false);
       show(undefined);
       checked(false);
       tell('Review expired. Choose a source again.');
@@ -205,6 +209,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
     return () => clearTimeout(timer);
   }, [entry?.handle]);
   function clear() {
+    edit(false);
     sequence.current++;
     show(undefined);
     tell('');
@@ -271,7 +276,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
     );
   }
   return (
-    <div className="welcome">
+    <div className="welcome" data-builder={editing}>
       <div className="record-line">
         <ol aria-label="Setup steps">
           <li>
@@ -291,20 +296,47 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
           End session
         </button>
       </div>
-      {entry && (
+      {entry && !editing && (
         <button type="button" className="jump" onClick={clear}>
           ← Choose a source
         </button>
       )}
       <h1 tabIndex={-1} ref={heading}>
-        {entry
-          ? entry.source === 'workspace'
-            ? (entry.name ?? 'Selected project')
-            : names[entry.source]
-          : 'Where would you like to start?'}
+        {editing
+          ? 'Project configuration'
+          : entry
+            ? entry.source === 'workspace'
+              ? (entry.name ?? 'Selected project')
+              : names[entry.source]
+            : 'Where would you like to start?'}
       </h1>
-      {entry ? (
+      {entry && editing ? (
+        <Configuration
+          key={entry.handle}
+          entry={entry}
+          api={api}
+          back={() => {
+            edit(false);
+            clear();
+            window.history.replaceState(null, '', '/start/');
+          }}
+        />
+      ) : entry ? (
         <>
+          {confirmed &&
+            entry.source === 'workspace' &&
+            entry.supported &&
+            (entry.config === 'absent' || entry.config === 'aligned') && (
+              <Button
+                className="action"
+                onPress={() => {
+                  window.history.replaceState(null, '', '/projects/');
+                  edit(true);
+                }}
+              >
+                Open configuration
+              </Button>
+            )}
           <Review entry={entry} confirmed={confirmed} />
           {!confirmed && (
             <Button
@@ -323,13 +355,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
         <>
           <p>Choose a source to review. Nothing runs when you select it.</p>
           {option('workspace')}
-          <details>
-            <summary>Import a local archive</summary>
-            <p>
-              Review the recipient, producer and contents with the local import command in your
-              terminal. This session cannot open an archive.
-            </p>
-          </details>
+          <Adoption />
           <h2>Explore a sample</h2>
           {option('checkout')}
           {option('reservation')}

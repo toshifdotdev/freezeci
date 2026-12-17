@@ -1,7 +1,7 @@
 import { Refused, type Client } from './client.ts';
 import { accepts, descriptor, type Wire } from '@freezeci/contracts/descriptor';
 
-// Only C01–C03 and the root serve the public pairing document. Other paths
+// Only C01–C15 and the root serve the public pairing document. Other paths
 // are reserved. Filters and private selections never enter browser history.
 export const destinations = {
   C01: '/start/',
@@ -20,6 +20,9 @@ export const destinations = {
   C14: '/diagnostics/',
   C15: '/settings/',
 } as const;
+export function detailPath(path: string) {
+  return path === destinations.C04 || path === destinations.C05 || path === destinations.C06;
+}
 type Page = keyof typeof destinations;
 type Cap = Wire['Capabilities'];
 type Values = Wire['Presentation'];
@@ -48,6 +51,46 @@ const registry = {
     help: 'Search signed attempts and inspect evidence metadata.',
     shortcut: null,
     allowed: (cap: Cap) => cap.history,
+  },
+  environments: {
+    page: 'C07',
+    purpose: 'read',
+    owner: 'library',
+    help: 'Inspect local copy receipts for the paired original.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history && cap.workingCopies,
+  },
+  diagnostics: {
+    page: 'C14',
+    purpose: 'read',
+    owner: 'library',
+    help: 'Check local health and recovery options.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history,
+  },
+  settings: {
+    page: 'C15',
+    purpose: 'read',
+    owner: 'appearance',
+    help: 'Find settings and keyboard shortcuts.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history,
+  },
+  storage: {
+    page: 'C13',
+    purpose: 'read',
+    owner: 'library',
+    help: 'Inspect disk usage and selected dependencies.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history,
+  },
+  workbench: {
+    page: 'C08',
+    purpose: 'read',
+    owner: 'library',
+    help: 'Inspect the paired attempt beside a working copy.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history && cap.workingCopies,
   },
   activity: {
     page: 'C02',
@@ -94,7 +137,15 @@ type Action = keyof typeof registry;
 export function commands(c: Cap, row?: Activity) {
   if (c.reason === 'setup') return [];
   return (Object.keys(registry) as Action[])
-    .filter((id) => id !== 'investigations' || c.history)
+    .filter(
+      (id) =>
+        (id !== 'diagnostics' &&
+          id !== 'settings' &&
+          id !== 'storage' &&
+          id !== 'investigations') ||
+        c.history,
+    )
+    .filter((id) => (id !== 'environments' && id !== 'workbench') || (c.history && c.workingCopies))
     .map((id) => {
       const entry: Command = registry[id];
       const enabled = entry.allowed(c, row);
@@ -200,7 +251,15 @@ export function boundary() {
 type Port = Pick<
   Client,
   | 'projects'
+  | 'environments'
+  | 'checkpoints'
   | 'discover'
+  | 'list'
+  | 'configuration'
+  | 'diagnostics'
+  | 'report'
+  | 'storage'
+  | 'dependencies'
   | 'saved'
   | 'search'
   | 'canSubmit'
@@ -337,6 +396,7 @@ export function workspace(context: Context, cap: Cap) {
       cap.target === next.target &&
       cap.project === next.project &&
       cap.history === next.history &&
+      cap.workingCopies === next.workingCopies &&
       cap.canPin === next.canPin &&
       cap.reason === next.reason,
     current() {
@@ -363,6 +423,42 @@ export function workspace(context: Context, cap: Cap) {
       interrupt();
       stale = true;
     },
+    diagnostics: () =>
+      read((s) => {
+        if (!cap.history || (page !== 'C14' && page !== 'C15')) throw new Refused(404);
+        return client.diagnostics(cap.target, s).then(assertProject);
+      }, 'page'),
+    recoveryPage: (cursor: string) =>
+      read((signal) => {
+        if (!cap.history || page !== 'C14') throw new Refused(404);
+        return client.list(cursor, signal);
+      }, 'feature'),
+    report: (fields: Wire['DiagnosticSelection']) =>
+      read(async (s) => {
+        if (!cap.history || page !== 'C14') throw new Refused(404);
+        await waitForReadNonce(s);
+        check(s);
+        return client.report(cap.target, fields, s).then(assertProject);
+      }, 'feature'),
+    storage: () =>
+      read((s) => {
+        if (!cap.history || page !== 'C13') throw new Refused(404);
+        return client.storage(cap.target, s).then(assertProject);
+      }, 'page'),
+    dependencies: () =>
+      read(async (s) => {
+        if (!cap.history || page !== 'C13') throw new Refused(404);
+        await waitForReadNonce(s);
+        check(s);
+        return client.dependencies(cap.target, s).then(assertProject);
+      }, 'feature'),
+    configuration: (draft: Wire['Configuration']) =>
+      read(async (s) => {
+        if (cap.reason !== 'setup' || cap.project !== 'workspace') throw new Refused(404);
+        await waitForReadNonce(s);
+        check(s);
+        return client.configuration(cap.target, draft, s);
+      }, 'projects'),
     discover: (request: Wire['Discovery'] | { handle: string }) =>
       read(async (s) => {
         if (cap.reason !== 'setup') throw new Refused(404);
@@ -372,6 +468,38 @@ export function workspace(context: Context, cap: Cap) {
         }
         return client.discover(cap.target, request, s);
       }, 'projects'),
+    checkpoints: () =>
+      read((s) => {
+        if (!cap.history || !cap.workingCopies || page !== 'C07') throw new Refused(404);
+        return client.checkpoints(cap.target, s).then(assertProject);
+      }, 'page'),
+    workbench: (events = false) =>
+      read(async (signal) => {
+        if (!cap.history || !cap.workingCopies || page !== 'C08') throw new Refused(404);
+        const copies = assertProject(await client.environments(cap.target, signal));
+        check(signal);
+        const attempt = assertProject(
+          await client.investigation(cap.target, copies.attempt, signal),
+        );
+        check(signal);
+        const parts = assertProject(await client.components(cap.target, copies.attempt, signal));
+        if (
+          copies.attempt !== attempt.attempt ||
+          attempt.attempt !== parts.attempt ||
+          attempt.manifest !== parts.manifest ||
+          copies.epoch !== attempt.epoch ||
+          attempt.epoch !== parts.epoch
+        )
+          throw new Refused(409);
+        const activity = events ? await client.list('', signal) : null;
+        check(signal);
+        return { copies, attempt, parts, activity };
+      }, 'page'),
+    environments: () =>
+      read((s) => {
+        if (!cap.history || !cap.workingCopies || page !== 'C07') throw new Refused(404);
+        return client.environments(cap.target, s).then(assertProject);
+      }, 'page'),
     saved: () =>
       read((s) => {
         if (!cap.history || !browsing || page !== 'C03') throw new Refused(404);
@@ -383,6 +511,18 @@ export function workspace(context: Context, cap: Cap) {
         await waitForReadNonce(s);
         check(s);
         return client.search(cap.target, query, s).then(assertProject);
+      }, 'page'),
+    attemptActivity: (attempt: string, includeEvents: boolean) =>
+      read(async (signal) => {
+        if (!cap.history || !browsing) throw new Refused(404);
+        const copies = cap.workingCopies
+          ? assertProject(await client.environments(cap.target, signal))
+          : null;
+        check(signal);
+        if (copies && copies.attempt !== attempt) throw new Refused(409);
+        const activity = includeEvents ? await client.list('', signal) : null;
+        check(signal);
+        return { attempt, copies, activity };
       }, 'page'),
     inspect: (id: string) =>
       read(async (s) => {

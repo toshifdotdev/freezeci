@@ -120,3 +120,80 @@ export function reduceStudy(s: State, e: StudyEvent, checking: boolean) {
       return;
   }
 }
+
+export type ContrastLink = { version: 1; orderedRuns: readonly string[] };
+export function matchesContrast(link: ContrastLink | undefined, notes: readonly Note[]) {
+  return (
+    !!link &&
+    link.version === 1 &&
+    Array.isArray(link.orderedRuns) &&
+    link.orderedRuns.length === 4 &&
+    notes.length === 4 &&
+    notes.every((note, i) => note.id === link.orderedRuns[i])
+  );
+}
+
+// A narrow, versioned contrast. Neither the browser nor a similarity label
+// supplies the observations. The caller additionally verifies all receipts.
+export function seedContrast(notes: readonly Note[], manifest: string) {
+  const first = notes[0];
+  if (!first || notes.length !== 4 || new Set(notes.map((n) => n.id)).size !== 4) return null;
+  const anchor = first.fields;
+  const stable = ['profile', 'source', 'browser', 'build'] as const;
+  const captured = anchor.seed,
+    clean = notes[1]?.fields.seed;
+  if (
+    !manifest ||
+    !captured ||
+    !clean ||
+    captured === clean ||
+    typeof captured !== 'string' ||
+    typeof clean !== 'string' ||
+    typeof anchor.appChanged !== 'boolean' ||
+    stable.some((k) => typeof anchor[k] !== 'string' || !anchor[k])
+  )
+    return null;
+  const test = (anchor.signature as Record<string, unknown> | null)?.test;
+  if (typeof test !== 'string' || !test) return null;
+  let passed: boolean | undefined;
+  for (const [i, n] of notes.entries()) {
+    const f = n.fields,
+      exit = f.exit as Record<string, unknown> | null,
+      sig = f.signature as Record<string, unknown> | null;
+    const baseline = i % 2 === 0;
+    if (
+      n.kind !== 'experiment' ||
+      n.copy !== first.copy ||
+      n.capture !== first.capture ||
+      n.generation !== first.generation ||
+      n.revision !== first.revision ||
+      f.owner !== n.id ||
+      f.initialEvidence !== manifest ||
+      f.view !== 'test' ||
+      f.isolated !== true ||
+      f.mutableRevision !== n.revision ||
+      f.sourceDirty !== false ||
+      f.appChanged !== anchor.appChanged ||
+      f.startedFrom !== (baseline ? 'captured' : 'clean') ||
+      f.seed !== (baseline ? captured : clean) ||
+      stable.some((k) => f[k] !== anchor[k]) ||
+      exit?.kind !== 'exit' ||
+      sig?.version !== 1 ||
+      sig.test !== test ||
+      sig.baseline !== 'main-text'
+    )
+      return null;
+    const match =
+      f.classification === 'matching-failure' &&
+      f.status === 'failed' &&
+      sig.observed === sig.baseline &&
+      exit.code === 1;
+    const pass = f.classification === 'passed' && f.status === 'passed' && exit.code === 0;
+    if (baseline ? !match : !match && !pass) return null;
+    if (!baseline) {
+      if (passed !== undefined && passed !== pass) return null;
+      passed = pass;
+    }
+  }
+  return passed ? ('supported' as const) : ('contradicted' as const);
+}

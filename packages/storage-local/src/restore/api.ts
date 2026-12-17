@@ -119,7 +119,11 @@ async function preparePlan(
     epoch: s.ring.epoch,
     resourceScope: sha(owner),
     previous: old?.phase ?? null,
-    ...(old?.revision ? { mutation: old.revision, dirty: !!old.dirty } : {}),
+    ...(old?.revision
+      ? { mutation: old.revision, dirty: !!old.dirty }
+      : old?.dirty
+        ? { dirty: true }
+        : {}),
     idleMinutes,
     peakBytes: peak,
     resources: {
@@ -205,7 +209,11 @@ function blocked(error: unknown) {
 export function environments(options: { home: string; provider: Provider }) {
   return restoring(options);
 }
-export function restoring(options: { home: string; provider: Provider }, binding?: Saved['seed']) {
+export function restoring(
+  options: { home: string; provider: Provider },
+  binding?: Saved['seed'],
+  beforeEffect?: (s: Session) => void,
+) {
   const { home, provider } = options;
   let key: Buffer | undefined,
     closed = false;
@@ -273,6 +281,7 @@ export function restoring(options: { home: string; provider: Provider }, binding
         demand(now.digest === plan.digest, 'stale');
         demand(Date.now() >= plan.issued && Date.now() < plan.expires, 'expiry');
         demand(!signal.aborted, 'cancelled');
+        beforeEffect?.(s);
         accept(token.digest);
         const w: Work = old ? structuredClone(old) : freshWork(plan, seed.owner, e!);
         w.operation = plan.operation;

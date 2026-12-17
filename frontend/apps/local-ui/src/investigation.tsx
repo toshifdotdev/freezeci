@@ -1,12 +1,25 @@
 import type { Wire } from '@freezeci/contracts/descriptor';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { destinations } from './foundation';
 import type { Session } from './session';
+import { Exposure } from './exchange';
 import { Layers } from './attempts';
-import { Glyph } from '@freezeci/ui';
+import { Inspector, roles, size, states } from './evidence';
+import { Button, Glyph } from '@freezeci/ui';
 
 type Row = Wire['Investigations']['items'][number];
 type Detail = { record: Wire['Investigation']; parts: Wire['Components'] };
 type Props = {
+  openOperation: (id: string) => void;
+  request: (
+    change:
+      | {
+          kind: 'runner';
+          request: { action: 'finding list'; handle: string; generation: number; revision: number };
+        }
+      | { kind: 'exchange'; attempt: string; mode: 'full' | 'database-only' }
+      | { kind: 'restore'; attempt: string; mode: 'full' | 'database-only' },
+  ) => void;
   api: Session;
   attempt: string;
   items: Row[];
@@ -14,23 +27,9 @@ type Props = {
   onOpen: (attempt: string, source: string) => void;
   onBack: () => void;
   backLabel?: string;
+  openCopies: (() => void) | undefined;
 };
 type Part = Wire['Component'];
-const roles = {
-  image: 'Application image',
-  database: 'Database snapshot',
-  trace: 'Browser trace',
-  log: 'Log',
-  screenshot: 'Screenshot',
-};
-const states = {
-  present: 'Present',
-  missing: 'Missing',
-  omitted: 'Omitted from import',
-  corrupt: 'Wrong size',
-  excluded: 'Excluded by policy',
-  failed: 'Capture failed',
-};
 const statuses = {
   passed: 'Passed',
   failed: 'Failed',
@@ -39,20 +38,12 @@ const statuses = {
   skipped: 'Skipped',
   unknown: 'Unknown',
 };
-const tabs = ['Overview', 'Evidence', 'Attempts'] as const;
+const tabs = ['Overview', 'Evidence', 'Attempts', 'Activity', 'Findings'] as const;
 type Tab = (typeof tabs)[number];
 function stamp(t: number | null) {
   if (t === null) return 'Time unknown';
   const value = new Date(t).toISOString();
   return <time dateTime={value}>{value.slice(0, -1).replace('T', ' ')} UTC</time>;
-}
-function size(part: Part | Wire['Components']['items'][number]) {
-  if (part.bytes === null || part.state !== 'present') return states[part.state];
-  return part.bytes >= 1048576
-    ? (part.bytes / 1048576).toFixed(1) + ' MiB'
-    : part.bytes >= 1024
-      ? (part.bytes / 1024).toFixed(1) + ' KiB'
-      : part.bytes + ' B';
 }
 function label(n: number) {
   return n === 0 ? 'Original' : 'Retry ' + n;
@@ -275,13 +266,575 @@ function Tracks({
     </section>
   );
 }
-export function Investigation({ api, attempt, items, source, onBack, onOpen, backLabel }: Props) {
+function AttemptSheet({
+  data,
+  other,
+  open,
+  checking,
+}: {
+  data: Detail;
+  other: Detail | undefined;
+  open: (id: string) => void;
+  checking: boolean;
+}) {
+  const attempts = other ? [data, other].sort((a, b) => a.record.retry - b.record.retry) : [data];
+  function components({ parts }: Detail) {
+    return (
+      parts.items.filter((part) => part.state === 'present').length + ' of ' + parts.items.length
+    );
+  }
+  function traces({ parts }: Detail) {
+    const trace = parts.items.filter((p) => p.role === 'trace');
+    return trace.length ? trace.map((p) => states[p.state]).join(' · ') : 'Not recorded';
+  }
+  const fields: [string, (d: Detail) => string][] = [
+    [
+      'Detected · UTC',
+      (d) => new Date(d.record.timing.detectedAt).toISOString().replace('T', ' ').slice(0, -1),
+    ],
+    ['Expected status', (d) => statuses[d.record.expected]],
+    ['Observed status', (d) => statuses[d.record.status]],
+    ['Assertion', (d) => d.record.assertion],
+    ['Capture', (d) => d.record.completeness],
+    ['Present by size', components],
+    ['Browser trace', traces],
+    ['Cleanup', (d) => d.record.timing.cleanup],
+    [
+      'Snapshot',
+      (d) =>
+        d.record.timing.snapshotAt === null
+          ? 'Time unknown'
+          : new Date(d.record.timing.snapshotAt).toISOString(),
+    ],
+    ['Source', (d) => d.record.origin + ' · ' + d.record.selection],
+  ];
+  return (
+    <section>
+      <h2>Recorded attempts</h2>
+      {checking && <p role="status">Checking the related attempt…</p>}
+      <table className="attempt-sheet" aria-label="Recorded outcomes">
+        <thead>
+          <tr>
+            <th scope="col">Observation</th>
+            {attempts.map(({ record: r }) => (
+              <th scope="col" key={r.attempt}>
+                {mark(r.status, r.retry)}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {fields.map(([name, get]) => (
+            <tr key={name}>
+              <th scope="row">{name}</th>
+              {attempts.map((a) => (
+                <td
+                  key={a.record.attempt}
+                  data-result={name === 'Observed status' ? a.record.status : undefined}
+                  data-mismatch={name === 'Assertion' && a.record.assertion === 'mismatch'}
+                >
+                  {get(a)}
+                </td>
+              ))}
+            </tr>
+          ))}
+          <tr>
+            <th scope="row">Evidence</th>
+            {attempts.map(({ record: r }) => (
+              <td key={r.attempt}>
+                <button className="jump" type="button" onClick={() => open(r.attempt)}>
+                  {data.record.attempt === r.attempt
+                    ? 'Inspect evidence'
+                    : 'Open ' + label(r.retry).toLowerCase()}
+                </button>
+              </td>
+            ))}
+          </tr>
+        </tbody>
+      </table>
+      <p>
+        {other
+          ? 'Each attempt retains its own evidence. A later result cannot explain the original failure.'
+          : checking
+            ? 'The selected attempt is shown separately.'
+            : 'No unique signed comparison is available for this attempt.'}{' '}
+        Assertion values were not recorded.
+      </p>
+    </section>
+  );
+}
+type Bookmark = { kind: 'event'; id: Fact['id'] } | { kind: 'component'; id: string };
+function sameSource(a: Bookmark, b: Bookmark) {
+  return a.kind === b.kind && a.id === b.id;
+}
+
+function RestoreReview({
+  record,
+  parts,
+  back,
+  submit,
+}: {
+  record: Detail['record'];
+  parts: Detail['parts'];
+  back: () => void;
+  submit: (mode: 'full' | 'database-only') => void;
+}) {
+  const available = (role: 'database' | 'image') =>
+    parts.items.some((item) => item.role === role && item.state === 'present');
+  const database = available('database'),
+    image = available('image');
+  const [mode, choose] = useState<'full' | 'database-only' | null>(null);
+  const ready = database && (mode === 'database-only' || (mode === 'full' && image));
+  const heading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus();
+  }, []);
+  return (
+    <section
+      className="restore-review"
+      aria-label="Review restore"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          back();
+        }
+      }}
+    >
+      <div className="record-line">
+        <h1 ref={heading} tabIndex={-1}>
+          Review restore
+        </h1>
+        <button type="button" className="jump" onClick={back}>
+          Back to investigation
+        </button>
+      </div>
+      <div className="record-line history-meta">
+        <span>
+          {record.project} · {record.test} · {label(record.retry)}
+        </span>
+        <span>This machine · Local only</span>
+      </div>
+      <div className="restore-columns">
+        <div>
+          <fieldset>
+            <legend>What to restore</legend>
+            <div className="restore-modes">
+              <label>
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  value="full"
+                  checked={mode === 'full'}
+                  disabled={!database || !image}
+                  onChange={() => choose('full')}
+                />
+                <span>
+                  App + database
+                  <small>
+                    {image ? 'Run the saved app with PostgreSQL' : 'App image unavailable'}
+                  </small>
+                </span>
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  name="restore-mode"
+                  value="database-only"
+                  checked={mode === 'database-only'}
+                  disabled={!database}
+                  onChange={() => choose('database-only')}
+                />
+                <span>
+                  Database only<small>PostgreSQL without the app</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <h2>Source and destination</h2>
+          <ol className="restore-route">
+            <li>
+              <span>
+                <Glyph name="receipt" />
+              </span>
+              <div>
+                Saved state · Read-only
+                <small>
+                  {stamp(record.timing.snapshotAt)} · {statuses[record.status]}
+                </small>
+              </div>
+            </li>
+            <li>
+              <span>
+                <Glyph name="rail" />
+              </span>
+              <div>
+                {mode === 'full'
+                  ? 'New app and database copy'
+                  : mode === 'database-only'
+                    ? 'New database copy'
+                    : 'New local copy'}
+                <small>Separate plaintext volume · Kept until removed</small>
+              </div>
+            </li>
+          </ol>
+          <p>Existing copies stay unchanged. No browser trace or test rerun.</p>
+        </div>
+        <div>
+          <h2>Local checks</h2>
+          <dl>
+            <dt>Signature</dt>
+            <dd>Verified</dd>
+            <dt>Database file</dt>
+            <dd>{database ? 'Present' : 'Unavailable'}</dd>
+            <dt>App image</dt>
+            <dd>{mode === 'database-only' ? 'Excluded' : image ? 'Present' : 'Unavailable'}</dd>
+            <dt>Network</dt>
+            <dd>Private loopback only</dd>
+            <dt>Peak allowance</dt>
+            <dd>
+              {mode === 'full' ? '1 GiB' : mode === 'database-only' ? '512 MiB' : 'Choose a mode'}
+            </dd>
+          </dl>
+          <p role="status">
+            {!database
+              ? 'A database snapshot is required. Check Evidence for the recorded reason.'
+              : mode === 'full' && !image
+                ? 'The image is unavailable. Select Database only.'
+                : ready
+                  ? 'Requesting review checks the local Docker daemon, disk capacity and decrypted evidence before prompting in the terminal.'
+                  : 'Choose a mode to see the required disk allowance.'}
+          </p>
+          {mode === 'full' && image && (
+            <p>
+              The saved application will run in isolation. Use only a trusted local Docker daemon.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="restore-footer">
+        <p>Compare the reference in your terminal. Only submit after approval.</p>
+        <Button
+          className="action"
+          isDisabled={!ready}
+          onPress={() => {
+            if (ready && mode) submit(mode);
+          }}
+        >
+          Request terminal approval
+        </Button>
+      </div>
+    </section>
+  );
+}
+
+type LocalHistory = Awaited<ReturnType<ReturnType<Session['access']>['attemptActivity']>>;
+function ActivitySheet({
+  data,
+  openOperation,
+  paired,
+  local,
+  select,
+}: {
+  data: Detail;
+  paired: boolean;
+  local: LocalHistory | undefined;
+  openOperation: Props['openOperation'];
+  select: (id: Fact['id']) => void;
+}) {
+  const { record } = data;
+  const events = local?.activity;
+  return (
+    <section className="case-journal">
+      <div className="record-line">
+        <h2>Activity by source</h2>
+        <span>UTC · milliseconds</span>
+      </div>
+      <div className="case-columns">
+        <div>
+          <h3>
+            {record.origin === 'github-actions'
+              ? 'GitHub Actions'
+              : record.origin === 'manual'
+                ? 'Manual capture'
+                : 'Local capture'}{' '}
+            · {label(record.retry)}
+          </h3>
+          <ol className="case-stream">
+            {historyOf(record).map((item) => (
+              <li key={item.id}>
+                <button type="button" className="jump" onClick={() => select(item.id)}>
+                  {item.title}
+                </button>
+                {stamp(item.at)}
+              </li>
+            ))}
+          </ol>
+          <p>Recorded order · {record.timing.order}. Missing timestamps stay unordered.</p>
+        </div>
+        <div>
+          <h3>On this machine</h3>
+          {!paired ? (
+            <p>Pair with this exact attempt to see local operation receipts.</p>
+          ) : !events ? (
+            <p role="status">Checking local history…</p>
+          ) : (
+            <>
+              <p>
+                Request times across this attempt’s copies. Operation status is separate from the
+                test result.
+              </p>
+              {!events.items.length && <p>No operations on record.</p>}
+              <ol className="case-stream">
+                {events.items.map((row) => (
+                  <li key={row.operation}>
+                    <button
+                      type="button"
+                      className="jump"
+                      onClick={() => openOperation(row.operation)}
+                    >
+                      {row.action} · {row.state.replaceAll('-', ' ')} →
+                    </button>
+                    {stamp(row.created)}
+                    {row.receipt && (
+                      <small>
+                        Operation exit {row.receipt.exit} · {row.receipt.result}
+                      </small>
+                    )}
+                  </li>
+                ))}
+              </ol>
+              {events.next && <p>More operations are available in Activity.</p>}
+            </>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+const questions = {
+  database: {
+    label: 'Does the starting database matter?',
+    change: 'Keep the build fixed. Compare the captured snapshot with the clean profile seed.',
+    alternative: 'The same failure on both seeds would weaken this explanation.',
+  },
+  application: {
+    label: 'Does the application build matter?',
+    change: 'Keep the same seed and test source. Review a replacement before comparing builds.',
+    alternative: 'A change to the seed, profile or source could explain the difference.',
+  },
+  repeat: {
+    label: 'Does the outcome vary without a change?',
+    change: 'Request another run separately with identical source, build, profile and seed.',
+    alternative: 'An interruption or missing observation cannot establish variability.',
+  },
+};
+function FindingsSheet({
+  record,
+  linked,
+  paired,
+  local,
+  change,
+  review,
+  openCopies,
+}: {
+  record: Detail['record'];
+  linked: Detail | undefined;
+  paired: boolean;
+  local: LocalHistory | undefined;
+  change: (tab: Tab) => void;
+  review: (copy: Wire['Environments']['items'][number]) => void;
+  openCopies: Props['openCopies'];
+}) {
+  const [question, ask] = useState<keyof typeof questions>('database');
+  const [prediction, predict] = useState('');
+  const [handle, choose] = useState('');
+  const selected = local?.copies?.items.find((x) => x.handle === handle);
+  const check = questions[question];
+  const ready =
+    selected?.reviewRuns &&
+    selected.mode === 'full' &&
+    selected.phase === 'running' &&
+    selected.recovery === 'none' &&
+    !!openCopies;
+  return (
+    <section className="case-journal">
+      <div className="record-line">
+        <h2>What the evidence shows</h2>
+        <span>Attempt {record.retry + 1}</span>
+      </div>
+      <div className="case-observation">
+        <Glyph
+          name={
+            record.status === 'passed' ? 'check' : record.status === 'failed' ? 'cancel' : 'clock'
+          }
+        />
+        <div>
+          <h3>Recorded observation</h3>
+          <p>
+            Expected {statuses[record.expected].toLowerCase()} · observed{' '}
+            {statuses[record.status].toLowerCase()} · assertion {record.assertion}.
+          </p>
+        </div>
+        <button type="button" className="jump" onClick={() => change('Evidence')}>
+          Source evidence
+        </button>
+      </div>
+      <div className="case-observation">
+        <Glyph name="receipt" />
+        <div>
+          <h3>Related result</h3>
+          <p>
+            {linked
+              ? label(linked.record.retry) + ' · ' + statuses[linked.record.status]
+              : 'No verified related result in the current selection.'}
+          </p>
+        </div>
+        <button type="button" className="jump" onClick={() => change('Attempts')}>
+          Attempts
+        </button>
+      </div>
+      <div className="case-observation">
+        <Glyph name="info" />
+        <div>
+          <h3>Cause</h3>
+          <p>A retry or similar failure alone cannot establish why this happened.</p>
+        </div>
+        <span>Unresolved</span>
+      </div>
+      <div className="case-columns">
+        <div>
+          <h3>Finding history</h3>
+          {!paired ? (
+            <p>Pair with this attempt to review its local experiments.</p>
+          ) : !local ? (
+            <p role="status">Checking the selected attempt…</p>
+          ) : !local.copies ? (
+            <p>Working-copy access is disabled in this session.</p>
+          ) : !local.copies.items.length ? (
+            <p>No working copies for this capture.</p>
+          ) : (
+            <>
+              <label>
+                Source copy
+                <select
+                  value={selected?.handle ?? ''}
+                  onChange={(e) => choose(e.currentTarget.value)}
+                >
+                  <option value="">Choose a copy</option>
+                  {local.copies.items.map((row) => (
+                    <option key={row.handle} value={row.handle}>
+                      Copy {row.number} · Gen {row.generation} · Rev {row.revision}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {handle && !selected && (
+                <p role="status">The copy changed. Check the new revision before continuing.</p>
+              )}
+              {selected && !ready && (
+                <p>
+                  {selected.reviewRuns
+                    ? 'A running full copy with no outstanding recovery is required.'
+                    : 'Enable --review-runs in a new paired session.'}
+                </p>
+              )}
+              <p>
+                Each read requires terminal approval. Open the receipt to compare runs and review
+                linked findings.
+              </p>
+              <Button
+                className="quiet-action"
+                isDisabled={!ready}
+                onPress={() => {
+                  if (selected && ready) review(selected);
+                }}
+              >
+                Review history access
+              </Button>
+            </>
+          )}
+          {paired && openCopies && (
+            <button className="jump" type="button" onClick={openCopies}>
+              Working copies →
+            </button>
+          )}
+        </div>
+        <div>
+          <h3>Experiment scratchpad</h3>
+          <p>Temporary · clears when leaving Findings. No steps run automatically.</p>
+          <label>
+            Question
+            <select
+              value={question}
+              onChange={(event) => {
+                ask(event.currentTarget.value as keyof typeof questions);
+                predict('');
+              }}
+            >
+              {Object.entries(questions).map(([key, value]) => (
+                <option key={key} value={key}>
+                  {value.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p>
+            Baseline · {label(record.retry)} · {record.status}
+          </p>
+          <p>{check.change}</p>
+          <label>
+            Prediction
+            <select value={prediction} onChange={(e) => predict(e.currentTarget.value)}>
+              <option value="">Choose an expected observation</option>
+              <option value="same">Matching failure</option>
+              <option value="different">Different failure</option>
+              <option value="pass">Passing result</option>
+            </select>
+          </label>
+          {prediction && (
+            <p>{check.alternative} An inconclusive result leaves the question open.</p>
+          )}
+          <p>
+            Checkpoint, edit and rerun requests need separate approval. Captured and clean reruns
+            both exclude edited rows.
+          </p>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+export function Investigation({
+  request,
+  openOperation,
+  api,
+  attempt,
+  items,
+  source,
+  onBack,
+  onOpen,
+  backLabel,
+  openCopies,
+}: Props) {
   const [data, display] = useState<Detail>();
+  const [local, setLocal] = useState<LocalHistory>();
+  const [restoring, review] = useState(false);
+  const restoreButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
   const [tab, select] = useState<Tab>('Overview');
   const [failed, fail] = useState(false);
   const [focus, toggle] = useState(false);
+  const [marks, setMarks] = useState<Bookmark[]>([]);
+  const marked = (mark: Bookmark) => marks.some((saved) => sameSource(saved, mark));
+  const update = (mark: Bookmark) =>
+    setMarks((prior) =>
+      prior.some((saved) => sameSource(saved, mark))
+        ? prior.filter((saved) => !sameSource(saved, mark))
+        : [...prior, mark],
+    );
   const [index, choose] = useState(0);
   const [selected, point] = useState<Fact['id']>('detectedAt');
+  const eventMark: Bookmark = { kind: 'event', id: selected };
   function pick(id: Fact['id']) {
     point(id);
     if (id === 'detectedAt') return;
@@ -293,15 +846,45 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
     if (role === 'database') point('snapshotAt');
     choose(i);
   }
+  const observed = useRef<string | undefined>(undefined);
   const [part, show] = useState<Part>();
   const [other, compare] = useState<Detail>();
   const [version, retry] = useState(0);
   const expires = useRef<number | undefined>(undefined);
   const root = useRef<HTMLElement>(null);
   const current = items.find((row) => row.attempt === attempt);
+  const enrolled = current?.pairedCapture === true;
   const paired = items.find((row) => row.attempt === source && row.related?.attempt === attempt);
-  const related = current ? current.related : paired;
+  const related = current
+    ? current.relationship === 'linked'
+      ? current.related
+      : null
+    : paired?.relationship === 'linked'
+      ? paired
+      : null;
   const peer = related?.attempt;
+  function locate(path: string) {
+    try {
+      if (location.pathname !== path) window.history.replaceState(null, '', path);
+      return true;
+    } catch {
+      api.end('Navigation unavailable. Pair again from the terminal.');
+      return false;
+    }
+  }
+  useLayoutEffect(() => {
+    locate(
+      restoring && data?.record.reviewRestore
+        ? destinations.C06
+        : tab === 'Evidence'
+          ? destinations.C05
+          : destinations.C04,
+    );
+    if (!restoring && returning.current) {
+      returning.current = false;
+      restoreButton.current?.focus();
+    }
+  }, [tab, restoring, data?.record.reviewRestore]);
   useLayoutEffect(() => {
     root.current?.querySelector('h1')?.focus();
   }, [attempt]);
@@ -318,6 +901,10 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
       clearTimeout(timer);
       clearTimeout(deadline);
       expires.current = undefined;
+      observed.current = undefined;
+      review(false);
+      setMarks([]);
+      setLocal(undefined);
       display(undefined);
       show(undefined);
       compare(undefined);
@@ -331,13 +918,48 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
         const result = await host.inspect(attempt);
         if (!live) return;
         const { parts, record } = result;
+        // Capture identity and component order are immutable for this selection.
+        // Never carry a cursor into a substituted record or a recycled handle.
+        const identity = JSON.stringify([
+          record.manifest,
+          parts.items.map((row) => [row.component, row.role]),
+        ]);
+        if (observed.current !== undefined && observed.current !== identity) return stop();
         const entry = parts.items[index];
+        if (!entry) return stop();
         const projected =
-          entry && tab === 'Evidence'
+          tab === 'Evidence'
             ? await host.component(attempt, record.manifest, entry.component)
             : undefined;
         if (!live) return;
-        const linked = peer && tab === 'Attempts' ? await host.inspect(peer) : undefined;
+        if (
+          projected &&
+          (projected.component !== entry.component ||
+            projected.role !== entry.role ||
+            projected.state !== entry.state ||
+            projected.reason !== entry.reason ||
+            projected.sha256 !== entry.sha256 ||
+            projected.bytes !== entry.bytes ||
+            projected.requiredFor !== entry.requiredFor)
+        )
+          return stop();
+        const linked =
+          peer && (tab === 'Attempts' || tab === 'Findings') ? await host.inspect(peer) : undefined;
+        if (!live) return;
+        if (
+          linked &&
+          (linked.record.test !== record.test ||
+            linked.record.attempt !== peer ||
+            !related ||
+            linked.record.status !== related.status ||
+            linked.record.retry !== related.retry ||
+            (linked.record.retry === 0) === (record.retry === 0))
+        )
+          return stop();
+        const local =
+          enrolled && (tab === 'Activity' || tab === 'Findings')
+            ? await host.attemptActivity(attempt, tab === 'Activity')
+            : undefined;
         if (!live) return;
         const age = performance.now() - started;
         if (age >= 14500) {
@@ -346,6 +968,8 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
         }
         clearTimeout(deadline);
         expires.current = started + 14500;
+        observed.current = identity;
+        setLocal(local);
         display(result);
         compare(linked);
         show(projected);
@@ -362,6 +986,7 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
       }
     }
     show(undefined);
+    setLocal(undefined);
     compare(undefined);
     fail(false);
     void Promise.resolve().then(load);
@@ -370,17 +995,67 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
       clearTimeout(deadline);
       clearTimeout(timer);
     };
-  }, [api, attempt, index, peer, tab, version]);
+  }, [api, attempt, index, enrolled, peer, related?.status, related?.retry, tab, version]);
   function change(k: Tab) {
     select(k);
     root.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[tabs.indexOf(k)]?.focus();
   }
+  function revisit(saved: Bookmark) {
+    if (!data) return;
+    if (saved.kind === 'event') {
+      pick(saved.id);
+      change('Overview');
+    } else {
+      const cursor = data.parts.items.findIndex((x) => x.component === saved.id);
+      if (cursor === -1) return;
+      layer(cursor);
+      change('Evidence');
+    }
+    // Clear the preview synchronously, even on a second visit to the same source.
+    // The next read checks the original signed identity and opaque handles.
+    display(undefined);
+    show(undefined);
+    compare(undefined);
+    retry((v) => v + 1);
+  }
   const record = data?.record;
+  if (restoring && data && data.record.reviewRestore && current?.pairedCapture && openCopies)
+    return (
+      <section className="investigation" ref={root}>
+        <RestoreReview
+          record={data.record}
+          parts={data.parts}
+          back={() => {
+            returning.current = true;
+            review(false);
+          }}
+          submit={(mode) => {
+            if (
+              expires.current !== undefined &&
+              performance.now() < expires.current &&
+              api.alive(data.record.epoch)
+            )
+              request({ kind: 'restore', attempt, mode });
+            else {
+              review(false);
+              display(undefined);
+              retry((n) => n + 1);
+            }
+          }}
+        />
+      </section>
+    );
   const keys = current;
   const opening = record ? label(record.retry) : 'Attempt';
   return (
     <section ref={root} className="investigation" data-focus={focus} aria-label="Investigation">
-      <button type="button" className="jump" onClick={onBack}>
+      <button
+        type="button"
+        className="jump"
+        onClick={() => {
+          if (locate(backLabel ? destinations.C02 : destinations.C03)) onBack();
+        }}
+      >
         ← {backLabel ?? 'Investigations'}
       </button>
       <div className="record-line">
@@ -400,6 +1075,8 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
         <span>
           {opening}
           {keys?.pullRequest ? ' · PR ' + keys.pullRequest : ''}
+          {record && <span> · {record.project}</span>}
+          {keys?.run && <span> · Run {keys.run}</span>}
           {keys?.revision && <code> · {keys.revision.slice(0, 8)}</code>} · Read-only
         </span>
         {record && stamp(record.created)}
@@ -452,6 +1129,32 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
           </button>
         )}
       </div>
+      {marks.length > 0 && data && (
+        <details className="source-marks">
+          <summary>Bookmarks · {marks.length}</summary>
+          <p>Available while this investigation is open. Each visit rechecks the signed source.</p>
+          {marks.map((saved) => {
+            const position = data.parts.items.findIndex((item) => item.component === saved.id);
+            const item = data.parts.items[position];
+            const title =
+              saved.kind === 'event'
+                ? historyOf(data.record).find((event) => event.id === saved.id)?.title
+                : item
+                  ? roles[item.role] + ' · Component ' + (position + 1)
+                  : undefined;
+            return title ? (
+              <button
+                type="button"
+                className="jump"
+                onClick={() => revisit(saved)}
+                key={saved.kind + saved.id}
+              >
+                {title}
+              </button>
+            ) : null;
+          })}
+        </details>
+      )}
       <div role="tabpanel" tabIndex={0} id="investigation-section" aria-labelledby={'show-' + tab}>
         {failed ? (
           <div role="alert">
@@ -459,77 +1162,112 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
               These details could not be verified. Check the project and refresh history if the
               selection has expired.
             </p>
-            <button type="button" className="jump" onClick={() => retry(version + 1)}>
+            <button
+              type="button"
+              className="jump"
+              onClick={() => {
+                choose(0);
+                point('detectedAt');
+                select('Overview');
+                retry(version + 1);
+              }}
+            >
               Check again
             </button>
           </div>
         ) : !record || !data ? (
           <p role="status">Checking the signed manifest…</p>
+        ) : tab === 'Activity' ? (
+          <ActivitySheet
+            openOperation={(id) => {
+              if (
+                enrolled &&
+                local?.attempt === attempt &&
+                expires.current &&
+                performance.now() < expires.current &&
+                local.activity?.items.some((row) => row.operation === id) &&
+                api.alive(data.record.epoch)
+              )
+                openOperation(id);
+            }}
+            data={data}
+            paired={enrolled}
+            local={local}
+            select={(id) => {
+              pick(id);
+              change('Overview');
+            }}
+          />
+        ) : tab === 'Findings' ? (
+          <FindingsSheet
+            record={record}
+            linked={other}
+            paired={enrolled}
+            local={local}
+            change={change}
+            openCopies={openCopies}
+            review={(copy) => {
+              if (
+                !enrolled ||
+                !expires.current ||
+                performance.now() >= expires.current ||
+                local?.attempt !== attempt ||
+                !local.copies?.items.includes(copy)
+              )
+                return;
+              request({
+                kind: 'runner',
+                request: {
+                  action: 'finding list',
+                  handle: copy.handle,
+                  generation: copy.generation,
+                  revision: copy.revision,
+                },
+              });
+            }}
+          />
         ) : tab === 'Attempts' ? (
-          <section>
-            <h2>Linked attempts</h2>
-            <div className="compare-attempts">
-              {[data, other]
-                .filter((item): item is Detail => !!item)
-                .sort((a, b) => a.record.retry - b.record.retry)
-                .map(({ record: r, parts }) => (
-                  <div key={r.attempt}>
-                    <h3>{mark(r.status, r.retry)}</h3>
-                    <dl>
-                      <dt>Detected</dt>
-                      <dd>{stamp(r.timing.detectedAt)}</dd>
-                      <dt>Expected</dt>
-                      <dd>{statuses[r.expected]}</dd>
-                      <dt>Observed</dt>
-                      <dd>{statuses[r.status]}</dd>
-                      <dt>Assertion</dt>
-                      <dd>{r.assertion}</dd>
-                      <dt>Present by size</dt>
-                      <dd>
-                        {parts.items.filter((item) => item.state === 'present').length} of{' '}
-                        {parts.items.length}
-                      </dd>
-                      <dt>Cleanup</dt>
-                      <dd>{r.timing.cleanup}</dd>
-                    </dl>
-                    <button
-                      type="button"
-                      className="jump"
-                      onClick={() =>
-                        r.attempt === attempt ? change('Evidence') : onOpen(r.attempt, attempt)
-                      }
-                    >
-                      {r.attempt === attempt
-                        ? 'Inspect evidence'
-                        : 'Open ' + label(r.retry).toLowerCase()}
-                    </button>
-                  </div>
-                ))}
-            </div>
-            <p>
-              {other
-                ? 'Each attempt retains its own evidence. A later result cannot explain the original failure.'
-                : 'No unique signed comparison is available for this attempt.'}
-            </p>
-          </section>
+          <AttemptSheet
+            data={data}
+            other={other}
+            checking={!!peer && !other}
+            open={(id) => (id === attempt ? change('Evidence') : onOpen(id, attempt))}
+          />
+        ) : tab === 'Evidence' ? (
+          <Inspector
+            record={record}
+            items={data.parts.items}
+            part={part}
+            index={index}
+            pick={layer}
+            marked={marked({ kind: 'component', id: data.parts.items[index]!.component })}
+            toggleMark={() => update({ kind: 'component', id: data.parts.items[index]!.component })}
+            compare={peer ? () => change('Attempts') : undefined}
+          />
         ) : (
           <>
-            {tab === 'Overview' && !focus && <Tracks data={data} selected={selected} pick={pick} />}
+            {!focus && <Tracks data={data} selected={selected} pick={pick} />}
             <div className="case-columns" data-tab={tab}>
-              {tab === 'Overview' && (
-                <div>
-                  <h2>{record.assertion === 'mismatch' ? 'Assertion mismatch' : 'Test outcome'}</h2>
-                  <dl className="assertion">
-                    <dt>Expected</dt>
-                    <dd>{statuses[record.expected]}</dd>
-                    <dt>Observed</dt>
-                    <dd data-result={record.status}>{statuses[record.status]}</dd>
-                  </dl>
-                  <p>Test status from the signed manifest. Assertion values were not recorded.</p>
-                  <Events record={record} selected={selected} pick={pick} />
-                </div>
-              )}
-              {(tab !== 'Overview' || !focus) && (
+              <div>
+                <h2>{record.assertion === 'mismatch' ? 'Assertion mismatch' : 'Test outcome'}</h2>
+                <dl className="assertion">
+                  <dt>Expected</dt>
+                  <dd>{statuses[record.expected]}</dd>
+                  <dt>Observed</dt>
+                  <dd data-result={record.status}>{statuses[record.status]}</dd>
+                </dl>
+                <p>Test status from the signed manifest. Assertion values were not recorded.</p>
+                <Events record={record} selected={selected} pick={pick} />
+                <button
+                  className="jump"
+                  type="button"
+                  aria-pressed={marked(eventMark)}
+                  onClick={() => update(eventMark)}
+                >
+                  {marked(eventMark) ? 'Remove event bookmark' : 'Bookmark event'}
+                </button>
+              </div>
+              {!focus && (
                 <div className="component-list">
                   <h2>Captured components</h2>
                   <Layers items={data.parts.items} index={index} choose={layer} />
@@ -551,7 +1289,7 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
                       aria-pressed={index === i}
                       onClick={() => {
                         layer(i);
-                        if (tab !== 'Evidence') change('Evidence');
+                        change('Evidence');
                       }}
                     >
                       <span>{roles[item.role]}</span>
@@ -565,67 +1303,56 @@ export function Investigation({ api, attempt, items, source, onBack, onOpen, bac
                     File checks here cover presence and size. Content integrity requires separate
                     verification.
                   </p>
-                  {tab === 'Overview' ? (
-                    <button type="button" className="jump" onClick={() => change('Evidence')}>
-                      Inspect evidence →
-                    </button>
-                  ) : (
-                    <details>
-                      <summary>Manifest and signer</summary>
-                      <dl>
-                        <dt>Source</dt>
-                        <dd>
-                          {record.origin} · {record.selection}
-                        </dd>
-                        <dt>Manifest SHA-256</dt>
-                        <dd>
-                          <code>{record.manifest}</code>
-                        </dd>
-                        <dt>Signing key ID</dt>
-                        <dd>
-                          <code>{record.signer}</code>
-                        </dd>
-                        <dt>Retention</dt>
-                        <dd>
-                          {record.pinned ? 'Pinned' : 'Review due'} · {stamp(record.reviewAt)}
-                        </dd>
-                      </dl>
-                    </details>
+                  <button type="button" className="jump" onClick={() => change('Evidence')}>
+                    Inspect evidence →
+                  </button>
+                  <Exposure
+                    key={record.attempt + record.manifest}
+                    record={record}
+                    review={
+                      enrolled
+                        ? (mode) => {
+                            if (
+                              record.reviewExport === mode &&
+                              expires.current !== undefined &&
+                              performance.now() < expires.current &&
+                              api.alive(record.epoch)
+                            )
+                              request({ kind: 'exchange', attempt, mode });
+                          }
+                        : undefined
+                    }
+                    items={data.parts.items}
+                  />
+                  {!current && (
+                    <p>
+                      To see available restore, activity and findings controls, return to
+                      Investigations, clear filters and open this attempt directly.
+                    </p>
                   )}
-                </div>
-              )}
-              {tab === 'Evidence' && part && (
-                <div>
-                  <h2>{roles[part.role]}</h2>
-                  <dl>
-                    <dt>Availability</dt>
-                    <dd>
-                      {states[part.state]}
-                      {part.reason && ' · ' + part.reason}
-                    </dd>
-                    <dt>Required for</dt>
-                    <dd>
-                      {part.requiredFor === 'both'
-                        ? 'Both restore modes'
-                        : part.requiredFor === 'full'
-                          ? 'Full restore'
-                          : 'Optional'}
-                    </dd>
-                    <dt>Recorded size</dt>
-                    <dd>
-                      {part.bytes === null ? 'Unknown' : part.bytes.toLocaleString() + ' bytes'}
-                    </dd>
-                    <dt>SHA-256</dt>
-                    <dd>
-                      <code>{part.sha256 ?? 'Not recorded'}</code>
-                    </dd>
-                    <dt>Checked</dt>
-                    <dd>{stamp(part.checkedAt)}</dd>
-                  </dl>
-                  <p>
-                    Original evidence stays read-only. These details contain no component contents
-                    or database rows.
-                  </p>
+                  {current?.pairedCapture && openCopies && (
+                    <div className="originals">
+                      <h2>Local copies</h2>
+                      <p>
+                        Review the separate working copies recorded for this attempt. The capture
+                        stays read-only.
+                      </p>
+                      {record.reviewRestore && (
+                        <div className="action-rail">
+                          <Button
+                            ref={restoreButton}
+                            className="action"
+                            onPress={() => review(true)}
+                          >
+                            Review restore
+                          </Button>
+                        </div>
+                      )}
+                      <button className="jump" type="button" onClick={openCopies}>
+                        View working copies →
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

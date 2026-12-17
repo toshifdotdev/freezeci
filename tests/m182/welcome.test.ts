@@ -26,6 +26,7 @@ it('starts without credentials or a project and keeps setup separate from librar
     project: 'start',
     reason: 'setup',
     history: false,
+    workingCopies: false,
   });
   const tab = gate();
   await expect(service.discover!(tab, { source: 'workspace' })).rejects.toMatchObject({
@@ -82,6 +83,23 @@ it('reads only bounded static declarations, rejects substitution and never expos
   try {
     const initial = await host.discover!(tab, { source: 'workspace' });
     expect(initial).toMatchObject({ name: 'checkout', config: 'absent', supported: true });
+    const draft = {
+      handle: initial.handle,
+      selector: 'submit-order',
+      ci: 'disabled',
+      trace: 'excluded',
+      days: 3,
+      limit: 240000000,
+      timeout: 10000,
+      retry: false,
+    } as const;
+    await expect(host.configuration!(gate(), draft)).rejects.toMatchObject({ status: 404 });
+    expect(await host.configuration!(tab, draft)).toMatchObject({
+      effect: 'create',
+      days: 3,
+      selector: 'submit-order',
+    });
+    expect(() => readFileSync(cfg)).toThrow();
     const original = readFileSync('docs/examples/checkout.yaml', 'utf8');
     writeFileSync(cfg, original);
     await expect(host.discover!(tab, { handle: initial.handle })).rejects.toMatchObject({
@@ -99,6 +117,15 @@ it('reads only bounded static declarations, rejects substitution and never expos
       /credential|never-run|test-db-reader|freezeci\.yaml/,
     );
     expect(await host.discover!(tab, { handle: details.handle })).toEqual(details);
+    const patch = { ...draft, handle: details.handle, selector: null };
+    const review = await host.configuration!(tab, patch);
+    expect(review.days).toBe(3);
+    expect(JSON.stringify(review)).not.toMatch(
+      /never-run|credential|test-db-reader|freezeci\.yaml/,
+    );
+    await expect(host.configuration!(tab, { ...patch, days: 8 })).rejects.toMatchObject({
+      status: 422,
+    });
     expect(readFileSync(cfg, 'utf8')).toBe(original);
     writeFileSync(
       cfg,
@@ -107,6 +134,10 @@ it('reads only bounded static declarations, rejects substitution and never expos
         .replace('  unpinnedDays: 7\n', '')
         .replace('  mocks: []', '  mocks: [mailer]'),
     );
+    const custom = await host.discover!(tab, { source: 'workspace' });
+    expect(await host.configuration!(tab, { ...patch, handle: custom.handle })).toMatchObject({
+      effect: 'patch',
+    });
     const defaults = await host.discover!(tab, { source: 'workspace' });
     expect(defaults.policy).toMatchObject({
       days: 7,

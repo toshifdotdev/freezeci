@@ -546,6 +546,30 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert(!(await metrics(page)).overflow);
       await action('Clear search').click();
       await expect(settingsSearch).toBeFocused();
+      if (width === 1440) {
+        const portable = page.locator('.portable-view');
+        await portable.locator('summary').click();
+        const code = portable.getByRole('textbox');
+        for (const invalid of [
+          'FC2/Frost/Compact/100/System',
+          'FC1/Frost/Compact/100/System/admin',
+          'FC1/Frost/Compact/101/System',
+        ]) {
+          await code.fill(invalid);
+          await action('Preview display code').click();
+          await expect(code).toHaveValue('');
+          await expect(portable).toContainText('Invalid display code');
+          await expect(compact).not.toBeChecked();
+        }
+        await code.fill('FC1/Frost/Compact/100/Reduced');
+        await action('Preview display code').click();
+        await expect(compact).toBeChecked();
+        await expect(action('Save appearance')).toBeDisabled();
+        await action('Discard changes').click();
+        await expect(compact).not.toBeChecked();
+        if (await portable.locator('input').isVisible()) await portable.locator('summary').click();
+        await settingsSearch.focus();
+      }
       await page.getByText('Compact', { exact: true }).click();
       // Compare computed styles in the actual export. The isolated React
       // harness exercises the draft and keyboard state without application CSS.
@@ -901,6 +925,15 @@ async function firstRun(browser: Browser, root?: string) {
     await input.fill(host.issue());
     await input.press('Enter');
     const local = page.getByRole('button', { name: /Review a local project/ });
+    const adoption = page.locator('.welcome .exchange-panel');
+    await adoption.locator('summary').click();
+    await adoption.getByRole('button', { name: '2 · Review' }).click();
+    await expect(adoption).toContainText('freezeci exchange adopt');
+    await adoption.getByRole('button', { name: '3 · Outcome' }).click();
+    await adoption.getByRole('combobox').selectOption('interrupted');
+    await expect(adoption).toContainText('freezeci storage recover OPERATION');
+    await expect(adoption.locator('input')).toHaveCount(0);
+    await adoption.locator('summary').click();
     if (root) {
       await local.click();
       await expect(page.getByRole('heading', { name: 'checkout', exact: true })).toBeFocused();
@@ -969,7 +1002,102 @@ async function firstRun(browser: Browser, root?: string) {
 async function historyRoute(browser: Browser) {
   const fixture = sample();
   const current = await fixture.api.check();
-  fixture.api.check = async () => ({ ...current, history: true });
+  fixture.api.check = async () => ({ ...current, history: true, workingCopies: true });
+  const anchor = randomUUID();
+  const localCopy = randomUUID();
+  let stored = 6000000000;
+  fixture.api.storage = async () => ({
+    images: 4000000000,
+    databases: 2000000000,
+    logical: stored,
+    uniquePayload: stored,
+    deduplicationSavings: 0,
+    physical: stored,
+    reserved: 100000000,
+    capacity: 10000000000,
+    minimumFree: 536870912,
+    recoveryHeadroom: 4194304,
+    available: 9900000000 - stored,
+    diskFree: 20000000000,
+    workingVolumesLastObserved: 0,
+    checkpoints: 0,
+    pinned: 0,
+    staged: 0,
+    quarantined: 0,
+    pendingDeletion: 0,
+    backup: 0,
+    totalLibrary: stored,
+    externalStaging: 0,
+    residualFiles: 0,
+    missingOrWrongLength: 0,
+    transferReservations: 0,
+    retentionDays: 7,
+    warningPercent: 80,
+    criticalPercent: 95,
+  });
+  let running = false,
+    listed = true;
+  const restorePoint = randomUUID();
+  fixture.api.checkpoints = async () => ({
+    compareRows: false,
+    more: false,
+    items: listed
+      ? [
+          {
+            id: restorePoint,
+            number: 1,
+            label: 'before-edit',
+            generation: 2,
+            revision: 1,
+            created: 1,
+            bytes: 4096,
+            mode: 'database-only',
+            replacement: false,
+            parent: null,
+            ancestor: false,
+            dependents: 0,
+          },
+        ]
+      : [],
+  });
+  fixture.api.environments = async () => ({
+    capture: anchor,
+    checkpoints: true,
+    more: false,
+    items: [
+      {
+        copy: localCopy,
+        generation: 2,
+        revision: 1,
+        number: 1,
+        mode: 'database-only',
+        phase: running ? 'running' : 'stopped',
+        recovery: 'none',
+        lastActive: 1,
+        verified: false,
+        modified: true,
+        verifiedAt: null,
+        diskBytes: 4194304,
+        edits: 1,
+        replacement: false,
+        editDatabase: false,
+        lastEdit: null,
+        reviewDatabase: false,
+        reviewFacts: false,
+        origin: 'original',
+        fromGeneration: null,
+        lastAction: 'restore',
+        outcome: 'complete',
+        verification: { passed: 3, failed: 0, skipped: 1 },
+        reviewRuns: false,
+        reviewLogs: false,
+        reviewApplication: false,
+        prepared: null,
+        controls: running ? ['env stop'] : ['env resume', 'env remove'],
+        idleMinutes: 0,
+      },
+    ],
+  });
   const native = randomUUID(),
     project = randomUUID(),
     investigation = randomUUID(),
@@ -980,9 +1108,9 @@ async function historyRoute(browser: Browser) {
     views: [],
     collections: [{ name: 'Checkout review', size: 1 }],
   });
-  const anchor = randomUUID();
   let showAnchor = false;
   fixture.api.pairedCapture = (capture) => capture === anchor;
+  fixture.api.canRestore = (capture) => capture === anchor;
   const filters: string[] = [];
   fixture.api.search = async (_gate, _epoch, _revision, query) => {
     if (query.collection) filters.push(query.collection.name);
@@ -1035,7 +1163,7 @@ async function historyRoute(browser: Browser) {
     sha256: 'f'.repeat(64),
   } as const;
   fixture.api.inspect = async (_gate, _revision, id) => {
-    assert.equal(id, native);
+    assert.equal(id, showAnchor ? anchor : native);
     return {
       timing: {
         detectedAt: 1,
@@ -1052,8 +1180,8 @@ async function historyRoute(browser: Browser) {
       },
       status: 'failed',
       test: 'checkout-confirms',
-      origin: 'github-actions',
-      selection: 'database-only',
+      origin: showAnchor ? 'local' : 'github-actions',
+      selection: showAnchor ? 'original' : 'database-only',
       retry: 0,
       expected: 'passed',
       assertion: 'mismatch',
@@ -1062,7 +1190,7 @@ async function historyRoute(browser: Browser) {
       reviewAt: 3,
       completeness: 'complete',
       pinned: false,
-      manifest: 'c'.repeat(64),
+      manifest: (showAnchor ? 'e' : 'c').repeat(64),
       signer: 'd'.repeat(64),
       components: [
         entry,
@@ -1115,6 +1243,14 @@ async function historyRoute(browser: Browser) {
     await expect(page.locator('.investigation .component-list')).toContainText(
       'Signature verified',
     );
+    assert.equal(page.url(), host.origin + '/investigation/');
+    const exposure = page.locator('.investigation .exchange-panel');
+    await exposure.locator('summary').click();
+    await expect(exposure).toContainText('Application image bytes stay behind');
+    await exposure.getByRole('radio', { name: 'Outcome log' }).check();
+    await expect(exposure).toContainText('No original objects');
+    await expect(exposure.getByRole('button', { name: 'Review terminal steps' })).toHaveCount(0);
+    await exposure.locator('summary').click();
     const events = page.locator('.history-events');
     await expect(events.getByRole('heading', { name: 'Order unknown' })).toBeVisible();
     const tracks = page.locator('.capture-tracks');
@@ -1126,6 +1262,8 @@ async function historyRoute(browser: Browser) {
     await expect(events.locator('[aria-live]')).toContainText('Time unknown');
     await events.getByRole('button', { name: /Snapshot/ }).click();
     await expect(page.locator('.layer-stack [aria-pressed="true"]')).toContainText('Database');
+    await expect(page.getByRole('button', { name: 'View working copies →' })).toHaveCount(0);
+    await click('Bookmark event');
     await page.locator('.open-commands').click();
     const commands = page.getByRole('dialog', { name: 'Commands' });
     await expect(commands).toBeVisible();
@@ -1142,11 +1280,69 @@ async function historyRoute(browser: Browser) {
     await expect(
       page.getByRole('heading', { name: 'Application image', exact: true }),
     ).toBeVisible();
+    assert.equal(page.url(), host.origin + '/evidence/');
+    const inspector = page.getByRole('region', { name: 'Evidence inspector' });
+    const read = inspector.locator('.reader');
+    const divider = inspector.getByRole('separator', { name: 'Components width' });
+    await expect(read).toContainText('Omitted from import');
+    await click('Bookmark component');
+    const marks = page.locator('.source-marks');
+    await expect(marks.locator('summary')).toContainText('Bookmarks · 2');
+    await marks.locator('summary').click();
+    await marks.getByRole('button', { name: 'Snapshot' }).click();
+    await expect(events.locator('[aria-pressed="true"]')).toContainText('Snapshot');
+    await marks.locator('summary').click();
+    await marks.getByRole('button', { name: /Application image/ }).click();
+    await expect(read).toContainText('Omitted from import');
+    await click('Remove bookmark');
+    await divider.press('ArrowRight');
+    await expect(divider).toHaveAttribute('aria-valuenow', '40');
+    await divider.press('Enter');
+    await expect(divider).toHaveAttribute('aria-valuenow', '35');
+    await read.getByRole('button', { name: /Recorded SHA-256/ }).click();
+    await click('JSON');
+    await expect(read.locator('[data-current="true"]')).toContainText('recordedSHA256');
+    const projection = JSON.parse(await read.locator('pre').innerText());
+    assert.deepEqual(Object.keys(projection), [
+      'component',
+      'availability',
+      'requiredFor',
+      'recordedBytes',
+      'attempt',
+      'recordedSHA256',
+    ]);
+    assert.equal(projection.component, 'Application image');
+    await click('Properties');
+    await expect(read).toContainText('Not verified');
+    await click('Fields');
+    await click('Layers');
+    await inspector.locator('.layer-stack button').filter({ hasText: 'Database' }).click();
+    await expect(read).toContainText('Size alone cannot confirm integrity');
+    await click('Focus reader');
+    await expect(read.locator('h2')).toBeFocused();
+    await click('Next →');
+    await expect(read.locator('h2')).toHaveText('Assertion');
+    await click('Next →');
+    await expect(read.locator('h2')).toHaveText('Manifest summary');
+    await click('← Previous');
+    await page.keyboard.press('Escape');
+    await expect(inspector.getByRole('button', { name: 'Focus reader' })).toBeFocused();
     await page.setViewportSize({ width: 390, height: 844 });
+    await click('← Components');
+    const selectedSource = inspector.locator('.source-tree [aria-pressed="true"]');
+    await expect(selectedSource).toBeFocused();
+    await selectedSource.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    await expect(read.locator('h2')).toHaveText('Manifest summary');
+    await page.keyboard.press('Escape');
+    await expect(selectedSource).toBeFocused();
+    await inspector.locator('.source-tree button').filter({ hasText: 'Application image' }).click();
+    await expect(read).toContainText('Omitted from import');
     assert(!(await metrics(page)).overflow);
     await checkAxe(page);
     await clean(page);
     await click('← Recent failures');
+    assert.equal(page.url(), host.origin + '/overview/');
     await page
       .locator('.recent')
       .getByRole('button', { name: /All investigations/ })
@@ -1225,6 +1421,152 @@ async function historyRoute(browser: Browser) {
     await field.fill(host.issue());
     await field.press('Enter');
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+    running = true;
+    await click('Environments');
+    await page.getByRole('button', { name: /^Checkpoints .*Copy 01/ }).click();
+    await click('Reset selected copy');
+    const review = page.locator('.checkpoint-review');
+    await review.getByRole('radio').last().check();
+    await review.getByRole('checkbox').check();
+    await expect(review.getByRole('button', { name: 'Request terminal approval' })).toBeEnabled();
+    listed = false;
+    await expect(review).toHaveCount(0, { timeout: 15000 });
+    await click('Duplicate copy');
+    await expect(review).toBeVisible();
+    running = false;
+    await expect(review).toHaveCount(0, { timeout: 15000 });
+    assert.equal(fixture.requests.length, 0);
+    await click('Back to copies');
+    await expect(page.locator('.copy-row')).toContainText('Copy 01');
+    assert.equal(page.url(), host.origin + '/environments/');
+    await click('Inspect copy');
+    await expect(page.locator('.copy-diagram')).toContainText('PostgreSQL');
+    await expect(page.locator('.environments')).not.toContainText(localCopy);
+    const manage = page.getByRole('region', { name: 'Manage working copy' });
+    await manage.getByRole('button', { name: /^Remove/ }).click();
+    const submitRemoval = manage.getByRole('button', { name: 'Request terminal approval' });
+    await expect(submitRemoval).toBeDisabled();
+    await manage.getByRole('checkbox').check();
+    await expect(submitRemoval).toBeEnabled();
+    await page.keyboard.press('Escape');
+    await expect(manage.getByRole('button', { name: /^Remove/ })).toBeFocused();
+    assert.equal(fixture.requests.length, 0);
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.copy-row')).toBeFocused();
+    await click('Open workbench');
+    await expect(page.locator('.bench-context')).toContainText('Revision 1');
+    assert.equal(page.url(), host.origin + '/workbench/');
+    await expect(page.locator('.workbench')).not.toContainText(localCopy);
+    await expect(page.locator('.workbench')).not.toContainText(anchor);
+    await click('Lock copy');
+    await expect(page.locator('.bench-context select')).toBeDisabled();
+    await click('Unlock copy');
+    await expect(page.locator('.bench-context select')).toBeEnabled();
+    const arrange = page.locator('.bench-arrange');
+    await arrange.locator('summary').click();
+    await arrange.getByLabel('First panel').selectOption('copy');
+    await expect(arrange.getByLabel('Second panel')).toHaveValue('failure');
+    await arrange.getByRole('button', { name: '35 / 65' }).click();
+    await arrange.locator('summary').click();
+    const selector = page.locator('.bench-context select');
+    await selector.selectOption('');
+    await expect(page.locator('.bench-bar > label select')).toHaveValue('Custom');
+    await selector.selectOption({ index: 1 });
+    await expect(page.locator('.bench-bar > label select')).toHaveValue('Custom');
+    await expect(page.locator('.bench-context')).toContainText('Revision 1');
+    await page.locator('.bench-bar > label select').selectOption('Database');
+    const sections = page.getByRole('navigation', { name: 'Investigation tools' });
+    await sections.getByRole('button', { name: 'Logs and traces' }).click();
+    await expect(sections.getByRole('button', { name: 'Logs and traces' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    );
+    await selector.selectOption('');
+    await click('Live');
+    await selector.selectOption({ index: 1 });
+    await expect(page.getByRole('button', { name: 'Live', exact: true })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await click('Pause follow');
+    await expect(page.getByRole('button', { name: 'Resume follow' })).toBeVisible();
+    await sections.getByRole('button', { name: 'Workbench' }).click();
+    await expect(page.locator('.bench-bar > label select')).toHaveValue('Database');
+    assert.equal(page.url(), host.origin + '/database/');
+    const layout = page.locator('.bench-saved');
+    await layout.locator('summary').click();
+    await click('Save template');
+    await expect(layout).toContainText('Database / Changes');
+    await expect(layout).not.toContainText(localCopy);
+    await click('Reset layout');
+    await click('Apply template');
+    await expect(page.locator('.bench-tool').first()).toContainText('Database');
+    await click('Reset layout');
+    await expect(page.locator('.bench-tool').first()).toContainText('Test outcome');
+    await click('Storage');
+    await click('Usage history');
+    const slider = page.getByRole('slider', { name: 'Storage check' });
+    await expect(slider).toBeDisabled();
+    stored += 100000000;
+    await click('Refresh usage');
+    await expect(slider).toHaveValue('2');
+    await expect(page.locator('.storage-desk aside')).toContainText('+100 MB');
+    await slider.press('ArrowLeft');
+    await expect(page.locator('.storage-desk aside')).toContainText('First check');
+    await click('Table');
+    await expect(page.locator('.storage-desk .usage-line')).toHaveCount(2);
+    await click('Limits and location');
+    await page.locator('.usage-policy summary').click();
+    const percent = page.getByLabel('First warning (%)');
+    await percent.fill('95');
+    await expect(page.locator('.usage-policy [role="alert"]')).toContainText('below');
+    await percent.fill('75');
+    await expect(page.locator('.usage-policy code')).toHaveText(
+      'review limits 10000000000 536870912 7 75 95',
+    );
+    await click('Reset draft');
+    await expect(percent).toHaveValue('80');
+    await expect(page.locator('.usage-policy code')).toHaveCount(0);
+    await click('Settings');
+    await click('Notifications');
+    await expect(page.locator('.settings-index')).toContainText('Generic status only');
+    await expect(
+      page.getByRole('button', { name: 'Allow desktop alerts for this tab' }),
+    ).toBeEnabled();
+    await page.getByRole('searchbox', { name: 'Search settings' }).fill('Security');
+    await click('Check current access');
+    await expect(page.locator('.settings-index')).toContainText('1 of 4');
+    await expect(page.locator('.settings-index')).not.toContainText(anchor);
+    await click('Diagnostics');
+    await click('Recovery');
+    await click('Find affected operations');
+    await expect(page.getByRole('region', { name: 'Affected operations' })).toContainText(
+      '0 pending, uncertain or failed',
+    );
+    await click('Report');
+    await click('Preview selected fields');
+    const fields = page.locator('.diagnostic-desk pre');
+    await expect(fields).toContainText('"health"');
+    await expect(fields).not.toContainText(anchor);
+    await expect(fields).not.toContainText('sessions');
+    await expect(fields).not.toContainText('epoch');
+    await click('Check history');
+    await expect(fields).toHaveCount(0);
+    assert.equal(fixture.requests.length, 0);
+    await click('Investigations');
+    await page.locator('.discovery .attempt-row').click();
+    await click('Open investigation');
+    await click('Review restore');
+    assert.equal(page.url(), host.origin + '/restore/');
+    const submitRestore = page.getByRole('button', { name: 'Request terminal approval' });
+    await expect(submitRestore).toBeDisabled();
+    await expect(page.getByRole('radio', { name: /App \+ database/ })).toBeDisabled();
+    await page.getByRole('radio', { name: /Database only/ }).check();
+    await expect(submitRestore).toBeEnabled();
+    await expect(page.locator('.restore-review')).toContainText('512 MiB');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: 'Review restore' })).toBeFocused();
+    await click('← Investigations');
     await page.locator('.discovery .attempt-row').click();
     await click('Review pin in terminal →');
     await expect(page.getByLabel('Terminal decision')).toContainText('0123456789ab');
