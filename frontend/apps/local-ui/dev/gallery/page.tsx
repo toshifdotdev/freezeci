@@ -124,6 +124,9 @@ const defaults: ExampleState = {
   mono: false,
 };
 type Sample = { settings: Settings; story: Story; state: ExampleState };
+function sameValues<T extends Settings | ExampleState>(a: T, b: T) {
+  return (Object.keys(a) as (keyof T)[]).every((key) => a[key] === b[key]);
+}
 type Interaction = {
   model: ExampleState;
   change?: (value: ExampleState) => void;
@@ -288,7 +291,8 @@ function Preview({ sample, change }: { sample: Sample; change?: (value: ExampleS
         data-motion={settings.reduced ? 'Reduced' : 'System'}
       >
         <p>
-          {pinned ? 'Reference' : 'Preview'} · {settings.theme} · {settings.density}
+          <strong>{pinned ? 'Reference' : 'Preview'}</strong> · {settings.theme} ·{' '}
+          {settings.density}
         </p>
         <div className="record-line">
           <h2>{title}</h2>
@@ -515,6 +519,7 @@ export default function Gallery() {
   const [node, pick] = useState('');
   const [frame, replay] = useState(0);
   const dialog = useRef<HTMLDialogElement>(null);
+  const referenceButton = useRef<HTMLButtonElement>(null);
   const canvases = useRef<HTMLDivElement>(null);
   const [metrics, setMetrics] = useState<ReturnType<typeof measure>>([]);
   const deviceLimit = useDeviceMotionLimit();
@@ -701,6 +706,7 @@ export default function Gallery() {
           </Button>
           <Button
             className="quiet-action"
+            ref={referenceButton}
             isDisabled={!story && !reference}
             onPress={() => {
               if (reference && !story)
@@ -708,13 +714,21 @@ export default function Gallery() {
               pin(reference || !story ? null : { settings, story, state: example });
             }}
           >
-            <Glyph name="pin" />
-            {reference ? 'Remove reference' : 'Pin reference'}
+            <Glyph name="rail" />
+            {reference ? 'Remove reference' : 'Set reference'}
           </Button>
           {reference && (
             <Button
               className="quiet-action"
+              isDisabled={
+                story === reference.story &&
+                sameValues(example, reference.state) &&
+                sameValues(settings, reference.settings) &&
+                !query &&
+                filter === 'All states'
+              }
               onPress={() => {
+                referenceButton.current?.focus();
                 configure(reference.settings);
                 update(reference.state);
                 select(reference.story);
@@ -729,8 +743,8 @@ export default function Gallery() {
         </div>
         {reference && (
           <p className="g-pinned" aria-live="polite">
-            Reference locked · {reference.story[0]} · {reference.story[1]}. Changes apply to the
-            preview only.
+            Reference locked · {reference.story[0]} · {reference.story[1]}. Edit the preview to
+            compare.
           </p>
         )}
         <div ref={canvases} className="g-previews" data-width={width} data-compare={!!reference}>

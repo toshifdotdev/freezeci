@@ -506,3 +506,44 @@
 .g-shell .g-sample button:disabled {
   cursor: default;
 }
+
+@media (max-width: 32rem) {
+  .g-finder,
+  .g-previews {
+    margin-top: 0.5rem;
+  }
+  .g-shell .g-body .g-tools button {
+    font-size: 0.875rem;
+    padding-inline: 0.5rem;
+    min-height: 2.75rem;
+  }
+  .g-shell .g-body .g-tools {
+    margin-top: 0.5rem;
+  }
+  .g-tools .g-inspect:enabled {
+    margin: 0;
+  }
+  .g-shell .g-pinned {
+    margin-top: 0.5rem;
+  }
+  .g-sample .workspace {
+    padding: 0.75em;
+  }
+  .g-sample .workspace .fc-notice {
+    padding: 0.625rem 0 0;
+    border: 0;
+    border-radius: 0;
+    border-top: 1px solid var(--edge);
+    background: transparent;
+  }
+  .g-previews[data-compare='true'] .g-live {
+    grid-row: 1;
+  }
+  .g-previews[data-compare='true'] .g-sample {
+    border-inline: 0;
+    border-radius: 0;
+  }
+  .g-finder > .record-line {
+    margin-bottom: 0.5rem;
+  }
+}

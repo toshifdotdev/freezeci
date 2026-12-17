@@ -463,7 +463,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(before).toHaveAttribute('data-scheme', 'System');
           await expect(proposed).toHaveAttribute('data-density', 'Spacious');
           await expect(button('Overview')).toHaveAccessibleDescription(
-            'Save or discard your display changes.',
+            'Review or discard changes to continue.',
           );
           await button('Undo Density').click();
           await expect(editor.getByRole('radio', { name: 'Comfortable' })).toBeFocused();

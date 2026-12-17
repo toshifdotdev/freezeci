@@ -186,6 +186,12 @@ export function CommandDrawer({
           <span>{project}</span>
           <span aria-hidden="true"> / </span>
           {location}
+          {active && (
+            <span className="command-count">
+              {' '}
+              · {list.indexOf(active) + 1} of {list.length} {list.length > 1 && '↕'}
+            </span>
+          )}
         </p>
         <div role="listbox" id="command-list" aria-label="Local commands">
           {(['Go to', 'Review requests'] as const).map((label) => {
@@ -228,12 +234,6 @@ export function CommandDrawer({
             );
           })}
         </div>
-        {list.some((e) => (e.id === 'cancel' || e.id === 'reconcile') && !e.enabled) &&
-          !blocked && (
-            <p className="command-eligibility">
-              Cancel a queued pin or reconcile an uncertain result from its operation record.
-            </p>
-          )}
         <section className="command-detail" aria-label="Command details">
           {active && <strong>{labels[active.id]}</strong>}
           <p id="cmd-help" aria-live="polite" aria-atomic="true">
@@ -248,6 +248,12 @@ export function CommandDrawer({
             <p>Review requests still need a separate decision in your terminal.</p>
           )}
         </section>
+        {list.some((e) => (e.id === 'cancel' || e.id === 'reconcile') && !e.enabled) &&
+          !blocked && (
+            <p className="command-eligibility">
+              For cancellation or reconciliation, open an eligible record.
+            </p>
+          )}
         <footer>
           <p>
             {active && (

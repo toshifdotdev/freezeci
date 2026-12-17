@@ -9,7 +9,7 @@ export async function inspectGallery(page: Page) {
   await page.getByRole('searchbox').fill('recovery');
   await expect(page.locator('.g-sample')).toContainText('Recovery');
   await expect(page.locator('.g-sample .fc-notice')).toContainText('Connection restored');
-  await page.getByRole('button', { name: 'Pin reference' }).click();
+  await page.getByRole('button', { name: 'Set reference' }).click();
   await page.getByRole('searchbox').fill('unknown');
   await expect(page.locator('.g-sample')).toHaveCount(2);
   await inspect.click();
@@ -75,7 +75,7 @@ export async function inspectGallery(page: Page) {
   await expect(key).toHaveAttribute('data-mono', 'true');
   await key.getByRole('button', { name: '48 px' }).click();
   await expect(key.locator('svg[width="48"]')).toHaveCount(6);
-  const pin = page.getByRole('button', { name: 'Pin reference' });
+  const pin = page.getByRole('button', { name: 'Set reference' });
   const unpin = page.getByRole('button', { name: 'Remove reference' });
   const frozen = page.getByRole('region', { name: 'Pinned reference' });
   await pin.click();
@@ -88,6 +88,8 @@ export async function inspectGallery(page: Page) {
   await search.fill('disconnected');
   await expect(key).toHaveCount(0);
   await page.getByRole('button', { name: 'Match reference' }).click();
+  await expect(unpin).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Match reference' })).toBeDisabled();
   await expect(key.locator('svg[width="48"]')).toHaveCount(6);
   await expect(search).toHaveValue('');
   await expect(key.getByRole('checkbox')).toBeChecked();

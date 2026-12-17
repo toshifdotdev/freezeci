@@ -69,14 +69,21 @@ function ThemeSample({ theme }: { theme: string }) {
   return (
     <b className="theme-sample" data-sample={theme} aria-hidden="true">
       <svg viewBox="0 0 224 68" fill="currentColor" preserveAspectRatio="none">
-        <rect x="9" y="10" width="15" height="9" rx="2" fill="var(--action)" />
-        <rect x="174" y="9" width="40" height="11" rx="2" fill="var(--action)" />
-        <path d="M41 10h56v5H41zM41 36h173v12H41z" />
+        <path d="M0 0h38v68H0zM44 34h174v13H44z" opacity=".11" />
+        <path d="M8 13l7-4 7 4v8l-7 4-7-4zm0 22h23v3H8z" fill="var(--action)" />
         <path
-          d="M12 30h9m-9 10h9m-9 10h9M48 29h74M48 42h50M48 55h66M188 29h18m-18 13h18m-18 13h18"
+          d="M8 45h18m-18 9h20M48 14h60M48 28h26m11 0h33m34 0h25M48 41h26m11 0h25m42 0h31M48 54h26m11 0h41m26 0h23"
           stroke="currentColor"
-          strokeWidth="3"
+          strokeWidth="2.5"
         />
+        <rect x="174" y="8" width="40" height="11" rx="2" fill="var(--action)" />
+        <path
+          d="M193 28l2 2 4-5m-6 29 2 2 4-5"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          fill="none"
+        />
+        <path d="M193 38l5 5m0-5-5 5" stroke="var(--action)" strokeWidth="1.8" />
       </svg>
     </b>
   );
@@ -258,7 +265,7 @@ export function Appearance({
 
   return (
     <div className="appearance">
-      <p>Only you on this machine. Your project and access rules stay unchanged.</p>
+      <p>Local only. Project access stays unchanged.</p>
       <div className="display-summary">
         <div className="fc-filter">
           <label>
@@ -298,7 +305,7 @@ export function Appearance({
         </div>
         <div className="review-links">
           <Button
-            className="quiet-action"
+            className="quiet-action review-changes"
             isDisabled={!changes.length && !stale}
             onPress={() => review.current?.focus()}
           >
@@ -313,7 +320,7 @@ export function Appearance({
       </div>
       <div className="display-tools">
         <details>
-          <summary>Where settings come from</summary>
+          <summary>About settings</summary>
           <p>
             Pairing loads your saved appearance or the defaults. This preview stays in this tab
             until you validate and save it. System follows your device. Minimizing motion in this
@@ -323,11 +330,12 @@ export function Appearance({
         <button
           type="button"
           className="jump"
+          aria-label="Compare appearance"
           aria-expanded={compare}
           onClick={() => compareWithSaved(!compare)}
         >
           <Glyph name="rail" />
-          Compare appearance
+          Compare
         </button>
       </div>
       {compare && <Comparison saved={saved} values={values} stale={stale} saver={saver} />}
@@ -377,7 +385,12 @@ export function Appearance({
             )}
             {key === 'theme' && <p className="theme-key">Carbon is dark. Frost is light.</p>}
             {key === 'density' && <p>Changes the space between rows.</p>}
-            {key === 'motion' && <p>Reduced motion on this device takes priority.</p>}
+            {key === 'motion' && (
+              <p>
+                Minimize motion overrides this choice for this tab. Your device can also reduce
+                motion.
+              </p>
+            )}
             {key === 'split' && <p>Applies when two panes fit side by side.</p>}
           </div>
           {key === 'split' ? (

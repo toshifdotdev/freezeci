@@ -21,7 +21,7 @@ type Section = 'activity' | 'overview' | 'preferences';
 type Summary = Pick<Wire['Overview'], 'health' | 'reason' | 'activity' | 'checkedAt'>;
 const sections: Section[] = ['overview', 'activity', 'preferences'];
 const pinState = {
-  ready: 'Available for review',
+  ready: 'Eligible for a pin request',
   pinned: 'Pinned',
   pending: 'Pin pending',
   hold: 'Review required',
@@ -52,7 +52,7 @@ function NetworkStatus() {
         {internet === 'reported-online'
           ? 'Browser reports online'
           : internet === 'reported-offline'
-            ? 'Browser reports offline · This tab uses a local connection'
+            ? 'Browser reports offline · Connected locally'
             : 'Network status unknown'}
       </span>
     </div>
@@ -122,7 +122,11 @@ function Overview({
             </dt>
             <dd>
               <strong>{pinState[summary.reason]}</strong>
-              <span>Reported by the paired host.</span>
+              <span>
+                {summary.reason === 'ready'
+                  ? 'In Operations, choose Review pin. Approval happens in your terminal.'
+                  : 'Reported by the paired host.'}
+              </span>
             </dd>
           </div>
           <div>
@@ -263,7 +267,7 @@ export function Dashboard({
     busy || view.working
       ? 'Wait for the current check.'
       : dirty || stale
-        ? 'Save or discard your display changes.'
+        ? 'Review or discard changes to continue.'
         : view.unresolved
           ? 'Check the pending outcome first.'
           : view.plan?.decision === 'waiting' || view.plan?.decision === 'approved'
@@ -479,7 +483,9 @@ export function Dashboard({
             }}
           >
             <Glyph name="exit" />
-            <span>End session</span>
+            <span>
+              End<span> session</span>
+            </span>
           </Button>
         </RailItem>
       </div>

@@ -29,7 +29,7 @@ function PanelCheck({ narrow }: { narrow: boolean }) {
             <span className="index">01 / Layout</span>
             <h2>Resize the panels</h2>
             <p>
-              Drag the divider or focus it and use the {narrow ? 'up and down' : 'left and right'}{' '}
+              Drag or focus the divider and use the {narrow ? 'up and down' : 'left and right'}{' '}
               arrow keys.
             </p>
           </section>
@@ -41,7 +41,7 @@ function PanelCheck({ narrow }: { narrow: boolean }) {
           <section className="pane">
             <span className="index">02 / Position</span>
             <h2>Check the edges</h2>
-            <p>The marker should stay inside this panel as the layout changes.</p>
+            <p>The diamond should stay in this panel.</p>
             <span className="marker" aria-hidden="true" />
           </section>
         </Panel>
@@ -123,8 +123,8 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
             <span className="index">Static export / Local only</span>
             <h1>Local interface check</h1>
             <p>
-              Try the color themes, panel controls and keyboard focus. This page has no access to
-              projects or evidence.
+              Carbon is dark. Frost is light. Try the divider and keyboard focus. This page has no
+              access to projects or evidence.
             </p>
           </div>
           {narrow === null ? (
@@ -135,7 +135,7 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
           <footer className="actions">
             <div>
               <h2>Check keyboard focus</h2>
-              <p>Open the details, then press Escape to return here.</p>
+              <p>Open compatibility details, then press Escape to return here.</p>
             </div>
             <Button
               ref={trigger}

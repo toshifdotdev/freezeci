@@ -22,7 +22,7 @@ const outcomes = {
   expired: 'Decision expired',
 };
 const reasons = {
-  ready: 'You can request a pin to keep this capture in your local library.',
+  ready: 'Review pin starts a new request for the capture paired in this terminal.',
   pinned: 'This capture is pinned. The original stays in your local library.',
   pending: 'A pin is already in progress. Select its record to check progress.',
   hold: 'An unresolved operation is blocking new pins. Inspect the record or use the terminal.',
@@ -32,12 +32,36 @@ function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan
     <section className="focus-record" aria-label="Selected operation">
       <div className="detail-label">
         <Glyph name="receipt" />
-        {row.receipt ? 'Local receipt' : 'Operation detail'}
+        {row.receipt ? 'Local receipt' : 'Operation detail'}{' '}
+        <span className="short-id">{row.operation.slice(0, 8)}…</span>
       </div>
       <div className="record-line">
         <span className="index">{titles[row.action]}</span>
         <h2>{outcomes[row.state]}</h2>
       </div>
+      {row.receipt ? (
+        <>
+          <div className="receipt-result" data-state={row.receipt.result}>
+            <Glyph name={row.receipt.result === 'complete' ? 'check' : 'cancel'} />
+            {row.receipt.result} · exit {row.receipt.exit}
+            {row.receipt.reason !== 'none' && ' · Reason code: ' + row.receipt.reason}
+          </div>
+          <p className="receipt-note">
+            <Glyph name="info" />
+            This is a past result. Refresh activity to check the current capture.
+          </p>
+        </>
+      ) : (
+        <p>
+          {row.cancellable
+            ? 'Waiting to start. Cancellation needs a separate terminal decision.'
+            : row.recoverable
+              ? 'The signed record is available for reconciliation. This will never repeat the pin.'
+              : row.state === 'queued' || row.state === 'started' || row.state === 'uncertain'
+                ? 'Waiting for a verified outcome. Do not submit again.'
+                : 'No receipt is available for this record.'}
+        </p>
+      )}
       <dl className="receipt-fields">
         <div>
           <dt>Operation</dt>
@@ -74,29 +98,6 @@ function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan
           </div>
         )}
       </dl>
-      {row.receipt ? (
-        <>
-          <div className="receipt-result" data-state={row.receipt.result}>
-            <Glyph name={row.receipt.result === 'complete' ? 'check' : 'cancel'} />
-            {row.receipt.result} · exit {row.receipt.exit}
-            {row.receipt.reason !== 'none' && ' · ' + row.receipt.reason}
-          </div>
-          <p className="receipt-note">
-            <Glyph name="info" />
-            This receipt shows the recorded result. Refresh activity to check the current capture.
-          </p>
-        </>
-      ) : (
-        <p>
-          {row.cancellable
-            ? 'Waiting to start. Cancellation needs a separate terminal decision.'
-            : row.recoverable
-              ? 'The signed record is available for reconciliation. This will never repeat the pin.'
-              : row.state === 'queued' || row.state === 'started' || row.state === 'uncertain'
-                ? 'Waiting for a verified outcome. Do not submit again.'
-                : 'No receipt is available for this record.'}
-        </p>
-      )}
       {(row.cancellable || row.recoverable) && (
         <Button className="quiet-action" isDisabled={busy} onPress={plan}>
           {row.cancellable ? 'Review cancellation' : 'Review reconciliation'}
@@ -292,7 +293,8 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
         </section>
       )}
       <p className="feedback" role="status" tabIndex={-1} ref={feedback}>
-        {selected?.receipt && titles[selected.action] + ' · ' + outcomes[selected.state] + '. '}
+        {selected?.receipt &&
+          'Selected record · ' + titles[selected.action] + ' · ' + outcomes[selected.state] + '. '}
         {view.message || (working ? 'Checking the local service…' : '')}
       </p>
       {selected && (
@@ -469,6 +471,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             />
           ) : (
             <>
+              <p className="record-cue">Select a record for details.</p>
               <div className="column-names" aria-hidden="true">
                 <span>Operation</span>
                 <span>Reference</span>
@@ -545,7 +548,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   );
 }
 
-const invalidCode = 'Paste the 32 lowercase hexadecimal characters from your terminal here.';
+const invalidCode = 'Paste 32 lowercase hex characters.';
 
 function LockMark() {
   return (
@@ -753,13 +756,13 @@ export function Paired() {
                 <p>
                   Use the one-time code shown by <code>freezeci ui</code> on this machine.
                   <br />
-                  Keep the terminal open. Actions still need your approval there.
+                  Keep it open to approve requests.
                 </p>
               </div>
               <div className="pair-body">
                 <div className="pair-label">
                   <label htmlFor="pair-code">Pairing code</label>
-                  <span id="code-tip">32 characters · 60 seconds from issue</span>
+                  <span id="code-tip">32 characters · valid for 60 seconds</span>
                 </div>
                 <div className="pair-controls">
                   <input
@@ -791,7 +794,10 @@ export function Paired() {
                 </div>
                 <p className="pair-privacy">
                   <LockMark />
-                  Projects and private data stay hidden until you pair.
+                  <span>
+                    Private until paired. For a new code, type <code>pair</code> in the same
+                    terminal.
+                  </span>
                 </p>
               </div>
               <section className="pair-help" aria-labelledby="pair-help-title">

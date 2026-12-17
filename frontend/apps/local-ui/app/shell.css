@@ -257,7 +257,7 @@
 
 @media (max-width: 44rem) {
   .compat .panes {
-    block-size: 31rem;
+    block-size: 24rem;
   }
   .compat .frame {
     padding-top: 1rem;
@@ -892,6 +892,9 @@
 .workspace :is(.rail button, .open-commands, .command-drawer button):hover {
   background: var(--tint);
 }
+.workspace .rail nav button:not([aria-current]):hover {
+  background: var(--surface);
+}
 .workspace .desk {
   min-width: 0;
   padding: 1rem clamp(1rem, 2.6vw, 3.5rem) 3rem;
@@ -1158,10 +1161,20 @@
   padding-bottom: 0.875em;
   border-bottom: 1px solid var(--edge);
 }
-.workspace .receipt-result {
-  margin-top: 1.5em;
+.workspace .short-id {
+  margin-inline-start: auto;
+  color: var(--quiet);
+  font:
+    400 0.875em var(--font-geist-mono),
+    monospace;
+}
+.workspace .receipt-fields {
+  margin-top: 1em;
   border-top: 1px solid var(--edge);
-  padding-top: 1em;
+}
+.workspace .receipt-result {
+  margin-top: 0.875em;
+  overflow-wrap: anywhere;
   font-size: 0.875em;
   font-weight: 550;
 }
@@ -1182,6 +1195,10 @@
 .workspace .activity .record-line > span {
   font-size: 0.8125em;
   color: var(--quiet);
+}
+.workspace .activity p.record-cue {
+  font-size: 0.8125em;
+  margin: 0 0 0.625em;
 }
 .workspace .activity .column-names + ol {
   margin-top: 0;
@@ -1441,7 +1458,18 @@
   padding-top: 0.75em;
 }
 @media (max-height: 48rem) {
+  .paired .command-drawer .command-scope {
+    padding-bottom: 0.375em;
+  }
+  .command-drawer .command-category {
+    padding-block: 0 0.25rem;
+  }
+  .command-drawer [role='group'] + [role='group'] {
+    margin-top: 0.25rem;
+    padding-top: 0.25rem;
+  }
   .command-drawer [role='listbox'] {
+    padding-block: 0.25rem;
     min-height: 6rem;
     flex: 1 1 auto;
     overflow-y: auto;
@@ -1453,6 +1481,16 @@
   .command-drawer footer {
     padding-top: 0.25rem;
   }
+}
+.command-drawer .command-count {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.command-drawer footer kbd {
+  font-size: 0.95em;
+}
+.command-drawer .command-eligibility {
+  margin: 0 0 0.75em;
 }
 .command-drawer footer kbd:not(:first-child) {
   margin-left: 0.5em;
@@ -1669,7 +1707,7 @@
     overflow-wrap: anywhere;
     text-align: center;
   }
-  .workspace .rail .quiet-action span,
+  .workspace .rail .quiet-action > span > span,
   .workspace .work-line .open-commands .search-label {
     position: absolute;
     clip-path: inset(50%);
@@ -1830,6 +1868,17 @@
   background: transparent;
   text-decoration: underline;
   text-underline-offset: 0.25em;
+}
+.paired .appearance .display-summary .review-changes:enabled {
+  padding: 0.5em 0.875em;
+  border: 1px solid var(--action-edge);
+  background: var(--action);
+  color: var(--on-action);
+  font-weight: 600;
+  text-decoration: none;
+}
+.paired .appearance .display-summary .review-changes:enabled:hover {
+  background: light-dark(#ffd384, #ffe2a9);
 }
 .paired .appearance .display-summary button:disabled {
   color: var(--quiet);
@@ -2027,9 +2076,6 @@
     width: 100%;
     height: auto;
   }
-  .paired .appearance .theme-sample path:first-of-type {
-    opacity: 0.28;
-  }
   .paired .appearance [data-setting='theme'] input:checked + span {
     color: var(--ice);
     text-decoration: underline;
@@ -2089,8 +2135,62 @@
     grid-column: 1 / -1;
   }
 }
+@media (max-width: 32rem) {
+  .workspace .view {
+    padding-top: 0.625rem;
+  }
+  .workspace .records {
+    margin-top: 0.625rem;
+  }
+  .workspace .records .activity {
+    padding-top: 0;
+  }
+  .workspace .activity .record-line {
+    margin-top: 0;
+  }
+  .paired[data-entry='true'] .pair-privacy {
+    margin-top: 0.75rem;
+  }
+  .paired[data-entry='true'] .pair-body {
+    margin-block: 1rem;
+  }
+  .paired[data-entry='true'] .pair-intro h1 {
+    margin-top: 1rem;
+  }
+  .paired[data-entry='false'] .frame .topline {
+    padding-block: 0.375rem;
+    gap: 0.25rem;
+  }
+
+  .workspace .connection-strip {
+    margin-top: 0.375rem;
+  }
+  .paired .appearance .display-row {
+    padding-block: 0.75em;
+    gap: 0.5em;
+  }
+  .paired .appearance .display-summary {
+    gap: 0.125em;
+  }
+  .paired .appearance .display-summary .review-links {
+    font-size: 0.875em;
+  }
+  .paired .appearance .display-summary:has(.review-links .jump) {
+    padding-block: 0.25rem;
+    gap: 0.25rem;
+  }
+  .paired .appearance .display-summary .review-changes:enabled {
+    padding-inline: 0.625em;
+  }
+  .paired .appearance .display-row {
+    scroll-margin-block-start: 8rem;
+  }
+  .paired .appearance .display-summary .fc-filter {
+    flex: 1 1 100%;
+  }
+}
 @container (max-width: 19em) {
-  .paired .appearance fieldset label {
+  .paired .appearance .display-row:not([data-setting='theme']) fieldset label {
     flex-basis: 100%;
   }
 }

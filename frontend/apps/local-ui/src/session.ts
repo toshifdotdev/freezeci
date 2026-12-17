@@ -422,7 +422,7 @@ export function session(
           page,
           selected: null,
           plan: null,
-          message: 'Paired with the local terminal.',
+          message: '',
           working: false,
         };
         display({});

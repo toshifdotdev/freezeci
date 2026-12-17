@@ -381,6 +381,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await expect(activity).toBeVisible();
     const rows = page.locator('.activity ol li');
     await expect(rows).toHaveCount(50);
+    await expect(page.locator('.record-cue')).toBeVisible();
     const columns = page.locator('.activity .column-names');
     if (await columns.isVisible()) {
       const headings = await columns.locator('span').allTextContents();
@@ -457,7 +458,9 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       } else {
         await expect(panel).not.toHaveCSS('position', 'sticky');
       }
-      await expect(panel).toContainText(await record(1).locator('code').innerText());
+      const selectedId = await record(1).locator('code').innerText();
+      await expect(panel).toContainText(selectedId);
+      await expect(panel.locator('.short-id')).toHaveText(selectedId.slice(0, 8) + '…');
       await action('Back to row').click();
       await expect(record(1)).toBeFocused();
       await action('Previous operation').click();
@@ -488,6 +491,12 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       assert(bounds && Math.abs(bounds.x + bounds.width - width) < 1 && bounds.y === 0);
       if (width === 320) assert.equal(bounds.width, 320);
       await expect(drawer.locator('.command-scope')).toContainText('Overview');
+      await query.press('End');
+      await expect(drawer.locator('.command-count')).toContainText('6 of 6');
+      await expect(drawer.locator('[role="option"][aria-selected="true"]')).toBeInViewport({
+        ratio: 0.99,
+      });
+      await expect(query).toBeFocused();
       await query.fill('cancel');
       await expect(page.getByRole('option')).toHaveAttribute('aria-disabled', 'true');
       await query.press('Enter');
