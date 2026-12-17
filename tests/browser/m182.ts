@@ -215,7 +215,15 @@ async function opened(
   return page;
 }
 async function exercise(browser: Browser, width: number, height: number, audit: boolean) {
-  const fixture = sample(Array.from({ length: 51 }, row));
+  const items = Array.from({ length: 51 }, row);
+  // Ensure narrow rows cannot identify a receipt by a shared prefix.
+  if (width === 320) {
+    for (const [i, item] of items.slice(0, 2).entries()) {
+      const id = 'db4d59ac-3210-4000-8000-00000000000' + i;
+      items[i] = { ...item, operation: id, receipt: { ...item.receipt!, id } };
+    }
+  }
+  const fixture = sample(items);
   const host = await start(fixture.api, assets, 0);
   let context: BrowserContext | undefined;
   const scripts = new Set<string>(),
@@ -460,7 +468,13 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       }
       const selectedId = await record(1).locator('code').innerText();
       await expect(panel).toContainText(selectedId);
-      await expect(panel.locator('.short-id')).toHaveText(selectedId.slice(0, 8) + '…');
+      const samePrefix = (await rows.locator('code').allTextContents()).filter((id) =>
+        id.startsWith(selectedId.slice(0, 8)),
+      );
+      if (width === 320) assert.equal(samePrefix.length, 2);
+      if (samePrefix.length === 1)
+        await expect(panel.locator('.short-id')).toHaveText(selectedId.slice(0, 8) + '…');
+      else await expect(panel.locator('.short-id')).toHaveCount(0);
       await action('Back to row').click();
       await expect(record(1)).toBeFocused();
       await action('Previous operation').click();
@@ -497,6 +511,8 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
         ratio: 0.99,
       });
       await expect(query).toBeFocused();
+      await query.fill('activity');
+      await expect(query).toHaveAttribute('aria-activedescendant', 'cmd-activity');
       await query.fill('cancel');
       await expect(page.getByRole('option')).toHaveAttribute('aria-disabled', 'true');
       await query.press('Enter');

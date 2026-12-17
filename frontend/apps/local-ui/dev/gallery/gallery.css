@@ -33,7 +33,7 @@
 .g-options,
 .g-inline,
 .g-options label,
-.g-sample strong {
+.g-sample .record-line strong {
   display: flex;
   align-items: center;
   gap: 0.75rem;

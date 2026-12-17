@@ -27,13 +27,23 @@ const reasons = {
   pending: 'A pin is already in progress. Select its record to check progress.',
   hold: 'An unresolved operation is blocking new pins. Inspect the record or use the terminal.',
 };
-function Outcome({ row, busy, plan }: { row: Wire['Status']; busy: boolean; plan: () => void }) {
+function Outcome({
+  row,
+  busy,
+  plan,
+  uniquePrefix,
+}: {
+  row: Wire['Status'];
+  busy: boolean;
+  plan: () => void;
+  uniquePrefix: boolean;
+}) {
   return (
     <section className="focus-record" aria-label="Selected operation">
       <div className="detail-label">
         <Glyph name="receipt" />
         {row.receipt ? 'Local receipt' : 'Operation detail'}{' '}
-        <span className="short-id">{row.operation.slice(0, 8)}…</span>
+        {uniquePrefix && <span className="short-id">{row.operation.slice(0, 8)}…</span>}
       </div>
       <div className="record-line">
         <span className="index">{titles[row.action]}</span>
@@ -152,7 +162,9 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
   useLayoutEffect(() => {
     if (filters) history.current?.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
   }, [filters]);
-  const prefixes = page.items.map((item) => item.operation.slice(0, 8));
+  const operationIds = new Set(page.items.map((item) => item.operation));
+  if (selected) operationIds.add(selected.operation);
+  const prefixes = Array.from(operationIds, (id) => id.slice(0, 8));
   const collisions = new Set(prefixes.filter((id, i) => prefixes.indexOf(id) !== i));
   const feedback = useRef<HTMLParagraphElement>(null);
   const focus = useRef<HTMLHeadingElement>(null);
@@ -403,6 +415,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
             <Outcome
               key={selected.operation}
               row={selected}
+              uniquePrefix={!collisions.has(selected.operation.slice(0, 8))}
               busy={busy}
               plan={() => {
                 void api.plan(selected);

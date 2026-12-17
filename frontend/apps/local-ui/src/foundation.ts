@@ -37,7 +37,7 @@ const registry = {
     page: 'C02',
     purpose: 'read',
     owner: 'library',
-    help: 'Check local library health and recent activity.',
+    help: 'Check local library health and recent counts.',
     shortcut: 'k',
     allowed: () => true,
   },
