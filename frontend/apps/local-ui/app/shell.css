@@ -1768,7 +1768,9 @@
     text-align: center;
     white-space: normal;
     padding-inline: 0.125rem;
-    color: var(--quiet);
+    border-inline-start: 1px solid var(--edge);
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
   }
   .workspace .rail .rail-item {
     min-width: 0;
