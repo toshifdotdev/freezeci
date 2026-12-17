@@ -1573,6 +1573,31 @@
 .paired .appearance .display-summary {
   min-height: 3.25em;
 }
+.paired .appearance .display-summary .fc-filter {
+  margin: 0;
+  flex: 1 1 16rem;
+  max-width: 32rem;
+}
+.paired .appearance .display-summary {
+  padding-block: 0.5em;
+  background: var(--paper);
+  border-bottom: 1px solid var(--edge);
+}
+@media (min-height: 42rem) {
+  @container (min-width: 42em) {
+    .paired .appearance .display-summary {
+      position: sticky;
+      top: 0;
+      z-index: 2;
+    }
+    .paired .appearance :is(button, input, summary, h2, ol) {
+      scroll-margin-block-start: 6rem;
+    }
+  }
+}
+.paired .appearance .setting-count:empty {
+  margin: 0;
+}
 .paired .appearance .display-summary button {
   padding-inline: 0;
   color: var(--ice);

@@ -485,6 +485,12 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await query.press('Enter');
       const compact = page.getByRole('radio', { name: 'Compact', exact: true });
       await expect(compact).not.toBeChecked();
+      const settingsSearch = page.getByRole('searchbox', { name: 'Find a setting' });
+      await settingsSearch.fill('dark');
+      await expect(page.locator('.display-row')).toHaveAttribute('data-setting', 'theme');
+      assert(!(await metrics(page)).overflow);
+      await action('Clear search').click();
+      await expect(settingsSearch).toBeFocused();
       await page.getByText('Compact', { exact: true }).click();
       // Compare computed styles in the actual export. The isolated React
       // harness exercises the draft and keyboard state without application CSS.
@@ -547,12 +553,22 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await action('Validate changes').click();
       await expect(action('Save appearance')).toBeEnabled();
       assert(!(await metrics(page)).overflow);
+      const summary = editor.locator('.display-summary');
+      if (width === 1440) {
+        await expect(summary).toHaveCSS('position', 'sticky');
+        await expect(summary).toBeInViewport({ ratio: 1 });
+      } else {
+        await expect(summary).toHaveCSS('position', 'static');
+      }
+      await settingsSearch.fill('font');
+      await expect(editor.locator('.display-row')).toHaveCount(3);
       await action('Save appearance').click();
       await expect(page.getByRole('status')).toContainText('Appearance saved');
       await action('Operations').click();
       await expect(rows).toHaveCount(50);
       await action('Appearance').click();
       await expect(compact).toBeChecked();
+      await expect(settingsSearch).toHaveValue('');
       await page.getByText('Spacious', { exact: true }).click();
       await action('Discard changes').click();
       await expect(compact).toBeChecked();

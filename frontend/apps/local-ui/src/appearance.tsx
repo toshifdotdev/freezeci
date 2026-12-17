@@ -38,6 +38,25 @@ const labels = {
   rail: 'Navigation rail',
 } satisfies Record<Setting, string>;
 const settings = Object.keys(labels) as Setting[];
+const synonyms = {
+  theme: 'color colour light dark contrast palette',
+  density: 'spacing row height room',
+  text: 'font scale zoom reading',
+  code: 'font scale zoom monospace reference',
+  log: 'font scale zoom monospace output',
+  motion: 'animations transitions movement minimize',
+  layout: 'panels panes side by side',
+  split: 'resize divider layout panels panes percentage',
+  rail: 'sidebar collapse expand menu show hide',
+} satisfies Record<Setting, string>;
+const findTerms = (key: Setting) =>
+  [
+    labels[key],
+    synonyms[key],
+    ...(key === 'split' ? [] : options[key].map((item) => displayValue(key, item))),
+  ]
+    .join(' ')
+    .toLowerCase();
 
 function displayValue(key: Setting, value: Display[Setting]) {
   if (typeof value === 'boolean') return value ? 'Shown' : 'Hidden';
@@ -215,6 +234,17 @@ export function Appearance({
   const feedback = useRef<HTMLParagraphElement>(null);
   const system = useRef<HTMLInputElement>(null);
   const [compare, compareWithSaved] = useState(false);
+  const search = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState('');
+  const terms = query.trim().toLowerCase().split(/\s+/);
+  const visible = settings.filter((key) => {
+    const text = findTerms(key);
+    return terms.every((term) => text.includes(term));
+  });
+  function find(value: string) {
+    setQuery(value);
+    search.current?.focus();
+  }
   const changes = settings.filter((key) => saved[key] !== values[key]);
   const count =
     changes.length === 1 ? '1 unsaved change' : (changes.length || 'No') + ' unsaved changes';
@@ -228,8 +258,44 @@ export function Appearance({
 
   return (
     <div className="appearance">
+      <p>Only you on this machine. Your project and access rules stay unchanged.</p>
       <div className="display-summary">
-        <p>Only you on this machine. Your project and access rules stay unchanged.</p>
+        <div className="fc-filter">
+          <label>
+            <Glyph name="search" />
+            <input
+              ref={search}
+              type="search"
+              aria-label="Find a setting"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="Find a setting"
+              maxLength={64}
+              value={query}
+              onChange={(event) => setQuery(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  find('');
+                }
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing && visible.length) {
+                  event.preventDefault();
+                  event.currentTarget
+                    .closest('.appearance')
+                    ?.querySelector<HTMLInputElement>(
+                      '.display-row input[type=radio]:checked, .display-row input[type=range]',
+                    )
+                    ?.focus();
+                }
+              }}
+            />
+          </label>
+          {query && (
+            <button type="button" className="jump" onClick={() => find('')}>
+              Clear search
+            </button>
+          )}
+        </div>
         <Button
           className="quiet-action"
           isDisabled={!changes.length && !stale}
@@ -258,7 +324,23 @@ export function Appearance({
         </button>
       </div>
       {compare && <Comparison saved={saved} values={values} stale={stale} saver={saver} />}
-      {settings.map((key) => (
+      <p className="setting-count" aria-live="polite" aria-atomic="true">
+        {query &&
+          (visible.length
+            ? visible.length + ' of ' + settings.length + ' settings'
+            : 'No matching settings')}
+      </p>
+      {!visible.length && (
+        <div className="display-tools">
+          <p>Try a shorter phrase or a suggested search.</p>
+          {['Theme', 'Density', 'Motion'].map((label) => (
+            <button key={label} type="button" className="jump" onClick={() => find(label)}>
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {visible.map((key) => (
         <div className="display-row" data-setting={key} key={key}>
           <div>
             <strong id={'setting-' + key}>{labels[key]}</strong>
@@ -337,16 +419,18 @@ export function Appearance({
           )}
         </div>
       ))}
-      <Button
-        className="quiet-action"
-        isDisabled={locked || settings.every((key) => defaults[key] === values[key])}
-        onPress={() => {
-          onChange({ ...defaults });
-          system.current?.focus();
-        }}
-      >
-        Reset appearance
-      </Button>
+      {!query.trim() && (
+        <Button
+          className="quiet-action"
+          isDisabled={locked || settings.every((key) => defaults[key] === values[key])}
+          onPress={() => {
+            onChange({ ...defaults });
+            system.current?.focus();
+          }}
+        >
+          Reset appearance
+        </Button>
+      )}
       {(stale || !!changes.length) && (
         <section className="display-review" aria-labelledby="display-review">
           <h2 id="display-review" tabIndex={-1} ref={review}>
