@@ -1390,6 +1390,7 @@ async function historyRoute(browser: Browser) {
     assert(!(await metrics(page)).overflow);
     await click('End session');
     await unpaired(page);
+    await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
     await expect(page.locator('.recent,.discovery,.investigation')).toHaveCount(0);
     assert.equal(host.ids().length, 0);
     // The browser may restore only the public address. Even re-pairing
@@ -1569,8 +1570,18 @@ async function historyRoute(browser: Browser) {
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: 'Review restore' })).toBeFocused();
     await click('← Investigations');
-    await page.locator('.discovery .attempt-row').click();
-    await click('Review pin in terminal →');
+    // Returning to a fresh list retains the preview. A second row click
+    // would collapse it and hide the action under test.
+    await expect(page.locator('.discovery .attempt-row')).toHaveAttribute('aria-expanded', 'true');
+    await expect(
+      preview.getByRole('button', { name: 'Open investigation', exact: true }),
+    ).toBeFocused();
+    // Let the protected session renew the nonces spent on the read previews.
+    // Keep the final nonce reserved for revocation.
+    await page.waitForResponse(
+      (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
+    );
+    await preview.getByRole('button', { name: 'Review pin in terminal →', exact: true }).click();
     await expect(page.getByLabel('Terminal decision')).toContainText('0123456789ab');
     fixture.approve();
     await expect(page.getByRole('button', { name: 'Submit approved pin' })).toBeVisible();
@@ -1578,6 +1589,7 @@ async function historyRoute(browser: Browser) {
     assert.equal(fixture.tally().changes, 0);
     await click('End session');
     await unpaired(page);
+    await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
     assert.equal(host.ids().length, 0);
     assert.deepEqual(issues, []);
   } finally {
