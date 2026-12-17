@@ -126,6 +126,13 @@ for (const source of lines) {
     line === 'M183 measured screens 15 gestures 30'
   )
     counters.push(line);
+  if (
+    label === 'live' &&
+    /^M183 visits (?:checkout|reservation) (?:(?:roundtrip|useful) 30 \d{1,5} \d{1,5}(?:\.5)? \d{1,5} \d{1,5} \d{1,2} \d{1,5}|incomplete \d{1,2})$/.test(
+      line,
+    )
+  )
+    counters.push(line);
   if (line.startsWith('M183 active ') && label !== 'live') continue;
   if (line.startsWith('M183 history ') && label !== 'live') continue;
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
@@ -368,6 +375,32 @@ try {
         {
           once(new RegExp('^M182 live ' + project + ' '));
           once(new RegExp('^M183 active ' + project + ' '));
+          for (const task of ['roundtrip', 'useful']) {
+            const prefix = 'M183 visits ' + project + ' ' + task + ' ';
+            const rows = counters.filter((line) => line.startsWith(prefix));
+            assert.equal(rows.length, 1);
+            const [n, min, mid, p95, high, misses, bytes] = rows[0]!
+              .slice(prefix.length)
+              .split(' ')
+              .map(Number);
+            assert(
+              n === 30 &&
+                min &&
+                mid &&
+                p95 &&
+                high &&
+                bytes &&
+                min > 0 &&
+                min <= mid &&
+                mid <= p95 &&
+                p95 <= high &&
+                high <= 10000 &&
+                bytes > 0 &&
+                bytes <= 32768,
+            );
+            if (task === 'roundtrip') assert(p95 <= 250 && (misses === 0 || misses === 1));
+            else assert(misses === 0 && high <= 2000);
+          }
           once(new RegExp('^M183 history ' + project + ' 1 1 1$'));
           once(new RegExp('^M183 presentation ' + project + ' '));
           for (const [task, limit] of Object.entries({

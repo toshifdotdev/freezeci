@@ -635,6 +635,18 @@ async function exerciseInstalled() {
     } finally {
       await host.close();
     }
+    // Use a separate unmodified CLI process so the measurements never
+    // interfere with the preceding walkthrough or the idle RSS gate.
+    const measured = await open(undefined, id, true);
+    try {
+      const { warmVisits } = await import('./m183-visits.ts');
+      await expect(measured.page.locator('.recent .attempt-row').first()).toBeVisible();
+      await warmVisits(measured.page, profile);
+      await button(measured.page, 'End session').click();
+      await expect(measured.page.getByRole('status')).toHaveText('This tab was revoked.');
+    } finally {
+      await measured.close();
+    }
     assert.deepEqual(unwrap(await sdk.environments.list()), before);
     assert.deepEqual(await lib.operations(), prior);
     assert.deepEqual(await reads.list(), priorDispatch);

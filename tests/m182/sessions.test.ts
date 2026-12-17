@@ -191,6 +191,9 @@ it('Q4 fails closed on suspension, clock drift, stale revisions and trust rotati
   const stop = writer.followWrite!(() => moved.revision);
   priorWriter.followWrite!(() => moved.revision)();
   const revised = service.renew(t, moved, [randomUUID()]);
+  // Check the original read grant at the first epoch change, before the
+  // separate assertions about which writer can follow its own commit.
+  expect(gate.valid(), 'm182-epoch-denial').toBe(false);
   expect(writer.valid()).toBe(true);
   expect(priorWriter.valid()).toBe(false);
   const unrelated = { ...state, revision: randomUUID() };
@@ -203,7 +206,7 @@ it('Q4 fails closed on suspension, clock drift, stale revisions and trust rotati
   const detach = revoked.followWrite!(() => moved.revision);
   expect(revised.epoch).not.toBe(tab.epoch);
   expect(revised.nonces).not.toContain(tab.nonces[0]);
-  expect(gate.valid(), 'm182-epoch-denial').toBe(false);
+  expect(gate.valid()).toBe(false);
   rejects(() => service.renew(t, { ...moved, trust: randomUUID() }, []), 'trust');
   expect(t.abort.signal.aborted).toBe(true);
   expect(revoked.valid()).toBe(false);
