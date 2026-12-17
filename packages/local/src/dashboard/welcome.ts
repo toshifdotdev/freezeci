@@ -192,6 +192,7 @@ export async function openSetup(root: string | undefined, foreground: () => bool
       return { items: [], snapshot: state.revision };
     },
     inspect: refuse,
+    saved: refuse,
     search: refuse,
     preferences: refuse,
     preview: refuse,

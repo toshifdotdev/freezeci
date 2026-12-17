@@ -64,7 +64,8 @@ async function read<K extends keyof Wire>(res: Response, key: K) {
 }
 function validStatus(status: Wire['Status']) {
   const r = status.receipt;
-  check((status.action === 'pin') === (status.subject === null));
+  if (status.action === 'organize') check(['complete', 'denied', 'expired'].includes(status.state));
+  check((status.action === 'pin' || status.action === 'organize') === (status.subject === null));
   check(
     status.cancellable === (status.state === 'queued') &&
       (!status.recoverable || status.state === 'uncertain'),
@@ -372,6 +373,20 @@ export function channel(signal: AbortSignal) {
       check(result.scope === scope && result.epoch === epoch);
       return result;
     },
+    async saved(scope: string, stop?: AbortSignal) {
+      const data = await take(
+        api.GET('/local/v1/investigations/saved', scoped(scope, false, stop)),
+        'Saved',
+      );
+      check(
+        data.scope === scope &&
+          data.epoch === epoch &&
+          [data.collections, data.views].every(
+            (items) => new Set(items.map((item) => item.name)).size === items.length,
+          ),
+      );
+      return data;
+    },
     async search(scope: string, filter: Wire['InvestigationSearch'], stop?: AbortSignal) {
       const body = parse(
         'InvestigationSearch',
@@ -474,7 +489,7 @@ export function channel(signal: AbortSignal) {
       const plan = await take(api.POST('/local/v1/plans', { ...request(true), body }), 'Plan');
       check(
         plan.action === body.action &&
-          plan.subject === (body.action === 'pin' ? null : body.operation),
+          plan.subject === (body.action === 'reconcile' ? body.operation : null),
       );
       return plan;
     },

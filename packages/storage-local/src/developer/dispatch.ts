@@ -32,6 +32,7 @@ import {
 } from './records.js';
 import { projectSnapshot, type Session } from '../ledger.js';
 import { projectHistory } from './project-history.js';
+import { organization } from './organization.js';
 import { presentation } from './presentation.js';
 import { free, homePath } from '../files.js';
 
@@ -40,6 +41,7 @@ type Selection = {
   capture: string;
   history?: true;
   machineSummary?: true;
+  organize?: true;
 };
 type Scoped = Activity & { owner: OwnerStamp; dispatch: Dispatch };
 export type Exposure = {
@@ -78,6 +80,7 @@ export type DispatchRequest = {
   reference: string;
 };
 type Intent = {
+  change?: Parameters<ReturnType<typeof organization>['prepare']>[0];
   action: Dispatch['action'];
   subject: string | null;
   sequence: number;
@@ -427,6 +430,17 @@ function settle(
   put(s, item);
 }
 function subjectAt(s: Session, a: Authority, i: Intent) {
+  if (i.action === 'organize') {
+    if (i.subject !== null || i.sequence !== 0 || !i.change) fail('denied');
+    const status = inspect(s, a);
+    if (status.reason !== 'ready' && status.reason !== 'pinned') fail('conflict');
+    if ('attempt' in i.change) {
+      const source = find(s, i.change.attempt);
+      if (source.fixture || source.project !== a.owner.project || s.state.dead.has(source.id))
+        fail('unavailable');
+    }
+    return null;
+  }
   if (i.action === 'pin') {
     if (i.subject !== null || i.sequence !== 0 || inspect(s, a).reason !== 'ready')
       fail('conflict');
@@ -566,7 +580,13 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
     snapshot((s) => existing(s, current(s), request, session));
   async function prepare(intent: Intent) {
     const i = structuredClone(intent);
-    if (!Id.safeParse(i.session).success || !['pin', 'cancel', 'reconcile'].includes(i.action))
+    if (
+      !Id.safeParse(i.session).success ||
+      !['pin', 'cancel', 'reconcile', 'organize'].includes(i.action) ||
+      (i.action === 'organize'
+        ? !i.change || pick.history !== true || pick.organize !== true
+        : i.change !== undefined)
+    )
       fail('denied');
     const operation = randomUUID(),
       plan = randomUUID(),
@@ -576,13 +596,17 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       i.action === 'pin'
         ? await proposeChange(o, { command: 'pin', target: pick.capture }, operation)
         : null;
-    const { a, subject } = await snapshot((s) => {
+    const { a, subject, change } = await snapshot((s) => {
       const a = current(s);
       if (p) {
         validate(s, p);
         if (canonical(a.owner) !== canonical(stamp(p))) fail('denied');
       }
-      return { a, subject: subjectAt(s, a, i) };
+      return {
+        a,
+        subject: subjectAt(s, a, i),
+        change: i.change ? organization(s, a).prepare(i.change) : null,
+      };
     });
     const expires = Math.min(
       instant + lifetime,
@@ -601,6 +625,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       submission,
       recipient: 'selected-local-library',
       effect: i.action,
+      ...(change ? { change } : {}),
       subject,
       session: i.session,
       native: p?.digest ?? null,
@@ -661,7 +686,23 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
             const scope = current(s);
             if (used || get(s, operation)) fail('conflict');
             const approved = accept === true;
-            reserve(s, !approved || !!p, false, record.dispatch);
+            reserve(s, !approved || !!p || !!change, false, record.dispatch);
+            const organizer = approved && change ? organization(s, scope) : undefined;
+            if (approved && change && organizer) {
+              // A different approval can commit while this tab is deciding.
+              // Persist known non-effects so a lost response can be reconciled.
+              if (
+                organizer.list().revision !== change.revision ||
+                scope.owner.revision !== a.owner.revision ||
+                !['ready', 'pinned'].includes(inspect(s, scope).reason)
+              ) {
+                guard();
+                used = true;
+                settle(s, record, 'expired');
+                return expose(s, record);
+              }
+              organizer.prepare(change);
+            }
             if (approved) {
               ensure(s);
               guard();
@@ -669,6 +710,11 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
             used = true;
             if (!approved) {
               settle(s, record, accept === 'expired' ? 'expired' : 'denied');
+            } else if (change) {
+              record.dispatch.delta = organizer!.protect(change, operation);
+              if (Date.now() >= expires) fail('expired');
+              guard();
+              settle(s, record, 'settled');
             } else if (p) put(s, record);
             else {
               const target = byId(s, scope, i.subject!);
@@ -778,10 +824,24 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
   }
   const history =
     pick.history === true
-      ? projectHistory(o, (s) => {
-          const { owner, trust } = current(s);
-          return { project: owner.project, head: owner.revision, trust };
-        })
+      ? projectHistory(
+          o,
+          (s) => {
+            const { owner, trust } = current(s);
+            return { project: owner.project, head: owner.revision, trust };
+          },
+          pick.organize === true ? (s, key) => organization(s, current(s)).members(key) : undefined,
+        )
       : undefined;
-  return { check, list, read, lookup, prepare, preferences, history };
+  function saved(revision: string, valid: () => boolean) {
+    return snapshot((s) => {
+      if (!history || pick.organize !== true) fail('unavailable');
+      const a = current(s);
+      if (!valid() || a.owner.revision !== revision) fail('conflict');
+      const list = organization(s, a).list();
+      if (!valid()) fail('revoked');
+      return list;
+    });
+  }
+  return { check, list, read, lookup, prepare, preferences, history, saved };
 }

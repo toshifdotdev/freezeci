@@ -177,11 +177,19 @@ export class DiscoveryIndex {
     limit: number,
     cursor: string | null,
     now: number,
+    collection?: { name: string; revision: string; ids: ReadonlySet<string> },
   ) {
     if (!this.active(project, scope, now)) fail('conflict');
     if (!Number.isInteger(limit) || limit < 1 || limit > 50) fail('unsupported');
     const query = searchTerms.parse(input);
-    const binding = sha(JSON.stringify([this.#scope, query, limit]));
+    const binding = sha(
+      JSON.stringify([
+        this.#scope,
+        query,
+        limit,
+        collection ? [collection.name, collection.revision] : null,
+      ]),
+    );
     for (const [key, mark] of this.#marks) if (mark.expires <= now) this.#marks.delete(key);
     let left = 0,
       right = this.#slots.length;
@@ -203,6 +211,7 @@ export class DiscoveryIndex {
       const row = this.#slots[i]!;
       if (query.from && row.created < query.from) break;
       if (query.through && row.created > query.through) continue;
+      if (collection && !collection.ids.has(row.id)) continue;
       if (!tags.every((t) => row.tags.has(t))) continue;
       const candidate = term ? this.#read(row) : undefined;
       if (

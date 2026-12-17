@@ -33,6 +33,7 @@
     "packages/storage-local/src/developer/discovery.ts",
     "packages/storage-local/src/developer/dispatch.ts",
     "packages/storage-local/src/developer/plans.ts",
+    "packages/storage-local/src/developer/organization.ts",
     "packages/storage-local/src/developer/presentation.ts",
     "packages/storage-local/src/developer/project-history.ts",
     "packages/storage-local/src/developer/metadata.ts",

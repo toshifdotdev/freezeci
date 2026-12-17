@@ -26,7 +26,8 @@ export type OwnerStamp = {
 };
 export type Dispatch = {
   schema: 'freezeci.dispatch/1';
-  action: 'pin' | 'cancel' | 'reconcile';
+  action: 'pin' | 'cancel' | 'reconcile' | 'organize';
+  delta?: string;
   subject: string | null;
   plan: string;
   submission: string;

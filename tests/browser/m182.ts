@@ -938,7 +938,15 @@ async function historyRoute(browser: Browser) {
     investigation = randomUUID(),
     imageId = randomUUID();
   let searches = 0;
-  fixture.api.search = async () => {
+  fixture.api.saved = async () => ({
+    revision: '5'.repeat(64),
+    views: [],
+    collections: [{ name: 'Checkout review', size: 1 }],
+  });
+  const filters: string[] = [];
+  fixture.api.search = async (_gate, _epoch, _revision, query) => {
+    if (query.collection) filters.push(query.collection.name);
+    else if (query.repository === '718') filters.push(query.revision ?? String(query.pullRequest));
     searches++;
     return {
       revision: current.revision,
@@ -955,9 +963,9 @@ async function historyRoute(browser: Browser) {
           relationship: 'none',
           related: null,
           comparisonOf: null,
-          repository: null,
+          repository: '718',
           branch: null,
-          revision: null,
+          revision: 'b'.repeat(40),
           pullRequest: 184,
           run: null,
           test: 'checkout-confirms',
@@ -1077,6 +1085,21 @@ async function historyRoute(browser: Browser) {
     await expect(preview).toBeVisible();
     await expect(page.locator('.discovery form')).toHaveAttribute('autocomplete', 'off');
     await expect(page.locator('.discovery form[action]')).toHaveCount(0);
+    await click('All results for PR 184 →');
+    await expect.poll(() => filters.at(-1)).toBe('184');
+    await page.locator('.discovery .attempt-row').click();
+    await click('All results for commit bbbbbbbb →');
+    await expect.poll(() => filters.at(-1)).toBe('b'.repeat(40));
+    await click('Saved views');
+    const dialog = page.getByRole('dialog', { name: 'Saved views' });
+    await expect(dialog.getByLabel('Name the applied filters')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: 'Saved views', exact: true })).toBeFocused();
+    await click('Collections');
+    await click('Checkout review · 1');
+    await expect.poll(() => filters.at(-1)).toBe('Checkout review');
+    await expect(page.getByRole('button', { name: 'Remove collection filter' })).toBeVisible();
+    await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
     assert.equal(page.url(), host.origin + '/');
     assert(!(await metrics(page)).overflow);
     await click('End session');

@@ -627,13 +627,11 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
   expect(overview.raw).not.toMatch(/Bearer|127\.0|CANARY|token|path|hostname/);
   const ready = await fixture.api.check();
   const observation = { availableMiB: 238, retained: 4, lastRunning: 1, attention: 2 };
-  const scopedCheck = vi
-    .spyOn(fixture.api, 'check')
-    .mockImplementation(async (overview) => ({
-      ...ready,
-      history: true,
-      ...(overview ? { observation } : {}),
-    }));
+  const scopedCheck = vi.spyOn(fixture.api, 'check').mockImplementation(async (overview) => ({
+    ...ready,
+    history: true,
+    ...(overview ? { observation } : {}),
+  }));
   try {
     expect(dto.Overview.parse(JSON.parse((await get('overview')).raw))).toMatchObject({
       disk: { source: 'filesystem', availableMiB: 238 },
@@ -867,6 +865,7 @@ it('scopes investigation search, denies implicit history and burns each proof on
     pinned: null,
     status: null,
     retention: null,
+    collection: null,
     from: null,
     through: null,
     limit: 25,
@@ -929,6 +928,7 @@ it('scopes investigation search, denies implicit history and burns each proof on
 
   const { attempt } = dto.Investigations.parse(JSON.parse(response.raw)).items[0]!;
   const get = (path: string) => call(key.message(prefix + path, { tab, scope: first.target }));
+  expect((await get('investigations/saved')).status).toBe(404);
   expect((await get('investigations/' + native)).status).toBe(404);
   expect((await get('investigations/' + attempt)).status).toBe(404);
   const source = randomUUID();

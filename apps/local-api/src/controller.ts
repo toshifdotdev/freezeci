@@ -282,6 +282,23 @@ export async function handle(
       });
       return send(res, 'Components', { ...base, items });
     }
+    if (name === 'saved') {
+      const saved = await api.saved(
+        gate,
+        t.revision,
+        () => !res.destroyed && performance.now() < deadline,
+      );
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      return send(res, 'Saved', {
+        ...saved,
+        checkedAt: auth.fence(t, state),
+        scope: t.target,
+        epoch,
+        source: 'paired',
+        project: state.project,
+      });
+    }
     if (name === 'search') {
       const query = payload(m, 'InvestigationSearch');
       const page = await api.search(
@@ -379,11 +396,18 @@ export async function handle(
           ? payload(m, 'Intent')
           : { ...payload(m, 'Cancellation'), action: 'cancel' as const };
       if (intent.epoch !== t.epoch || intent.target !== t.target) deny(409, 'target');
+      let change = intent.action === 'organize' ? intent.change : undefined;
+      if (change && 'attempt' in change) {
+        const capture = t.attempts?.get(change.attempt);
+        if (!capture) deny(404, 'metadata');
+        change = { ...change, attempt: capture };
+      }
       const preview = await api.preview(
         gate,
         intent.action,
-        intent.action === 'pin' ? null : intent.action === 'cancel' ? id : intent.operation,
-        intent.action === 'pin' ? 0 : intent.sequence,
+        intent.action === 'cancel' ? id : intent.action === 'reconcile' ? intent.operation : null,
+        'sequence' in intent ? intent.sequence : 0,
+        change,
       );
       await fence();
       auth.touch(t);

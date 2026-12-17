@@ -60,6 +60,7 @@ async function harness(answer: Terminal = async () => true) {
   };
   const port: Port = {
     history: undefined,
+    saved: vi.fn<Port['saved']>(),
     preferences: vi.fn<Port['preferences']>(async (_, valid) => {
       if (!valid()) throw new StorageError('revoked');
       return appearance();

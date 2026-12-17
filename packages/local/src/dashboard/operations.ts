@@ -69,6 +69,7 @@ export async function openDashboard(
     capture: string;
     history?: true;
     machineSummary?: true;
+    organize?: true;
   },
   terminal: Terminal,
   foreground: () => boolean,
@@ -184,6 +185,17 @@ export async function openDashboard(
         return result.record;
       });
     },
+    saved(gate: Gate, revision: string, connected: () => boolean) {
+      return guarded(async () => {
+        requireGate(gate);
+        const result = await native.saved(
+          revision,
+          () => !closed && foreground() && !gate.signal.aborted && gate.valid() && connected(),
+        );
+        requireGate(gate);
+        return result;
+      });
+    },
     search(
       gate: Gate,
       epoch: string,
@@ -194,7 +206,7 @@ export async function openDashboard(
       return guarded(async () => {
         requireGate(gate);
         if (!native.history) throw new Refusal(404);
-        const { from, through, limit, cursor, ...fields } = query;
+        const { from, through, limit, cursor, collection, ...fields } = query;
         if (
           (from !== null && through !== null && from > through) ||
           (from !== null && from > 253402300799999) ||
@@ -210,6 +222,7 @@ export async function openDashboard(
           session: gate.session,
           epoch,
           terms,
+          ...(collection ? { collection } : {}),
           limit,
           cursor,
           valid: () => !closed && foreground() && !gate.signal.aborted && gate.valid(),
@@ -239,6 +252,7 @@ export async function openDashboard(
       action: Wire['Plan']['action'],
       subject: string | null,
       sequence: number,
+      change?: Wire['Change'],
     ) =>
       guarded(async () => {
         requireGate(gate);
@@ -246,9 +260,16 @@ export async function openDashboard(
         if (closed || hold) throw new Refusal(503);
         asking = true;
         try {
+          if (action === 'organize' && !input.organize) throw new Refusal(404);
           revoke(gate.session);
           const start = performance.now();
-          const record = await native.prepare({ session: gate.session, action, subject, sequence });
+          const record = await native.prepare({
+            session: gate.session,
+            action,
+            subject,
+            sequence,
+            ...(change ? { change } : {}),
+          });
           requireGate(gate);
           if (closed || hold || !foreground()) throw new Refusal(503);
           const state: Wire['Plan'] = {

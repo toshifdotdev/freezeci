@@ -138,6 +138,9 @@ export function sample(items: Wire['Status'][] = [row()]) {
     async inspect() {
       throw new Refusal(404);
     },
+    async saved() {
+      throw new Refusal(404);
+    },
     async search() {
       throw new Refusal(404);
     },

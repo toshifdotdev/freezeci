@@ -22,6 +22,7 @@ const initial: Request = {
   pinned: null,
   status: 'failed',
   retention: null,
+  collection: null,
   from: null,
   through: null,
   limit: 50,
@@ -97,7 +98,225 @@ function parse(fields: Draft, limit: number) {
   return value.from !== null && value.through !== null && value.from > value.through ? null : value;
 }
 
-export function Investigations({ api }: { api: Session }) {
+type Organizer = { mode: 'views' | 'collections'; row?: Page['items'][number] };
+type Propose = (change: Wire['Change']) => void;
+
+function ProjectItems({
+  menu,
+  api,
+  query,
+  dismiss,
+  search,
+  request,
+}: {
+  menu: Organizer;
+  api: Session;
+  query: Request;
+  dismiss: () => void;
+  search: (q: Request) => void;
+  request: Propose;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [data, setData] = useState<Wire['Saved']>();
+  const [error, explain] = useState('');
+  const [label, type] = useState('');
+  const views = menu.mode === 'views',
+    row = menu.row;
+  useEffect(() => {
+    const current = dialog.current!;
+    let live = true;
+    current.showModal();
+    void Promise.resolve()
+      .then(() => api.access().saved())
+      .then(
+        (result) => {
+          if (live) setData(result);
+        },
+        (err) => {
+          if (live)
+            explain(
+              err instanceof Refused && err.status === 404
+                ? 'To use saved views and collections, start the dashboard with --project-history and --organize in your terminal.'
+                : 'Saved items are unavailable. Refresh history and try again.',
+            );
+        },
+      );
+    return () => {
+      live = false;
+      current.close();
+    };
+  }, [api]);
+  const caption = views ? 'Saved views' : 'Collections';
+  const name = label.trim();
+  const valid = /^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,30}[A-Za-z0-9])?$/.test(name);
+  function propose(change: Wire['Change']) {
+    if (!accepts(descriptor.schemas.Change, change)) return;
+    dismiss();
+    request(change);
+  }
+  return (
+    <dialog className="saved-project" ref={dialog} aria-labelledby="saved-title" onCancel={dismiss}>
+      <div className="record-line">
+        <h2 id="saved-title">{caption}</h2>
+        <button type="button" aria-label={'Close ' + caption} className="jump" onClick={dismiss}>
+          <Glyph name="cancel" />
+        </button>
+      </div>
+      <p>
+        {views
+          ? 'Reapply a set of filters to the latest results.'
+          : row
+            ? 'Selected · ' + (row.test ?? 'Unknown test') + ' · ' + stampForRow(row.created)
+            : 'Open a group of attempts you chose.'}
+      </p>
+      {error ? (
+        <p role="alert">{error}</p>
+      ) : !data ? (
+        <p role="status">Reading saved items…</p>
+      ) : (
+        <>
+          <ul>
+            {views
+              ? data.views.map((view) => (
+                  <li key={view.name}>
+                    <button
+                      type="button"
+                      className="jump"
+                      onClick={() => search({ ...initial, ...view.criteria })}
+                    >
+                      <Glyph name="search" />
+                      {view.name}
+                    </button>
+                    <button
+                      type="button"
+                      className="jump"
+                      aria-label={'Delete view ' + view.name}
+                      onClick={() =>
+                        propose({ kind: 'delete-view', revision: data.revision, name: view.name })
+                      }
+                    >
+                      Delete
+                    </button>
+                  </li>
+                ))
+              : data.collections.map((group) => {
+                  const active =
+                    query.collection?.revision === data.revision &&
+                    query.collection.name === group.name;
+                  return (
+                    <li key={group.name}>
+                      <button
+                        type="button"
+                        className="jump"
+                        onClick={() =>
+                          search({
+                            ...initial,
+                            status: null,
+                            collection: { name: group.name, revision: data.revision },
+                          })
+                        }
+                      >
+                        {group.name} · {group.size}
+                      </button>
+                      {row ? (
+                        <button
+                          type="button"
+                          className="jump"
+                          aria-label={(active ? 'Remove from ' : 'Add to ') + group.name}
+                          onClick={() =>
+                            propose({
+                              kind: active ? 'remove' : 'add',
+                              name: group.name,
+                              revision: data.revision,
+                              attempt: row.attempt,
+                            })
+                          }
+                        >
+                          {active ? 'Remove' : 'Add'}
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="jump"
+                          aria-label={'Delete collection ' + group.name}
+                          onClick={() =>
+                            propose({
+                              kind: 'delete-collection',
+                              name: group.name,
+                              revision: data.revision,
+                            })
+                          }
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </li>
+                  );
+                })}
+          </ul>
+          {!views && !row && (
+            <p>
+              Use Manage collections in an attempt preview to add it. Open a collection to remove an
+              attempt.
+            </p>
+          )}
+          {views && query.collection ? (
+            <p>Clear the collection before saving search filters.</p>
+          ) : (
+            (views || row) && (
+              <>
+                <label>
+                  {views ? 'Name the applied filters' : 'New collection'}
+                  <input
+                    autoComplete="off"
+                    value={label}
+                    spellCheck={false}
+                    maxLength={32}
+                    onChange={(event) => type(event.currentTarget.value)}
+                  />
+                </label>
+                <p>
+                  Use a short, unique name without secrets. Start and end with a letter or number.
+                </p>
+                <button
+                  type="button"
+                  className="quiet-action"
+                  disabled={
+                    !valid || (views ? data.views : data.collections).some((v) => v.name === name)
+                  }
+                  onClick={() => {
+                    if (row)
+                      propose({ kind: 'add', attempt: row.attempt, name, revision: data.revision });
+                    else {
+                      const criteria = Object.fromEntries(keys.map((k) => [k, query[k]])) as Omit<
+                        Request,
+                        'limit' | 'cursor' | 'collection'
+                      >;
+                      if (!query.collection)
+                        propose({ kind: 'save-view', criteria, name, revision: data.revision });
+                    }
+                  }}
+                >
+                  {views ? 'Review saved view' : 'Review new collection'}
+                </button>
+              </>
+            )
+          )}
+          <p className="saved-boundary">
+            Changes require terminal approval. Encrypted history stays in local receipts. Deleting
+            items here leaves captures intact.
+          </p>
+        </>
+      )}
+    </dialog>
+  );
+}
+function stampForRow(time: number) {
+  return new Date(time).toISOString().slice(0, 19).replace('T', ' ') + ' UTC';
+}
+
+export function Investigations({ api, request }: { api: Session; request: Propose }) {
+  const [menu, present] = useState<Organizer>();
   const [detail, open] = useState<string>();
   const refreshed = useRef(0);
   const savedAnchor = useRef<HTMLElement | null>(null);
@@ -150,9 +369,12 @@ export function Investigations({ api }: { api: Session }) {
       clearTimeout(limit);
       refreshed.current = 0;
       results(undefined);
+      present(undefined);
       explain(
         err instanceof Refused && err.status === 409
-          ? 'History changed or the page expired. Restart with the same filters.'
+          ? query.collection
+            ? 'History or collection membership changed. Restart without the collection, then reopen it.'
+            : 'History changed or the page expired. Restart with the same filters.'
           : err instanceof Refused && err.status === 404
             ? 'Project history is unavailable. Check the project selected in your terminal.'
             : 'Unable to load this page. Check the local service and try again.',
@@ -165,6 +387,8 @@ export function Investigations({ api }: { api: Session }) {
         const response = await api.access().search(query);
         if (!live) return;
         clearTimeout(limit);
+        if (menu?.row && !response.items.some((item) => item.attempt === menu.row?.attempt))
+          return refuse(new Refused(409));
         refreshed.current = started;
         results(response);
         limit = setTimeout(
@@ -178,13 +402,18 @@ export function Investigations({ api }: { api: Session }) {
         refuse(err);
       }
     }
-    void Promise.resolve().then(refresh);
+    if (!menu) void Promise.resolve().then(refresh);
+    else
+      recurring = setTimeout(
+        () => void refresh(),
+        Math.max(4300, refreshed.current + 12000 - performance.now()),
+      );
     return () => {
       live = false;
       clearTimeout(limit);
       clearTimeout(recurring);
     };
-  }, [api, query, detail]);
+  }, [api, query, detail, menu]);
   useEffect(() => {
     if (moved.current && (page || error)) {
       moved.current = false;
@@ -200,6 +429,7 @@ export function Investigations({ api }: { api: Session }) {
     apply(next);
   }
   function search(next: Request) {
+    present(undefined);
     trail.current = [];
     const clean = { ...next, cursor: null };
     edit(draftOf(clean));
@@ -233,10 +463,42 @@ export function Investigations({ api }: { api: Session }) {
           <h1 tabIndex={-1} id="history-title">
             Investigations
           </h1>
-          <button type="button" className="jump" onClick={() => search(query)}>
-            Refresh history
-          </button>
+          <div className="history-tools">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className="quiet-action"
+              disabled={!page}
+              onClick={() => present({ mode: 'views' })}
+            >
+              <Glyph name="search" />
+              Saved views
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              className="quiet-action"
+              disabled={!page}
+              onClick={() => present({ mode: 'collections' })}
+            >
+              <Glyph name="receipt" />
+              Collections
+            </button>
+            <button type="button" className="jump" onClick={() => search(query)}>
+              Refresh history
+            </button>
+          </div>
         </div>
+        {menu && (
+          <ProjectItems
+            menu={menu}
+            api={api}
+            query={query}
+            search={search}
+            request={request}
+            dismiss={() => present(undefined)}
+          />
+        )}
         <form
           autoComplete="off"
           onSubmit={(event) => {
@@ -248,7 +510,7 @@ export function Investigations({ api }: { api: Session }) {
               );
               return;
             }
-            search(next);
+            search({ ...next, collection: query.collection });
             expand(false);
           }}
           onKeyDown={(e) => {
@@ -303,6 +565,16 @@ export function Investigations({ api }: { api: Session }) {
             </button>
           </div>
           <div className="history-chips">
+            {query.collection && (
+              <button
+                type="button"
+                aria-label="Remove collection filter"
+                onClick={() => search({ ...query, collection: null })}
+              >
+                {query.collection.name}
+                <Glyph name="cancel" />
+              </button>
+            )}
             {active.map((k) => (
               <button
                 key={k}
@@ -381,7 +653,7 @@ export function Investigations({ api }: { api: Session }) {
                           ' ' +
                           (page.items.length === 1 ? 'attempt' : 'attempts') +
                           ' on this page'
-                        : active.length
+                        : active.length || query.collection
                           ? 'No matching attempts'
                           : 'No recorded attempts'}
                 </h2>
@@ -390,16 +662,22 @@ export function Investigations({ api }: { api: Session }) {
               {error && (
                 <>
                   <p role="alert">{error}</p>
-                  <button type="button" className="jump" onClick={() => search(query)}>
-                    Restart search
+                  <button
+                    type="button"
+                    className="jump"
+                    onClick={() => search({ ...query, collection: null })}
+                  >
+                    {query.collection ? 'Restart without collection' : 'Restart search'}
                   </button>
                 </>
               )}
               {page && page.items.length === 0 && (
                 <p>
-                  {active.length
-                    ? 'Remove a filter or clear the search to see all recorded attempts.'
-                    : 'Record an approved capture in the terminal, then refresh history.'}
+                  {query.collection
+                    ? 'No visible attempts match this collection. Remove the collection filter to see other results.'
+                    : active.length
+                      ? 'Remove a filter or clear the search to see all recorded attempts.'
+                      : 'Record an approved capture in the terminal, then refresh history.'}
                 </p>
               )}
               {page && page.items.length > 0 && (
@@ -407,6 +685,7 @@ export function Investigations({ api }: { api: Session }) {
                   <Attempts
                     items={page.items}
                     grouped={grouped}
+                    organize={(row) => present({ mode: 'collections', row })}
                     onOpen={onOpen}
                     filterBy={(fields) => {
                       expand(false);

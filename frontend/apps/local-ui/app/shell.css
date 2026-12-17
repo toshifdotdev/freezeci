@@ -3487,3 +3487,72 @@
 .with-history > .copy-observation + p {
   display: none;
 }
+
+.workspace .saved-project {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  padding: 1.2rem;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--handle);
+  border-radius: 0.65rem;
+  width: min(26rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 3rem);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+  box-shadow: 0 16px 42px #0003;
+}
+.workspace .saved-project::backdrop {
+  background: #09132166;
+}
+.workspace .saved-project p {
+  color: var(--secondary);
+  font-size: 0.88em;
+  line-height: 1.5;
+  margin: 0.5rem 0 1rem;
+}
+.workspace .saved-project ul {
+  list-style: none;
+  margin: 0 0 1rem;
+  padding: 0;
+}
+.workspace .saved-project li {
+  border-block-start: 1px solid var(--edge);
+  display: flex;
+  justify-content: space-between;
+  gap: 0.6rem;
+  align-items: center;
+}
+.workspace .saved-project button {
+  min-height: 2.75rem;
+  min-width: 2.75rem;
+}
+.workspace .saved-project li button:first-child {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.workspace .saved-project input {
+  display: block;
+  margin-block-start: 0.5rem;
+  background: var(--paper);
+  color: var(--text);
+  border: 1px solid var(--handle);
+  border-radius: 0.4rem;
+  padding: 0.6rem;
+  width: 100%;
+  font: inherit;
+}
+.workspace .saved-project .saved-boundary {
+  border-top: 1px solid var(--edge);
+  padding-top: 0.8rem;
+  color: var(--quiet);
+  margin: 1rem 0 0;
+}
+.workspace .discovery .record-line > .history-tools {
+  margin: 0;
+}

@@ -628,6 +628,7 @@ it('binds private history reads to their selectors and keeps criteria out of pat
     pinned: false,
     status: 'failed',
     retention: null,
+    collection: null,
     from: null,
     through: null,
     limit: 25,

@@ -19,6 +19,7 @@ export type Read = {
   valid: () => boolean;
   connected?: () => boolean;
   terms: Terms;
+  collection?: { name: string; revision: string };
   limit: number;
   cursor: string | null;
 };
@@ -110,7 +111,11 @@ async function summarize(s: Session, c: Capture, allowed: Set<string>): Promise<
 
 // Construct this capability only when the foreground operator opted in to
 // history for this exact project. No permission is inferred from a pin grant.
-export function projectHistory(store: Store, resolve: (s: Session) => Authority) {
+export function projectHistory(
+  store: Store,
+  resolve: (s: Session) => Authority,
+  members?: (s: Session, key: NonNullable<Read['collection']>) => Set<string>,
+) {
   const indexes = new Map<string, DiscoveryIndex>();
   const snapshots = new Map<string, { observed: string; at: number; identity: string }>();
   const active = new Map<string, symbol>();
@@ -176,7 +181,11 @@ export function projectHistory(store: Store, resolve: (s: Session) => Authority)
             indexes.set(session, index);
           }
           snapshots.set(session, observation);
-          const result = index.search(project, scope, terms, limit, cursor, Date.now());
+          if (input.collection && !members) fail('unavailable');
+          const selected = input.collection
+            ? { ...input.collection, ids: members!(s, input.collection) }
+            : undefined;
+          const result = index.search(project, scope, terms, limit, cursor, Date.now(), selected);
           const end = resolve(s);
           guard();
           if (

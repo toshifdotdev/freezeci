@@ -35,3 +35,11 @@ Overview with project history and Investigations both limit the command drawer t
 Optionally add `--machine-summary` alongside `--project-history` to let paired tabs see free space rounded down to MiB on the library volume and working copy counts from this project's retained records. The switch is off by default and has no effect on existing launches. Only Overview requests these observations. A failed space check reports unknown, never zero. The running count describes last recorded state. It does not query Docker or assert that a copy is available now. Refresh before relying on an old result.
 
 Use **Find other attempts** in an investigation preview to replace current criteria with the exact revision or repository and pull request. These shortcuts include passing outcomes. PR search requires a recorded repository identifier. Related results never establish retry lineage without an explicit signed relationship.
+
+## Saved views and collections
+
+Add `--organize` to a project-history invocation to let paired tabs read private saved filters and collections. Leave it off for read-only browsing without that data. Each change requires a matching reference in the foreground terminal and a separate submit in Activity. Verify the operation, name, criteria or resolved capture, project and revision there. A stale revision requires a fresh selection and review. After a lost response check the original operation, never repeat an uncertain write.
+
+A view stores applied criteria, without pagination or membership. A collection groups attempts by identity without pinning, duplicating or altering originals. Open a collection before removing an attempt. Its last removal deletes the empty collection. Only available attempts appear in results, so recorded membership can exceed visible results. Use up to twelve names of each kind and fifty members per collection. Do not use secrets in names or search terms.
+
+Signed local operation receipts contain encrypted changes scoped to the project, library and local actor. Deletion removes the item from the active list. It does not erase the audit trail. Losing key access or restoring an older library can affect these records. Keep the library, keys and dashboard private.

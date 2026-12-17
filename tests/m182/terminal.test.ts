@@ -100,6 +100,8 @@ it('Q1 and Q3 reject unsafe startup and missing foreground authority before any 
   expect(help.stdout).toBe('');
   for (const args of [
     ['--project-history'],
+    ['--organize'],
+    [...pick, '--organize'],
     ['--machine-summary'],
     [...pick, '--machine-summary'],
     ['--home', 'test'],
@@ -169,7 +171,15 @@ it('opens only setup authority for bare launch or an explicitly selected directo
 });
 it('Q5 holds one terminal question, clears aborted decisions, distinguishes commands and closes the one synthetic session', async () => {
   const { lines, send, free, tab, rl, host, signals } = setup();
-  const job = ui([...pick, '--port', '4747', '--open', '--project-history', '--machine-summary']);
+  const job = ui([
+    ...pick,
+    '--port',
+    '4747',
+    '--open',
+    '--project-history',
+    '--machine-summary',
+    '--organize',
+  ]);
   try {
     await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
     expect(lines.join('')).toContain('Open the displayed local address manually.');
@@ -178,7 +188,7 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
       expect.objectContaining({ terminal: true, historySize: 0 }),
     );
     const [options, answer, active] = vi.mocked(openDashboard).mock.calls[0]!;
-    expect(options).toMatchObject({ history: true, machineSummary: true });
+    expect(options).toMatchObject({ history: true, machineSummary: true, organize: true });
     expect(lines.join('')).toContain('No live daemon inspection');
     expect(active()).toBe(true);
     const ctrl = new AbortController();

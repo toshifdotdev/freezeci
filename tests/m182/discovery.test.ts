@@ -42,6 +42,19 @@ function example(n: number): Entry {
 
 it('preserves attempts and resolves equal dates by stable capture identity', () => {
   const index = new DiscoveryIndex(project, 'tab/head', [example(3), example(1), example(2)], now);
+  const collection = { name: 'Checkout', revision: 'a'.repeat(64), ids: new Set([id(2), id(3)]) };
+  const page = index.search(project, 'tab/head', {}, 1, null, now, collection);
+  expect(page.items).toEqual([example(2)]);
+  expect(index.search(project, 'tab/head', {}, 1, page.next, now, collection).items).toEqual([
+    example(3),
+  ]);
+  for (const wrong of [
+    undefined,
+    { ...collection, name: 'Other' },
+    { ...collection, revision: 'b'.repeat(64) },
+  ]) {
+    expect(() => index.search(project, 'tab/head', {}, 1, page.next, now, wrong)).toThrow();
+  }
   const first = index.search(project, 'tab/head', { test: 'checkout' }, 2, null, now);
   expect(first.items).toEqual([example(1), example(2)]);
   expect(first.next).toMatch(/^[a-f0-9]{64}$/);

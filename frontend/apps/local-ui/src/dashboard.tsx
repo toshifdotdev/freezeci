@@ -596,7 +596,15 @@ export function Dashboard({
             </div>
           )}
           {pane === 'investigations' ? (
-            <Investigations api={api} />
+            <Investigations
+              api={api}
+              request={(change) => {
+                if (blocked || active.current || !current()) return;
+                api.access().select('activity');
+                show('activity');
+                void api.plan(null, change);
+              }}
+            />
           ) : pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (

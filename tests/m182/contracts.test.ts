@@ -58,6 +58,13 @@ const part = {
   sha256: key,
 } as const;
 const vectors: Wire = {
+  Change: { kind: 'add', name: 'Checkout review', attempt: id, revision: key },
+  Saved: {
+    ...scoped,
+    revision: key,
+    views: [],
+    collections: [{ name: 'Checkout review', size: 1 }],
+  },
   Discovery: { source: 'workspace' },
   Candidate: {
     scope: key,
@@ -133,6 +140,7 @@ const vectors: Wire = {
     pinned: false,
     status: 'failed',
     retention: null,
+    collection: null,
     from: null,
     through: null,
     limit: 25,
@@ -210,6 +218,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'discover post projects/discovery 200',
     'config get projects/{id}/config 200',
     'projects get projects 200',
+    'saved get investigations/saved 200',
     'search post investigations/search 200',
     'investigation get investigations/{id} 200',
     'components get captures/{id}/components 200',
@@ -226,7 +235,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(21);
+  expect(Object.keys(protocol.paths)).toHaveLength(22);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',
@@ -300,6 +309,7 @@ it('Q2 checks populated search filters in the strict browser subset', () => {
     pinned: false,
     status: 'failed',
     retention: 'retained',
+    collection: { name: 'Checkout review', revision: key },
     from: 1,
     through: 2,
     limit: 50,

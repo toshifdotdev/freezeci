@@ -9,7 +9,7 @@ const token = z.string().regex(/^[0-9a-f]{64}$/);
 const clock = z.int().nonnegative().max(8640000000000000);
 const sequence = z.int().min(0).max(20000);
 const reference = z.string().regex(/^[a-f0-9]{12}$/);
-const action = z.enum(['pin', 'cancel', 'reconcile']);
+const action = z.enum(['pin', 'cancel', 'reconcile', 'organize']);
 const lease = z.strictObject({
   nonces: z.array(token).min(1).max(8),
   now: clock,
@@ -33,16 +33,6 @@ const Capabilities = lease.extend({
   reason: z.enum(['ready', 'pinned', 'pending', 'hold', 'setup']),
   views: z.array(id).max(8),
 });
-const Intent = z.union([
-  z.strictObject({ action: z.literal('pin'), target: token, epoch: token }),
-  z.strictObject({
-    action: z.literal('reconcile'),
-    target: token,
-    epoch: token,
-    operation: id,
-    sequence,
-  }),
-]);
 const Cancellation = z.strictObject({ target: token, epoch: token, sequence });
 const Plan = z.strictObject({
   plan: id,
@@ -197,7 +187,7 @@ const historyStates = {
   status: z.enum(['passed', 'failed', 'timedOut', 'interrupted', 'skipped', 'unknown']),
   pinned: z.boolean(),
 };
-const InvestigationSearch = z.strictObject({
+const Criteria = z.strictObject({
   term: label.nullable(),
   ...historyFields,
   trust: historyStates.trust.nullable(),
@@ -208,6 +198,33 @@ const InvestigationSearch = z.strictObject({
   retention: z.enum(['pinned', 'review', 'retained']).nullable(),
   from: clock.nullable(),
   through: clock.nullable(),
+});
+const title = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,30}[A-Za-z0-9])?$/);
+const keyed = { name: title, revision: token };
+const Change = z.union([
+  z.strictObject({ ...keyed, kind: z.literal('save-view'), criteria: Criteria }),
+  z.strictObject({ ...keyed, kind: z.enum(['delete-view', 'delete-collection']) }),
+  z.strictObject({ ...keyed, kind: z.enum(['add', 'remove']), attempt: id }),
+]);
+const Saved = Projects.extend({
+  revision: token,
+  views: z.array(z.strictObject({ name: title, criteria: Criteria })).max(12),
+  collections: z.array(z.strictObject({ name: title, size: z.int().min(1).max(50) })).max(12),
+});
+const Intent = z.union([
+  z.strictObject({ action: z.literal('organize'), target: token, epoch: token, change: Change }),
+  z.strictObject({ action: z.literal('pin'), target: token, epoch: token }),
+  z.strictObject({
+    action: z.literal('reconcile'),
+    target: token,
+    epoch: token,
+    operation: id,
+    sequence,
+  }),
+]);
+
+const InvestigationSearch = Criteria.extend({
+  collection: z.strictObject(keyed).nullable(),
   limit: z.int().min(1).max(50),
   cursor: token.nullable(),
 });
@@ -316,6 +333,8 @@ export const dto = {
   Components,
   Component,
   InvestigationSearch,
+  Change,
+  Saved,
   Investigations,
   Presentation,
   Draft,

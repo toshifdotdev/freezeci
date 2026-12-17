@@ -47,6 +47,7 @@ function create() {
     components: vi.fn<wire.Client['components']>(),
     component: vi.fn<wire.Client['component']>(),
     discover: vi.fn<wire.Client['discover']>(),
+    saved: vi.fn<wire.Client['saved']>(),
     search: vi.fn<wire.Client['search']>(),
     projects: vi.fn<wire.Client['projects']>(),
     overview: vi.fn<wire.Client['overview']>(),
@@ -116,6 +117,35 @@ it('Q7 stops after three bounded reconnects and two minutes of read-only fallbac
   expect(port.submit).not.toHaveBeenCalled();
   ui.stop();
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('reconciles a superseded collection decision by its expired receipt and allows a new review', async () => {
+  const { caps, port, ui, plan, item, last } = create();
+  caps.history = true;
+  const change = { name: 'Retry', kind: 'delete-collection' as const, revision: 'f'.repeat(64) };
+  const preview = { ...plan, action: 'organize' as const };
+  port.preview.mockResolvedValue(preview);
+  port.decision.mockResolvedValue({ ...preview, decision: 'approved' });
+  const expired: Wire['Status'] = {
+    ...item,
+    action: 'organize',
+    state: 'expired',
+    cancellable: false,
+    sequence: 1,
+    receipt: { id: item.operation, result: 'failed', exit: 6, reason: 'expired' },
+  };
+  port.submit.mockRejectedValueOnce(new TypeError('lost'));
+  port.status.mockResolvedValueOnce(expired);
+  await ui.pair('synthetic');
+  await ui.plan(null, change);
+  await vi.advanceTimersByTimeAsync(500);
+  await ui.submit();
+  expect(last()).toMatchObject({ unresolved: null, selected: expired });
+  expect(port.status).toHaveBeenCalledExactlyOnceWith(plan.operation);
+  await ui.plan(null, { ...change, revision: 'd'.repeat(64) });
+  expect(port.preview).toHaveBeenCalledTimes(2);
+  expect(port.submit).toHaveBeenCalledOnce();
+  ui.stop();
 });
 
 it('E0 scopes display and overview services to the paired tab and releases hint listeners on change', async () => {

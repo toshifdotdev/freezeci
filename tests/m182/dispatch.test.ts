@@ -1316,6 +1316,52 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
     lastRunning: 0,
     attention: 0,
   });
+  // Inject synthetic receipts into just this in-memory read. No writes or Docker.
+  const scan = records.scan;
+  const sample = vi.spyOn(records, 'scan').mockImplementationOnce((s) => {
+    const project = projects.checkout.definition.projectId;
+    for (const [index, phase] of (
+      [
+        'running',
+        'attention',
+        'stopped',
+        'removed',
+        'running',
+        'running',
+        'running',
+        'running',
+        'running',
+      ] as const
+    ).entries()) {
+      const id = randomUUID();
+      const capture = {
+        id,
+        signer: s.ring.signer.id,
+        manifest: input.manifest,
+        fixture: index === 4,
+        project: index === 5 ? randomUUID() : project,
+      };
+      s.state.captures.set(id, capture as Parameters<typeof s.state.captures.set>[1]);
+      if (index === 6) s.state.dead.add(id);
+      const work = {
+        capture: id,
+        manifest: index === 7 ? 'b'.repeat(64) : capture.manifest,
+        phase,
+        ...(index === 8 ? { slot: 'candidate' } : {}),
+      };
+      s.state.work.set(id, work as Parameters<typeof s.state.work.set>[1]);
+    }
+    return scan(s);
+  });
+  try {
+    expect((await chosen.check(true)).observation).toMatchObject({
+      retained: 3,
+      lastRunning: 1,
+      attention: 1,
+    });
+  } finally {
+    sample.mockRestore();
+  }
   const quota = vi.spyOn(space, 'free').mockImplementationOnce(() => {
     throw Error('unavailable');
   });
@@ -1347,5 +1393,87 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
   });
   history.close();
   await expect(history.search(search)).rejects.toMatchObject({ reason: 'revoked' });
+  expect(await audit()).toEqual(before);
+});
+
+it('requires project consent, exact review and one atomic encrypted receipt per change', async () => {
+  const { pick, store, native, audit, before } = await create();
+  const open = () => openDispatch(store, { ...pick, history: true, organize: true }, outcome);
+  const enabled = await open();
+  const list = () => enabled.saved(before.head, () => true);
+  const session = randomUUID(),
+    name = 'Saved retry group';
+  const initial = await list();
+  const action = { session, action: 'organize' as const, subject: null, sequence: 0 };
+  const input = {
+    ...action,
+    change: { kind: 'add' as const, name, revision: initial.revision, attempt: pick.capture },
+  };
+  await expect(native.saved(before.head, () => true)).rejects.toMatchObject({
+    reason: 'unavailable',
+  });
+  await expect(native.prepare(input)).rejects.toMatchObject({ reason: 'denied' });
+  const denied = await enabled.prepare(input);
+  expect(denied.challenge.change).toEqual(input.change);
+  expect((await denied.claim(false, idle)).state).toBe('denied');
+  expect(await list()).toEqual(initial);
+  const lost = await enabled.prepare(input);
+  await expect(lost.claim(true, idle)).rejects.toThrow('No native execution');
+  expect(await list()).toEqual(initial);
+  const a = await enabled.prepare(input),
+    b = await enabled.prepare(input);
+  const accepted = await a.claim(true, () => {});
+  expect(accepted.state).toBe('complete');
+  expect(await enabled.lookup(a.request, session)).toEqual(accepted);
+  await expect(a.claim(true, () => {})).rejects.toMatchObject({ reason: 'conflict' });
+  const stale = await b.claim(true, () => {});
+  expect(stale).toMatchObject({ state: 'expired', receipt: { reason: 'expired', exit: 6 } });
+  await expect(enabled.lookup(b.request, session)).rejects.toMatchObject({ reason: 'conflict' });
+  expect((await enabled.read(stale.operation)).status).toEqual(stale);
+  const current = await (await open()).saved(before.head, () => true);
+  expect(current.collections).toEqual([{ name, size: 1 }]);
+  expect(current.revision).not.toBe(initial.revision);
+  expect(JSON.stringify(await enabled.list())).not.toContain(name);
+  await access(store, false, async (s) => {
+    const receipt = get(s, accepted.operation);
+    expect(JSON.stringify(receipt)).not.toContain(name);
+    expect(receipt).toMatchObject({ dispatch: { delta: expect.any(String), phase: 'settled' } });
+  });
+  const remove = await enabled.prepare({
+    ...action,
+    change: { ...input.change, kind: 'remove', revision: current.revision },
+  });
+  await remove.claim(true, () => {});
+  expect((await list()).collections).toEqual([]);
+  const criteria = {
+    term: 'retry',
+    repository: null,
+    branch: null,
+    revision: null,
+    run: null,
+    pullRequest: null,
+    test: null,
+    trust: null,
+    availability: null,
+    completeness: null,
+    status: null,
+    pinned: null,
+    retention: null,
+    from: null,
+    through: null,
+  };
+  const save = await enabled.prepare({
+    ...action,
+    change: { name, kind: 'save-view', revision: (await list()).revision, criteria },
+  });
+  await save.claim(true, () => {});
+  const saved = await list();
+  expect(saved.views).toEqual([{ name, criteria }]);
+  const deletion = await enabled.prepare({
+    ...action,
+    change: { name, kind: 'delete-view', revision: saved.revision },
+  });
+  await deletion.claim(true, () => {});
+  expect((await list()).views).toEqual([]);
   expect(await audit()).toEqual(before);
 });

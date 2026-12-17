@@ -189,6 +189,9 @@ export function channel(signal: AbortSignal): Client {
     async discover() {
       throw new Refused(404);
     },
+    async saved() {
+      throw new Refused(404);
+    },
     async search() {
       throw new Refused(404);
     },

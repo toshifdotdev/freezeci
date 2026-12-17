@@ -5,6 +5,7 @@ import { Glyph } from '@freezeci/ui';
 type Items = Wire['Investigations']['items'];
 type Item = Items[number];
 type Props = {
+  organize?: (row: Item) => void;
   filterBy?: (fields: Pick<Item, 'repository' | 'pullRequest' | 'revision'>) => void;
   onPreview?: (id: string | undefined) => void;
   components?: Wire['Components'] | undefined;
@@ -84,7 +85,15 @@ function fact(label: string, value: ReactNode) {
   );
 }
 
-export function Attempts({ items, grouped, onOpen, onPreview, components, filterBy }: Props) {
+export function Attempts({
+  items,
+  grouped,
+  onOpen,
+  onPreview,
+  components,
+  filterBy,
+  organize,
+}: Props) {
   const [selection, select] = useState<string>();
   const [origin, remember] = useState<string>();
   const current = items.find((item) => item.attempt === selection);
@@ -278,6 +287,11 @@ export function Attempts({ items, grouped, onOpen, onPreview, components, filter
                   </button>
                 )}
               </div>
+            )}
+            {organize && (
+              <button type="button" className="jump" onClick={() => organize(current)}>
+                Manage collections →
+              </button>
             )}
             <h3>Evidence</h3>
             <dl>

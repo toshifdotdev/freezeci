@@ -201,6 +201,7 @@ type Port = Pick<
   Client,
   | 'projects'
   | 'discover'
+  | 'saved'
   | 'search'
   | 'canSubmit'
   | 'investigation'
@@ -357,6 +358,11 @@ export function workspace(context: Context, cap: Cap) {
         if (cap.reason !== 'setup') throw new Refused(404);
         return client.discover(cap.target, request, s);
       }, 'projects'),
+    saved: () =>
+      read((s) => {
+        if (!cap.history || !browsing || page !== 'C03') throw new Refused(404);
+        return client.saved(cap.target, s).then(assertProject);
+      }, 'feature'),
     search: (query: Wire['InvestigationSearch']) =>
       read(async (s) => {
         if (!cap.history || !browsing) throw new Refused(404);

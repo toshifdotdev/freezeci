@@ -87,7 +87,12 @@ export function CommandDrawer({
   }, [opened]);
   useEffect(() => {
     const handle = (e: KeyboardEvent) => {
-      if (!(e.target instanceof HTMLElement) || dialog.current?.open) return;
+      if (
+        !(e.target instanceof HTMLElement) ||
+        dialog.current?.open ||
+        e.target.closest('dialog[open]')
+      )
+        return;
       if (
         shortcut(
           e,

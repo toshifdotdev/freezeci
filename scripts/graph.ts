@@ -214,7 +214,9 @@ function inspectSource(folder: string, name: string, graph: Map<string, string[]
         if (
           !(
             owner === 'storage-local' &&
-            file === join('developer', 'presentation.ts') &&
+            [join('developer', 'presentation.ts'), join('developer', 'organization.ts')].includes(
+              file,
+            ) &&
             spec === '@freezeci/contracts/local-web/v1/protected'
           ) &&
           !allowed(owner, spec)

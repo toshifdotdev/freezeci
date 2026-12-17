@@ -10,8 +10,18 @@ import { Welcome } from './welcome';
 import { Dashboard } from './dashboard';
 
 const themes = ['System', 'Carbon', 'Frost'] as const;
-const records = { pin: 'Pin request', cancel: 'Cancellation', reconcile: 'Reconciliation' };
-const titles = { pin: 'Pin capture', cancel: 'Cancel queued pin', reconcile: 'Reconcile record' };
+const records = {
+  organize: 'Saved project items',
+  pin: 'Pin request',
+  cancel: 'Cancellation',
+  reconcile: 'Reconciliation',
+};
+const titles = {
+  organize: 'Change saved project items',
+  pin: 'Pin capture',
+  cancel: 'Cancel queued pin',
+  reconcile: 'Reconcile record',
+};
 const outcomes = {
   complete: 'Complete',
   queued: 'Queued',
@@ -61,7 +71,11 @@ function Outcome({
           </div>
           <p className="receipt-note">
             <Glyph name="info" />
-            Recorded result. Refresh activity to check the capture now.
+            {row.action === 'organize'
+              ? row.state === 'expired'
+                ? 'This review expired or the saved items changed. No change applied. Reopen Investigations for a fresh review.'
+                : 'Reopen Investigations to check the current saved items.'
+              : 'Recorded result. Refresh activity to check the capture now.'}
           </p>
         </>
       ) : (
@@ -286,11 +300,13 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                 }}
               >
                 Submit approved{' '}
-                {plan.action === 'pin'
-                  ? 'pin'
-                  : plan.action === 'cancel'
-                    ? 'cancellation'
-                    : 'reconciliation'}
+                {plan.action === 'organize'
+                  ? 'change'
+                  : plan.action === 'pin'
+                    ? 'pin'
+                    : plan.action === 'cancel'
+                      ? 'cancellation'
+                      : 'reconciliation'}
               </Button>
             ) : (
               <p>
@@ -520,7 +536,7 @@ function Activity({ view, api, split }: { view: View; api: Session; split: numbe
                       }}
                     >
                       <span className="operation-name">
-                        <Glyph name={item.action} />
+                        <Glyph name={item.action === 'organize' ? 'receipt' : item.action} />
                         <span className="sr-only">View details for </span>
                         {records[item.action]}
                       </span>
