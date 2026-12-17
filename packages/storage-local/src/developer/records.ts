@@ -1,3 +1,5 @@
+import type { ContrastLink } from '../lab/state.js';
+import type { PageSelection } from '../lab/explorer.js';
 import { fstatSync } from 'node:fs';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
@@ -84,7 +86,7 @@ export type Dispatch = {
   delta?: string;
   exportBinding?: string;
   repairOf?: { operation: string; digest: string; plan: string };
-  contrast?: import('../lab/state.js').ContrastLink;
+  contrast?: ContrastLink;
   destination?: {
     copy: string;
     plan: string;
@@ -131,7 +133,7 @@ export function stamp(p: Envelope): OwnerStamp {
 }
 export type Permit = {
   beforePublication?: () => void;
-  comparison?: import('../lab/explorer.js').PageSelection;
+  comparison?: PageSelection;
   editDecision?: { approved: number; monotonic: number; deadline: number; guard: () => void };
   digest: string;
   start: (s: Session, item: Activity) => void;

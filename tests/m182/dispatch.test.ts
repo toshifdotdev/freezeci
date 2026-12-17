@@ -1317,7 +1317,7 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
     { ...pick, history: true, workingCopies: true },
     outcome,
   );
-  const input = {
+  const factsIntent = {
     session: randomUUID(),
     action: 'facts' as const,
     subject: null,
@@ -1329,17 +1329,17 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
       enabled.prepare({ session: randomUUID(), action, sequence: 0, subject: null }),
     ).rejects.toMatchObject({ reason: 'denied' });
   }
-  await expect(enabled.prepare(input)).rejects.toMatchObject({ reason: 'denied' });
+  await expect(enabled.prepare(factsIntent)).rejects.toMatchObject({ reason: 'denied' });
   const study = await openDispatch(
     store,
     { ...pick, history: true, workingCopies: true, reviewFacts: true },
     outcome,
   );
-  await expect(study.prepare(input)).rejects.toMatchObject({ reason: 'unavailable' });
+  await expect(study.prepare(factsIntent)).rejects.toMatchObject({ reason: 'unavailable' });
   await expect(
-    study.prepare({ ...input, facts: { ...input.facts, revision: -1 } }),
+    study.prepare({ ...factsIntent, facts: { ...factsIntent.facts, revision: -1 } }),
   ).rejects.toMatchObject({ reason: 'denied' });
-  await expect(study.prepare({ ...input, action: 'pin' })).rejects.toMatchObject({
+  await expect(study.prepare({ ...factsIntent, action: 'pin' })).rejects.toMatchObject({
     reason: 'denied',
   });
   study.history!.close();

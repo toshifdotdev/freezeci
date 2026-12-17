@@ -1,3 +1,4 @@
+import type { Work } from '../restore/types.js';
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -928,7 +929,7 @@ function projectFacts(data: unknown, target: string, table: 'orders' | 'inventor
   return { table, at, sku: Number(values.sku), available: Number(values.available) } as const;
 }
 
-function controls(work: import('../restore/types.js').Work, residual: boolean): Control[] {
+function controls(work: Work, residual: boolean): Control[] {
   if (residual || work.pending || work.phase === 'removed') return [];
   if (work.phase === 'attention' || !work.result) return ['env recover'];
   if (work.deleting || work.detach || !work.sealed || work.result !== 'complete') return [];
@@ -1304,11 +1305,7 @@ export function exportField(
     return { table, field, value };
   return null;
 }
-function serviceEvents(
-  data: unknown,
-  w: import('../restore/types.js').Work,
-  selection: CopySelection,
-) {
+function serviceEvents(data: unknown, w: Work, selection: CopySelection) {
   const result = data as {
     schema?: string;
     target?: string;

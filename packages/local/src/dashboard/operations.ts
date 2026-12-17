@@ -6,7 +6,7 @@ import {
   type Exposure,
   StorageError,
 } from '@freezeci/storage-local';
-import type { SupportReport, FieldReport, SelectedReport } from '@freezeci/contracts/v1';
+import type { Exchange, SupportReport, FieldReport, SelectedReport } from '@freezeci/contracts/v1';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { outcomeOf, failure } from '../outcomes.js';
 
@@ -132,7 +132,7 @@ export async function openDashboard(
     reviewApplication?: true;
     field?: Pick<FieldReport, 'recipient' | 'file'>;
     support?: Pick<SupportReport, 'recipient' | 'file'>;
-    outgoing?: Extract<import('@freezeci/contracts/v1').Exchange, { command: 'exchange export' }>;
+    outgoing?: Extract<Exchange, { command: 'exchange export' }>;
     reviewRestore?: true;
     organize?: true;
   },

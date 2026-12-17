@@ -1392,16 +1392,18 @@ it('Q4 isolates signed row cursors across copies, generations, revisions and fil
       const many = new Map([['orders', sample]]);
       const delta = (page: number) =>
         compare(p, new Map(), many, { table: 'orders', page, changesOnly: true })[0]!;
-      const first = delta(1),
-        last = delta(2);
-      expect(first.added).toBe(21);
-      expect(first.page?.total).toBe(21);
-      expect(first.page?.rows).toHaveLength(20);
-      expect(last.page?.rows).toHaveLength(1);
+      const firstDelta = delta(1),
+        lastDelta = delta(2);
+      expect(firstDelta.added).toBe(21);
+      expect(firstDelta.page?.total).toBe(21);
+      expect(firstDelta.page?.rows).toHaveLength(20);
+      expect(lastDelta.page?.rows).toHaveLength(1);
       expect(
-        new Set([...first.page!.rows, ...last.page!.rows].map((x) => x.after?.amount_cents)).size,
+        new Set(
+          [...firstDelta.page!.rows, ...lastDelta.page!.rows].map((x) => x.after?.amount_cents),
+        ).size,
       ).toBe(21);
-      expect(JSON.stringify(last.page)).not.toContain('debug-');
+      expect(JSON.stringify(lastDelta.page)).not.toContain('debug-');
       expect(() => delta(3)).toThrow(/^stale$/);
       expect(() => compare(p, many, new Map([['orders', [a, a]]]))).toThrow(/^facts$/);
       expect(diff.filter((v) => v.table !== 'orders').every((v) => v.changes.length === 0)).toBe(

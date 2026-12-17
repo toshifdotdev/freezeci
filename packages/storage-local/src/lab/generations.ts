@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { BuildRef, Lineage, Study } from '@freezeci/contracts/v1';
+import type { PageSelection } from './explorer.js';
 import type { Session } from '../ledger.js';
 import { checkpoint, demand, guard, progress, refuse, type Work } from '../restore/types.js';
 import { freshWork } from '../restore/new.js';
@@ -9,7 +10,7 @@ import { machine, type Evidence } from '../restore/eligibility.js';
 import { find, verifyCapture } from '../evidence.js';
 import { commit, type Rows } from './checkpoints.js';
 export type Context = {
-  comparison?: import('./explorer.js').PageSelection;
+  comparison?: PageSelection;
   s: Session;
   id: string;
   digest: string;

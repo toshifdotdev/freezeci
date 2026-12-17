@@ -572,7 +572,7 @@ it.each(['field', 'support'] as const)(
 
 it('hands only the enrolled capture to a fresh terminal review after a clean drain', async () => {
   const { host, send, free, signals } = setup();
-  const review = vi.fn(async (_args: readonly string[]) => {
+  const review = vi.fn<NonNullable<Parameters<typeof ui>[1]>>(async () => {
     expect(host.all).toHaveBeenCalled();
     expect(host.close).toHaveBeenCalledOnce();
     free();
@@ -604,7 +604,7 @@ it('rejects import paths and cancels the handoff on shutdown failure, extra inpu
     const { host, send, free, signals, fixture } = setup();
     vi.mocked(openWelcome).mockResolvedValueOnce(fixture.api);
     if (fault === 'close') vi.mocked(host.close).mockRejectedValueOnce(Error('private'));
-    const review = vi.fn(async (_args: readonly string[]) => ({
+    const review = vi.fn<NonNullable<Parameters<typeof ui>[1]>>(async () => ({
       exit: 0,
       stdout: 'reviewed',
       stderr: '',
