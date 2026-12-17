@@ -109,6 +109,22 @@ async function stream(
 export function previewValid(valid: () => boolean, until: number, now: () => number) {
   return () => valid() && now() < until;
 }
+export function attemptHandles(handles: Map<string, string>) {
+  const pageHandles = new Map(Array.from(handles, ([key, value]) => [value, key] as const));
+  return function handleFor(capture: string) {
+    const known = pageHandles.get(capture);
+    if (known && handles.get(known) === capture) {
+      handles.delete(known);
+      handles.set(known, capture);
+      return known;
+    }
+    while (handles.size >= 256) handles.delete(handles.keys().next().value!);
+    const attempt = randomUUID();
+    handles.set(attempt, capture);
+    pageHandles.set(capture, attempt);
+    return attempt;
+  };
+}
 export async function handle(
   api: Dashboard,
   auth: Sessions,
@@ -185,6 +201,54 @@ export async function handle(
     }
     await fence();
     const gate = auth.grant(t);
+    if (name === 'investigation' || name === 'components' || name === 'component') {
+      const selected = name === 'component' ? t.components?.get(id) : undefined;
+      const attempt = name === 'component' ? selected?.attempt : id;
+      if (!attempt) deny(404, 'metadata');
+      const capture = t.attempts?.get(attempt);
+      if (!capture) deny(404, 'metadata');
+      const { components, ...summary } = await api.inspect(
+        gate,
+        t.revision,
+        capture,
+        () => !res.destroyed && performance.now() < deadline,
+      );
+      const state = await snapshot(api, auth);
+      if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
+      const checkedAt = auth.fence(t, state);
+      if (t.attempts?.get(attempt) !== capture) deny(409, 'metadata');
+      const base = {
+        scope: t.target,
+        epoch,
+        checkedAt,
+        source: 'paired' as const,
+        project: state.project,
+        attempt,
+        manifest: summary.manifest,
+      };
+      if (name === 'investigation') return send(res, 'Investigation', { ...summary, ...base });
+      if (name === 'component') {
+        if (
+          !selected ||
+          t.components?.get(id) !== selected ||
+          selected.manifest !== summary.manifest
+        )
+          deny(409, 'metadata');
+        const entry = components.find((c) => c.id === selected.component);
+        if (!entry) deny(404, 'metadata');
+        const { id: internal, ...item } = entry;
+        if (internal !== selected.component) deny(404, 'metadata');
+        return send(res, 'Component', { ...base, ...item, component: id });
+      }
+      const handles = (t.components ??= new Map());
+      const items = components.map(({ id: internal, ...item }) => {
+        while (handles.size >= 256) handles.delete(handles.keys().next().value!);
+        const component = randomUUID();
+        handles.set(component, { attempt, component: internal, manifest: summary.manifest });
+        return { ...item, component };
+      });
+      return send(res, 'Components', { ...base, items });
+    }
     if (name === 'search') {
       const query = payload(m, 'InvestigationSearch');
       const page = await api.search(
@@ -198,12 +262,20 @@ export async function handle(
       if (t.epoch !== epoch || res.destroyed || performance.now() >= deadline) deny(409, 'epoch');
       const checkedAt = auth.fence(t, state);
       const handles = (t.attempts ??= new Map<string, string>());
+      const handleFor = attemptHandles(handles);
       const items = page.items.map((row) => {
-        while (handles.size >= 256) handles.delete(handles.keys().next().value!);
-        const attempt = randomUUID();
-        handles.set(attempt, row.id);
+        const attempt = handleFor(row.id);
         return {
           attempt,
+          saved: row.saved,
+          relationship: row.relationship,
+          related: row.related
+            ? {
+                attempt: handleFor(row.related.id),
+                status: row.related.status,
+                retry: row.related.retry,
+              }
+            : null,
           created: Date.parse(row.created),
           reviewAt: row.reviewAt,
           repository: row.repository,

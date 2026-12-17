@@ -29,6 +29,7 @@ const Capabilities = lease.extend({
   target: token,
   project: z.enum(['checkout', 'reservation']),
   canPin: z.boolean(),
+  history: z.boolean(),
   reason: z.enum(['ready', 'pinned', 'pending', 'hold']),
   views: z.array(id).max(8),
 });
@@ -180,6 +181,7 @@ const historyStates = {
   pinned: z.boolean(),
 };
 const InvestigationSearch = z.strictObject({
+  term: label.nullable(),
   ...historyFields,
   trust: historyStates.trust.nullable(),
   completeness: historyStates.completeness.nullable(),
@@ -200,6 +202,15 @@ const Investigations = Projects.extend({
         ...historyFields,
         ...historyStates,
         attempt: id,
+        saved: z.int().min(0).max(32).nullable(),
+        relationship: z.enum(['unknown', 'none', 'linked']),
+        related: z
+          .strictObject({
+            attempt: id,
+            status: historyStates.status,
+            retry: z.int().nonnegative().nullable(),
+          })
+          .nullable(),
         created: clock,
         retry: z.int().nonnegative().nullable(),
         reviewAt: clock,
@@ -208,7 +219,57 @@ const Investigations = Projects.extend({
     .max(50),
   next: token.nullable(),
 });
+const Investigation = Projects.extend({
+  attempt: id,
+  manifest: token,
+  signer: token,
+  origin: z.enum(['local', 'manual', 'github-actions']),
+  selection: z.enum(['original', 'full', 'database-only']),
+  timing: z.strictObject({
+    detectedAt: clock,
+    exportStart: clock.nullable(),
+    snapshotAt: clock.nullable(),
+    exportEnd: clock.nullable(),
+    cleanupStart: clock.nullable(),
+    cleanupEnd: clock.nullable(),
+    before: z.boolean().nullable(),
+    after: z.boolean().nullable(),
+    cleanup: z.enum(['succeeded', 'failed', 'unknown']),
+    writes: z.enum(['quiesced', 'concurrent', 'unknown']),
+    order: z.enum(['proved', 'unproved', 'manual']),
+  }),
+  retry: z.int().nonnegative(),
+  test: label,
+  status: historyStates.status,
+  expected: z.enum(['passed', 'failed', 'skipped']),
+  assertion: z.enum(['matched', 'mismatch', 'unknown']),
+  created: clock,
+  finalized: clock,
+  completeness: historyStates.completeness,
+  pinned: z.boolean(),
+  reviewAt: clock,
+});
+const componentFields = {
+  component: id,
+  role: z.enum(['database', 'image', 'trace', 'log', 'screenshot']),
+  requiredFor: z.enum(['both', 'full', 'optional']),
+  state: z.enum(['present', 'missing', 'corrupt', 'omitted', 'failed', 'excluded']),
+  reason: z
+    .enum(['timeout', 'limit', 'unsafe', 'interrupted', 'missing', 'source-changed', 'policy'])
+    .nullable(),
+  bytes: z.int().min(1).max(200000000).nullable(),
+  sha256: token.nullable(),
+};
+const Components = Projects.extend({
+  attempt: id,
+  manifest: token,
+  items: z.array(z.strictObject(componentFields)).min(2).max(32),
+});
+const Component = Projects.extend({ attempt: id, manifest: token, ...componentFields });
 export const dto = {
+  Investigation,
+  Components,
+  Component,
   InvestigationSearch,
   Investigations,
   Presentation,

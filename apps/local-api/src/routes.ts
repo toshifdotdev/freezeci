@@ -19,6 +19,9 @@ export const endpoints = [
   ['capabilities', 'GET', 'capabilities'],
   ['projects', 'GET', 'projects'],
   ['search', 'POST', 'investigations/search'],
+  ['investigation', 'GET', 'investigations/:id'],
+  ['components', 'GET', 'captures/:id/components'],
+  ['component', 'GET', 'components/:id'],
   ['overview', 'GET', 'overview'],
   ['preferences', 'GET', 'preferences'],
   ['validate', 'POST', 'preferences/validate'],
@@ -191,7 +194,17 @@ export function metadata(req: IncomingMessage, build: Wire['Build'], name: Route
   if (!uuid.test(request)) deny(400, 'request');
   const scope = get('scope');
   if (
-    ['projects', 'overview', 'search', 'preferences', 'validate', 'save'].includes(name)
+    [
+      'projects',
+      'overview',
+      'search',
+      'investigation',
+      'components',
+      'component',
+      'preferences',
+      'validate',
+      'save',
+    ].includes(name)
       ? !hex.test(scope)
       : req.headers['x-freezeci-scope'] !== undefined
   )

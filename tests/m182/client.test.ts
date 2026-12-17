@@ -18,6 +18,7 @@ const cap: Wire['Capabilities'] = {
   nonces: [1, 2, 3, 4].map(key),
   target: key(5),
   epoch: key(6),
+  history: false,
   canPin: true,
   project: 'checkout',
   reason: 'ready',
@@ -582,4 +583,105 @@ it('E0 rejects duplicate or oversized nonce leases and mismatched save replies',
     await refused(t.api.save(cap.target, draft));
   }
   expect(t.writes).toEqual(cap.nonces.slice(0, 3));
+});
+
+it('binds private history reads to their selectors and keeps criteria out of paths', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const scope = cap.target;
+  const attempt = randomUUID(),
+    component = randomUUID();
+  const project = {
+    scope,
+    epoch: cap.epoch,
+    project: cap.project,
+    source: 'paired',
+    checkedAt: 1,
+  } as const;
+  const filter: Wire['InvestigationSearch'] = {
+    repository: null,
+    branch: null,
+    revision: null,
+    pullRequest: null,
+    run: null,
+    test: null,
+    term: 'guest',
+    trust: null,
+    completeness: null,
+    availability: null,
+    pinned: false,
+    status: 'failed',
+    retention: null,
+    from: null,
+    through: null,
+    limit: 25,
+    cursor: null,
+  };
+  const page = { ...project, observedAt: 1, items: [], next: null };
+  t.respond(async (req) => {
+    expect(req.headers.get('x-freezeci-scope')).toBe(scope);
+    expect(await req.json()).toEqual(filter);
+    return t.reply(req, page);
+  });
+  expect(await t.api.search(scope, filter)).toEqual(page);
+  expect(t.requests.at(-1)).toBe('POST /local/v1/investigations/search');
+  const summary = {
+    ...project,
+    attempt,
+    manifest: key(7),
+    signer: key(8),
+    origin: 'local',
+    selection: 'original',
+    timing: {
+      detectedAt: 1,
+      exportStart: null,
+      snapshotAt: null,
+      exportEnd: null,
+      cleanupStart: null,
+      cleanupEnd: null,
+      before: false,
+      after: null,
+      cleanup: 'unknown',
+      writes: 'unknown',
+      order: 'unproved',
+    },
+    retry: 0,
+    test: 'guest',
+    status: 'failed',
+    expected: 'passed',
+    assertion: 'mismatch',
+    created: 1,
+    finalized: 2,
+    completeness: 'complete',
+    pinned: false,
+    reviewAt: 3,
+  };
+  t.send(summary);
+  expect(await t.api.investigation(scope, attempt)).toEqual(summary);
+  await refused(t.api.investigation(scope, component));
+  const item = {
+    component,
+    role: 'database',
+    requiredFor: 'both',
+    state: 'present',
+    reason: null,
+    bytes: 123,
+    sha256: key(1),
+  };
+  const record = { ...project, attempt, manifest: key(7) };
+  const parts = {
+    ...record,
+    items: [item, { ...item, role: 'image', component: randomUUID(), requiredFor: 'full' }],
+  };
+  t.send(parts);
+  expect(await t.api.components(scope, attempt)).toEqual(parts);
+  t.send({ ...parts, items: [item, item] });
+  await refused(t.api.components(scope, attempt));
+  t.send({ ...record, ...item });
+  expect(await t.api.component(scope, component)).toEqual({ ...record, ...item });
+  await refused(t.api.component(scope, attempt));
+  const prior = t.requests.length;
+  await refused(t.api.component(scope, '../overview'));
+  expect(t.requests).toHaveLength(prior);
+  expect(t.writes).toEqual(cap.nonces.slice(0, 1));
 });

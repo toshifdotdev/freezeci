@@ -11,15 +11,16 @@ import { QueryClient } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
 import { createStore, useStore } from 'zustand';
 import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
+import { Investigations } from './investigations';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
 import { connection, problem } from './foundation';
 import type { Session, View } from './session';
 
 type Display = Wire['Presentation'];
-type Section = 'activity' | 'overview' | 'preferences';
+type Section = 'investigations' | 'activity' | 'overview' | 'preferences';
 type Summary = Pick<Wire['Overview'], 'health' | 'reason' | 'activity' | 'checkedAt'>;
-const sections: Section[] = ['overview', 'activity', 'preferences'];
+const sections: Section[] = ['overview', 'investigations', 'activity', 'preferences'];
 const pinState = {
   ready: 'Eligible for a pin request',
   pinned: 'Pinned',
@@ -407,6 +408,10 @@ export function Dashboard({
   }
   function go(id: Destination) {
     if (unavailable(id) || active.current || !current()) return;
+    if (id === 'investigations' && pane === id) {
+      content.current?.querySelector('h1')?.focus();
+      return;
+    }
     try {
       const scope = api.access();
       if (pane === 'preferences') scope.discard();
@@ -416,6 +421,8 @@ export function Dashboard({
         report(undefined);
         show(id);
         void request(id);
+      } else if (id === 'investigations') {
+        show(id);
       } else if (id === 'preferences') {
         baseline(undefined);
         show(id);
@@ -462,21 +469,23 @@ export function Dashboard({
           </RailItem>
         </div>
         <nav aria-label="Local workspace">
-          {sections.map((id) => (
-            <RailItem compact={collapsed} name={labels[id]} key={id}>
-              <button
-                type="button"
-                aria-describedby={unavailable(id) ? 'navigation-paused' : undefined}
-                aria-label={labels[id]}
-                aria-current={pane === id ? 'page' : undefined}
-                aria-disabled={!!unavailable(id)}
-                onClick={() => go(id)}
-              >
-                <Glyph name={id} />
-                <span>{labels[id]}</span>
-              </button>
-            </RailItem>
-          ))}
+          {sections
+            .filter((id) => api.menu().some((c) => c.id === id))
+            .map((id) => (
+              <RailItem compact={collapsed} name={labels[id]} key={id}>
+                <button
+                  type="button"
+                  aria-describedby={unavailable(id) ? 'navigation-paused' : undefined}
+                  aria-label={labels[id]}
+                  aria-current={pane === id ? 'page' : undefined}
+                  aria-disabled={!!unavailable(id)}
+                  onClick={() => go(id)}
+                >
+                  <Glyph name={id === 'investigations' ? 'search' : id} />
+                  <span>{labels[id]}</span>
+                </button>
+              </RailItem>
+            ))}
         </nav>
         <RailItem compact={collapsed} name="End session">
           <Button
@@ -509,7 +518,9 @@ export function Dashboard({
               Minimize motion
             </button>
             <CommandDrawer
-              entries={api.menu()}
+              entries={api
+                .menu()
+                .filter((entry) => pane !== 'investigations' || entry.purpose === 'read')}
               go={go}
               blocked={blocked}
               project={project}
@@ -544,7 +555,9 @@ export function Dashboard({
               )}
             </div>
           )}
-          {pane === 'activity' ? (
+          {pane === 'investigations' ? (
+            <Investigations api={api} />
+          ) : pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (
             <Overview

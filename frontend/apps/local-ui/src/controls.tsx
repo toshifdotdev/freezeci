@@ -5,6 +5,7 @@ import { Glyph } from '@freezeci/ui';
 type Choice = ReturnType<typeof commands>[number];
 export const labels = {
   overview: 'Overview',
+  investigations: 'Investigations',
   activity: 'Operations',
   preferences: 'Appearance',
   pin: 'New pin request',
@@ -14,6 +15,7 @@ export const labels = {
 export type Destination = Choice['id'];
 const terms: Record<Destination, string> = {
   overview: 'machine project summary health',
+  investigations: 'search attempts evidence failure tests repository commit',
   activity: 'activity receipt result history records outcome',
   preferences: 'settings theme color density layout text motion',
   pin: 'review pin keep retain capture',
@@ -217,7 +219,7 @@ export function CommandDrawer({
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => choose(e)}
                   >
-                    <Glyph name={e.id} />
+                    <Glyph name={e.id === 'investigations' ? 'search' : e.id} />
                     {labels[e.id]}
                     <small>
                       {reason(e)

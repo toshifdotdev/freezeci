@@ -92,7 +92,7 @@ export function decode(bytes: Uint8Array, max: number) {
 // Interpret only the closed JSON Schema subset emitted by the pinned generator.
 // No eval, remote references, dynamic code generation or user-provided patterns.
 export type Shape = {
-  type?: string;
+  type?: string | string[];
   enum?: unknown[];
   const?: unknown;
   pattern?: string;
@@ -107,6 +107,16 @@ export type Shape = {
   required?: string[];
 };
 export function accepts(shape: Shape, x: unknown): boolean {
+  // The pinned generator compacts the union of two bare types. Accept only
+  // its exact nullable boolean form, never a general unconstrained type array.
+  if (Array.isArray(shape.type))
+    return (
+      Object.keys(shape).length === 1 &&
+      shape.type.length === 2 &&
+      shape.type.includes('boolean') &&
+      shape.type.includes('null') &&
+      (x === null || typeof x === 'boolean')
+    );
   if (shape.anyOf) return shape.anyOf.some((s) => accepts(s, x));
   if (Object.hasOwn(shape, 'const')) return shape.const === x;
   if (shape.enum) return shape.enum.includes(x);

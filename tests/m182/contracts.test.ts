@@ -48,8 +48,56 @@ const scoped = {
   source: 'paired',
 } as const;
 const draft = { revision: key, values: prefs.values };
+const part = {
+  component: randomUUID(),
+  role: 'database',
+  requiredFor: 'both',
+  state: 'present',
+  reason: null,
+  bytes: 128,
+  sha256: key,
+} as const;
 const vectors: Wire = {
+  Investigation: {
+    ...scoped,
+    attempt: id,
+    manifest: key,
+    signer: key,
+    origin: 'local',
+    selection: 'original',
+    timing: {
+      detectedAt: 1,
+      exportStart: null,
+      snapshotAt: null,
+      exportEnd: null,
+      cleanupStart: null,
+      cleanupEnd: null,
+      before: null,
+      after: null,
+      cleanup: 'unknown',
+      writes: 'unknown',
+      order: 'unproved',
+    },
+    retry: 0,
+    test: 'checkout',
+    status: 'failed',
+    expected: 'passed',
+    assertion: 'mismatch',
+    created: 1,
+    finalized: 2,
+    completeness: 'complete',
+    pinned: false,
+    reviewAt: 3,
+  },
+  Components: {
+    ...scoped,
+    attempt: id,
+    manifest: key,
+    items: [part, { ...part, component: randomUUID(), role: 'image', requiredFor: 'full' }],
+  },
+  Component: { ...scoped, attempt: id, manifest: key, ...part },
   InvestigationSearch: {
+    term: null,
     repository: null,
     branch: null,
     revision: null,
@@ -89,6 +137,7 @@ const vectors: Wire = {
     ...lease,
     target: key,
     project: 'checkout',
+    history: false,
     canPin: true,
     reason: 'ready',
     views: [],
@@ -136,6 +185,9 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'capabilities get capabilities 200',
     'projects get projects 200',
     'search post investigations/search 200',
+    'investigation get investigations/{id} 200',
+    'components get captures/{id}/components 200',
+    'component get components/{id} 200',
     'overview get overview 200',
     'preferences get preferences 200',
     'validate post preferences/validate 200',
@@ -148,7 +200,7 @@ it('Q2 locks wire inventory, protected paths, status codes, generated types and 
     'watch get operations/{id}/events 200',
     'cancel post operations/{id}/cancel 200',
   ]);
-  expect(Object.keys(protocol.paths)).toHaveLength(16);
+  expect(Object.keys(protocol.paths)).toHaveLength(19);
   expect(Object.keys(reasons)).toEqual([
     '400',
     '401',
@@ -209,6 +261,7 @@ it('Q2 rejects malformed, duplicate, ambiguous and excessive input before mappin
 });
 it('Q2 checks populated search filters in the strict browser subset', () => {
   const search: Wire['InvestigationSearch'] = {
+    term: 'guest',
     repository: '32',
     branch: 'main',
     revision: 'b'.repeat(40),
@@ -237,6 +290,16 @@ it('Q2 checks populated search filters in the strict browser subset', () => {
   expect(browser.accepts(shape.completeness!, search.completeness)).toBe(true);
   expect(browser.accepts(shape.availability!, search.availability)).toBe(true);
   expect(browser.accepts(shape.pinned!, search.pinned)).toBe(true);
+  for (const value of [true, false, null, 'false', 0, 1, {}, []]) {
+    const accepted = value === null || typeof value === 'boolean';
+    expect(accepts(shape.pinned!, value)).toBe(accepted);
+    expect(browser.accepts(shape.pinned!, value)).toBe(accepted);
+    expect(dto.InvestigationSearch.safeParse({ ...search, pinned: value }).success).toBe(accepted);
+  }
+  for (const type of [['boolean'], ['boolean', 'string'], ['boolean', 'null', 'integer']]) {
+    expect(accepts({ type }, true)).toBe(false);
+  }
+  expect(accepts({ type: ['boolean', 'null'], enum: [null] }, true)).toBe(false);
   expect(browser.accepts(shape.status!, search.status)).toBe(true);
   expect(browser.accepts(shape.retention!, search.retention)).toBe(true);
   expect(browser.accepts(shape.from!, search.from)).toBe(true);

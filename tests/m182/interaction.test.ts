@@ -18,6 +18,7 @@ function create() {
     nonces: ['a'.repeat(64)],
     target: 'b'.repeat(64),
     epoch: 'c'.repeat(64),
+    history: false,
     canPin: true,
     project: 'reservation',
     reason: 'ready',
@@ -42,6 +43,9 @@ function create() {
   };
   const approved: Wire['Plan'] = { ...plan, decision: 'approved' };
   const port = {
+    investigation: vi.fn<wire.Client['investigation']>(),
+    components: vi.fn<wire.Client['components']>(),
+    component: vi.fn<wire.Client['component']>(),
     search: vi.fn<wire.Client['search']>(),
     projects: vi.fn<wire.Client['projects']>(),
     overview: vi.fn<wire.Client['overview']>(),

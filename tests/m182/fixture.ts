@@ -7,6 +7,7 @@ import { hostDescriptor } from '../../scripts/m182/spec.ts';
 
 export const { build } = hostDescriptor(process.env.GITHUB_SHA ?? 'a'.repeat(40));
 export const state = {
+  history: false,
   trust: '0'.repeat(64),
   revision: '1'.repeat(64),
   reason: 'ready',
@@ -133,6 +134,9 @@ export function sample(items: Wire['Status'][] = [row()]) {
   let owner = '';
   let saved = appearance();
   const api: Dashboard = {
+    async inspect() {
+      throw new Refusal(404);
+    },
     async search() {
       throw new Refusal(404);
     },

@@ -19,6 +19,9 @@ export const operations = [
   ['capabilities', 'get', 'capabilities', null, 'Capabilities', 200],
   ['projects', 'get', 'projects', null, 'Projects', 200],
   ['search', 'post', 'investigations/search', 'InvestigationSearch', 'Investigations', 200],
+  ['investigation', 'get', 'investigations/{id}', null, 'Investigation', 200],
+  ['components', 'get', 'captures/{id}/components', null, 'Components', 200],
+  ['component', 'get', 'components/{id}', null, 'Component', 200],
   ['overview', 'get', 'overview', null, 'Overview', 200],
   ['preferences', 'get', 'preferences', null, 'Preferences', 200],
   ['validate', 'post', 'preferences/validate', 'Draft', 'Diff', 200],
@@ -40,7 +43,17 @@ for (const [operationId, method, route, input, output, status] of operations) {
     'X-Freezeci-Revision',
     'X-Freezeci-Request',
     ...(operationId === 'version' ? [] : ['X-Freezeci-Proof']),
-    ...(['projects', 'overview', 'search', 'preferences', 'validate', 'save'].includes(operationId)
+    ...([
+      'projects',
+      'overview',
+      'search',
+      'investigation',
+      'components',
+      'component',
+      'preferences',
+      'validate',
+      'save',
+    ].includes(operationId)
       ? ['X-Freezeci-Scope']
       : []),
     ...(paired && method !== 'get' ? ['X-Freezeci-Nonce'] : []),

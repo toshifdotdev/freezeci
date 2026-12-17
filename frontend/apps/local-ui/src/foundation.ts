@@ -41,6 +41,14 @@ const registry = {
     shortcut: 'k',
     allowed: () => true,
   },
+  investigations: {
+    page: 'C03',
+    purpose: 'read',
+    owner: 'library',
+    help: 'Search signed attempts and inspect evidence metadata.',
+    shortcut: null,
+    allowed: (cap: Cap) => cap.history,
+  },
   activity: {
     page: 'C02',
     purpose: 'read',
@@ -84,20 +92,22 @@ const registry = {
 } satisfies Record<string, Command>;
 type Action = keyof typeof registry;
 export function commands(c: Cap, row?: Activity) {
-  return (Object.keys(registry) as Action[]).map((id) => {
-    const entry: Command = registry[id];
-    const enabled = entry.allowed(c, row);
-    return {
-      id,
-      page: entry.page,
-      owner: entry.owner,
-      help: entry.help,
-      shortcut: entry.shortcut,
-      purpose: entry.purpose,
-      reason: enabled ? ('ready' as const) : id === 'pin' ? c.reason : ('unavailable' as const),
-      enabled,
-    };
-  });
+  return (Object.keys(registry) as Action[])
+    .filter((id) => id !== 'investigations' || c.history)
+    .map((id) => {
+      const entry: Command = registry[id];
+      const enabled = entry.allowed(c, row);
+      return {
+        id,
+        page: entry.page,
+        owner: entry.owner,
+        help: entry.help,
+        shortcut: entry.shortcut,
+        purpose: entry.purpose,
+        reason: enabled ? ('ready' as const) : id === 'pin' ? c.reason : ('unavailable' as const),
+        enabled,
+      };
+    });
 }
 export function shortcut(
   e: Pick<
@@ -188,7 +198,18 @@ export function boundary() {
 
 type Port = Pick<
   Client,
-  'projects' | 'overview' | 'preferences' | 'validate' | 'save' | 'ensure' | 'epoch' | 'deadline'
+  | 'projects'
+  | 'search'
+  | 'investigation'
+  | 'components'
+  | 'component'
+  | 'overview'
+  | 'preferences'
+  | 'validate'
+  | 'save'
+  | 'ensure'
+  | 'epoch'
+  | 'deadline'
 >;
 type Context = {
   client: Port;
@@ -300,6 +321,7 @@ export function workspace(context: Context, cap: Cap) {
       cap.epoch === next.epoch &&
       cap.target === next.target &&
       cap.project === next.project &&
+      cap.history === next.history &&
       cap.canPin === next.canPin &&
       cap.reason === next.reason,
     current() {
@@ -325,6 +347,28 @@ export function workspace(context: Context, cap: Cap) {
       interrupt();
       stale = true;
     },
+    search: (query: Wire['InvestigationSearch']) =>
+      read((s) => {
+        if (!cap.history || page !== 'C03') throw new Refused(404);
+        return client.search(cap.target, query, s).then(assertProject);
+      }, 'page'),
+    inspect: (id: string) =>
+      read(async (s) => {
+        if (!cap.history || page !== 'C03') throw new Refused(404);
+        const record = assertProject(await client.investigation(cap.target, id, s));
+        check(s);
+        const parts = assertProject(await client.components(cap.target, id, s));
+        if (record.manifest !== parts.manifest || record.attempt !== parts.attempt)
+          throw new Refused(409);
+        return { record, parts };
+      }, 'page'),
+    component: (attempt: string, manifest: string, id: string) =>
+      read(async (s) => {
+        if (!cap.history || page !== 'C03') throw new Refused(404);
+        const entry = assertProject(await client.component(cap.target, id, s));
+        if (entry.manifest !== manifest || entry.attempt !== attempt) throw new Refused(409);
+        return entry;
+      }, 'feature'),
     projects: () => read((s) => client.projects(cap.target, s).then(assertProject), 'projects'),
     overview: () => read((s) => client.overview(cap.target, s).then(assertProject), 'page'),
     async preferences() {

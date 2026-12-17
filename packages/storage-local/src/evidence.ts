@@ -83,8 +83,26 @@ export function verifyCapture(s: Session, c: Capture) {
 // Listing attests only to the signed manifest and its bindings to the ledger.
 // The caller cannot substitute this projection for full payload verification.
 export async function signedSummary(s: Session, c: Capture) {
-  const { attempt, outcome, comparisonOf, createdAt } = await boundCapture(s, c, () => {});
-  return { attempt, outcome, comparisonOf, createdAt };
+  const {
+    attempt,
+    outcome,
+    comparisonOf,
+    createdAt,
+    timing,
+    components,
+    completeness,
+    finalizedAt,
+  } = await boundCapture(s, c, () => {});
+  return {
+    attempt,
+    outcome,
+    comparisonOf,
+    createdAt,
+    timing,
+    components,
+    completeness,
+    finalizedAt,
+  };
 }
 
 async function boundCapture(s: Session, c: Capture, inspectPart: (p: BlobRef) => void) {

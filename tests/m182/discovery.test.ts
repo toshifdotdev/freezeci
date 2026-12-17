@@ -34,6 +34,7 @@ function example(n: number): Entry {
     completeness: 'complete',
     retry: n - 1,
     status: n === 1 ? 'failed' : 'passed',
+    saved: 2,
     comparisonOf: n === 1 ? null : id(1),
     manifest: 'a'.repeat(64),
   };
@@ -130,5 +131,28 @@ it('preserves signed history after payload loss and still rejects full verificat
     });
   } finally {
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('only links signed comparisons and binds substring search to its own cursor', () => {
+  const base = example(1);
+  const retry = { ...example(2), comparisonOf: base.id, status: 'passed' as const };
+  const orphan = { ...example(3), comparisonOf: null };
+  const index = new DiscoveryIndex(project, 'links', [base, retry, orphan], now);
+  try {
+    const page = index.search(project, 'links', { term: 'CheCk' }, 1, null, now);
+    expect(page.items).toEqual([base]);
+    expect(index.relation(base)).toEqual({
+      relationship: 'linked',
+      related: { id: retry.id, status: 'passed', retry: 1 },
+    });
+    expect(index.relation(retry)).toMatchObject({
+      related: { id: base.id, status: 'failed', retry: 0 },
+    });
+    expect(index.relation(orphan)).toEqual({ relationship: 'unknown', related: null });
+    expect(() => index.search(project, 'links', { term: 'other' }, 1, page.next, now)).toThrow();
+    expect(index.search(project, 'links', { term: 'other' }, 1, null, now).items).toEqual([]);
+  } finally {
+    index.close();
   }
 });

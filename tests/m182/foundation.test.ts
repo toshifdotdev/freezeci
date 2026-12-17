@@ -16,6 +16,7 @@ function fixture(saveBarrier?: Promise<void>) {
   const token = 'a'.repeat(64);
   const cap: Wire['Capabilities'] = {
     reason: 'ready',
+    history: false,
     canPin: true,
     project: 'checkout',
     target: token,
@@ -45,6 +46,9 @@ function fixture(saveBarrier?: Promise<void>) {
   let saved = current;
   const values = { ...current.values, theme: 'Carbon' as const };
   const client = {
+    investigation: vi.fn<Client['investigation']>(),
+    components: vi.fn<Client['components']>(),
+    component: vi.fn<Client['component']>(),
     search: vi.fn<Client['search']>(),
     projects: vi.fn<Client['projects']>().mockResolvedValue(project),
     overview: vi.fn<Client['overview']>().mockResolvedValue(summary),
@@ -85,6 +89,10 @@ it('E0 keeps all reserved routes inert and never grants a write through navigati
   expect(new Set(Object.values(destinations)).size).toBe(15);
   expect(Object.values(destinations).every((path) => /^\/[a-z]+\/$/.test(path))).toBe(true);
   expect(ui.current()).toBe('C02');
+  expect(() => ui.select('investigations')).toThrow(Refused);
+  expect(commands({ ...cap, history: true })).toContainEqual(
+    expect.objectContaining({ id: 'investigations', page: 'C03', purpose: 'read', enabled: true }),
+  );
   expect(ui.select('preferences')).toMatchObject({ purpose: 'read', page: 'C15' });
   expect(ui.current()).toBe('C15');
   expect(ui.select('pin').purpose).toBe('review');
@@ -103,6 +111,7 @@ it('E0 keeps all reserved routes inert and never grants a write through navigati
     { epoch: 'x' },
     { target: 'y' },
     { reason: 'hold' as const },
+    { history: true },
     { canPin: false },
   ])
     expect(ui.matches({ ...cap, ...change })).toBe(false);

@@ -1,3 +1,4 @@
+import { metadata } from './metadata.js';
 import { locked } from '../database.js';
 import { drift } from '../catalog.js';
 import { join } from 'node:path';
@@ -58,6 +59,7 @@ async function summarize(s: Session, c: Capture, allowed: Set<string>): Promise<
     const origin = d.attempt.origin;
     return {
       ...common,
+      saved: d.components.filter((p) => p.result.state === 'saved').length,
       repository: origin.kind === 'github-actions' ? origin.repositoryId : null,
       branch: origin.branch,
       revision: origin.checkout,
@@ -90,6 +92,7 @@ async function summarize(s: Session, c: Capture, allowed: Set<string>): Promise<
     return {
       ...common,
       created: new Date(c.created).toISOString(),
+      saved: null,
       test: null,
       branch: null,
       revision: null,
@@ -183,7 +186,13 @@ export function projectHistory(store: Store, resolve: (s: Session) => Authority)
             end.trust !== trust
           )
             fail('conflict');
-          return { ...result, observedAt: observation.at, revision: head };
+          const ready = index;
+          return {
+            ...result,
+            items: result.items.map((item) => ({ ...item, ...ready.relation(item) })),
+            observedAt: observation.at,
+            revision: head,
+          };
         }),
       );
       guard();
@@ -195,5 +204,26 @@ export function projectHistory(store: Store, resolve: (s: Session) => Authority)
       if (active.get(session) === ticket) active.delete(session);
     }
   }
-  return { search, revoke, close };
+  async function inspect(input: Pick<Read, 'valid' | 'connected'>, id: string) {
+    function check() {
+      if (closed || !input.valid()) fail('revoked');
+      if (input.connected && !input.connected()) fail('conflict');
+    }
+    check();
+    const result = await locked(store.home, false, () =>
+      access(store, false, async (s) => {
+        check();
+        const { project, head, trust } = resolve(s);
+        const record = await metadata(s, project, id);
+        const current = resolve(s);
+        if (current.head !== head || current.project !== project || current.trust !== trust)
+          fail('conflict');
+        check();
+        return { record, revision: head };
+      }),
+    );
+    check();
+    return result;
+  }
+  return { search, inspect, revoke, close };
 }

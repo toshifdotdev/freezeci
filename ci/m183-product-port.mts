@@ -161,6 +161,7 @@ export function channel(signal: AbortSignal): Client {
         project: project.project,
         target: project.scope,
         epoch: project.epoch,
+        history: false,
         canPin: true,
         reason: 'ready',
         views,
@@ -175,6 +176,15 @@ export function channel(signal: AbortSignal): Client {
     async close() {
       closed = true;
       pending = undefined;
+    },
+    async investigation() {
+      throw new Refused(404);
+    },
+    async component() {
+      throw new Refused(404);
+    },
+    async components() {
+      throw new Refused(404);
     },
     async search() {
       throw new Refused(404);

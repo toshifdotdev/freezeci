@@ -54,13 +54,11 @@ const allowed = [
   /^M182 (?:view|axe|page|reconnect|live (?:checkout|reservation)|coverage (?:cli|contracts|local|storage-local|local-api|local-ui|controls|authority|business|hooks|ui|tests|gates|all))(?: \d{1,12}){2,12}$/,
   /^M182 coverage parts [01] [01]$/,
   /^M182 coverage (?:child|suite|host|components|ports|sdk|native|companion)(?: \d{1,6}){4}$/,
-  /^M182 coverage sources 119 \d{1,3} \d{1,3}$/,
-  /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105)(?: \d{1,6}){16}$/,
-  /^M182 coverage rows 117(?: \d{1,6}){12}$/,
-  /^M182 coverage rows 113(?: \d{1,6}){16}$/,
+  /^M182 coverage sources 123 \d{1,3} \d{1,3}$/,
+  /^M182 coverage rows (?:1|5|9|13|17|21|25|29|33|37|41|45|49|53|57|61|65|69|73|77|81|85|89|93|97|101|105|109|113|117)(?: \d{1,6}){16}$/,
+  /^M182 coverage rows 121(?: \d{1,6}){12}$/,
   /^M183 inventory (?:core 354 302 293 4|ui 320 216 208 3)$/,
   /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
-  /^M182 coverage rows 109(?: \d{1,6}){16}$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
   /^M183 presentation (?:checkout|reservation)(?: \d{1,6}){5}$/,
   /^M182 memory (?:before|after|controlBefore|controlAfter) [0-2](?: \d{1,12}){7}$/,
@@ -101,7 +99,7 @@ for (const source of lines) {
     label === 'coverage' &&
     rc !== '0' &&
     gaps.length < 512 &&
-    /^M182 gaps (?:[1-9]\d?|10\d|11\d)(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
+    /^M182 gaps (?:[1-9]\d?|10\d|11\d|12[0-3])(?: [1-9]\d{0,3}[012]){1,24}$/.test(line)
   )
     gaps.push(line);
   if (
@@ -185,9 +183,16 @@ function tests(discovery = false) {
   console.log('M182 tests', old, fresh, failures, found.size, Number(data.numPassedTestSuites));
   if (rc === '0') {
     if (discovery) {
-      const expected = ['contracts', 'dashboard', 'discovery', 'dispatch', 'http'].map(
-        (k) => 'tests/m182/' + k + '.test.ts',
-      );
+      const expected = [
+        'client',
+        'contracts',
+        'dashboard',
+        'discovery',
+        'dispatch',
+        'foundation',
+        'http',
+        'metadata',
+      ].map((k) => 'tests/m182/' + k + '.test.ts');
       assert.deepEqual([...found].sort(), expected);
       assert.equal(old, 0);
       assert.equal(
@@ -405,7 +410,7 @@ try {
         'all',
       ])
         once(new RegExp('^M182 coverage ' + tag + ' '));
-      once(/^M182 coverage gates 119 0$/);
+      once(/^M182 coverage gates 123 0$/);
       const { added } = JSON.parse(readFileSync('ci/m182-suites.json', 'utf8'));
       assert(Number.isSafeInteger(added) && added >= 70);
       once(new RegExp('^M182 coverage tests ' + (269 + added) + ' 0$'));

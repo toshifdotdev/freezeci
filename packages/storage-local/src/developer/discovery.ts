@@ -27,6 +27,7 @@ export const searchTerms = z
   .strictObject(dimensions)
   .partial()
   .extend({
+    term: Label.optional(),
     from: Timestamp.optional(),
     through: Timestamp.optional(),
     retention: z.enum(['pinned', 'review', 'retained']).optional(),
@@ -40,6 +41,7 @@ const entry = z.strictObject({
   created: Timestamp,
   retry: z.int().nonnegative().nullable(),
   reviewAt: z.int().nonnegative(),
+  saved: z.int().min(0).max(32).nullable(),
   comparisonOf: Id.nullable(),
   manifest: z.string().regex(/^[a-f0-9]{64}$/),
 });
@@ -66,6 +68,8 @@ const fields = Object.keys(dimensions) as (keyof typeof dimensions)[];
 export class DiscoveryIndex {
   readonly #key = secret();
   readonly #slots: Slot[] = [];
+  readonly #positions = new Map<string, Slot>();
+  readonly #children = new Map<string, Slot | null>();
   readonly #marks = new Map<string, Mark>();
   readonly #scope: string;
   readonly #created: number;
@@ -95,7 +99,14 @@ export class DiscoveryIndex {
         const plain = Buffer.from(JSON.stringify(item));
         try {
           const box = seal(this.#key, plain, JSON.stringify([this.#scope, created, id]));
-          this.#slots.push({ created, id, tags, box });
+          const slot = { created, id, tags, box };
+          this.#slots.push(slot);
+          this.#positions.set(id, slot);
+          if (item.comparisonOf)
+            this.#children.set(
+              item.comparisonOf,
+              this.#children.has(item.comparisonOf) ? null : slot,
+            );
         } finally {
           plain.fill(0);
         }
@@ -118,6 +129,35 @@ export class DiscoveryIndex {
     } finally {
       bytes.fill(0);
     }
+  }
+  // A shared test name or run is never enough to infer a link. Ambiguous
+  // reverse links stay unknown rather than choosing an arbitrary retry.
+  relation(item: Entry) {
+    const unknown = { relationship: 'unknown', related: null } as const;
+    if (!this.#valid || item.trust !== 'verified') return unknown;
+    const slot = item.comparisonOf
+      ? this.#positions.get(item.comparisonOf)
+      : this.#children.get(item.id);
+    if (!slot)
+      return slot === null || item.retry !== 0
+        ? unknown
+        : ({ relationship: 'none', related: null } as const);
+    const peer = this.#read(slot);
+    const [original, retry] = item.comparisonOf ? [peer, item] : [item, peer];
+    if (
+      peer.trust !== 'verified' ||
+      peer.id === item.id ||
+      peer.test !== item.test ||
+      original.retry !== 0 ||
+      !retry.retry ||
+      original.comparisonOf !== null ||
+      retry.comparisonOf !== original.id
+    )
+      return unknown;
+    return {
+      relationship: 'linked',
+      related: { id: peer.id, retry: peer.retry, status: peer.status },
+    } as const;
   }
   active(project: string, scope: string, now: number) {
     if (now < this.#last) this.close();
@@ -156,6 +196,7 @@ export class DiscoveryIndex {
     }
     const tags = fields.filter((k) => query[k] !== undefined).map((k) => this.#tag(k, query[k]));
     if (query.retention) tags.push(this.#tag('retention', query.retention));
+    const term = query.term?.toLowerCase();
     const items: Entry[] = [];
     let next: string | null = null;
     for (let i = left; i < this.#slots.length; i++) {
@@ -163,6 +204,20 @@ export class DiscoveryIndex {
       if (query.from && row.created < query.from) break;
       if (query.through && row.created > query.through) continue;
       if (!tags.every((t) => row.tags.has(t))) continue;
+      const candidate = term ? this.#read(row) : undefined;
+      if (
+        term &&
+        candidate &&
+        ![
+          candidate.test,
+          candidate.run,
+          candidate.repository,
+          candidate.branch,
+          candidate.revision,
+          candidate.pullRequest,
+        ].some((v) => v !== null && String(v).toLowerCase().includes(term))
+      )
+        continue;
       if (items.length === limit) {
         if (this.#marks.size >= 128) {
           const oldest = this.#marks.keys().next();
@@ -173,7 +228,7 @@ export class DiscoveryIndex {
         this.#marks.set(next, { binding, key: { created, id }, expires: now + 300000 });
         break;
       }
-      items.push(this.#read(row));
+      items.push(candidate ?? this.#read(row));
     }
     return { items, next };
   }
@@ -183,5 +238,7 @@ export class DiscoveryIndex {
     for (const row of this.#slots) row.box.fill(0);
     this.#slots.length = 0;
     this.#marks.clear();
+    this.#children.clear();
+    this.#positions.clear();
   }
 }

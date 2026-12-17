@@ -246,6 +246,11 @@ export function channel(signal: AbortSignal) {
     const req = request(write, {}, stop);
     return { ...req, params: { header: { ...req.params.header, 'X-Freezeci-Scope': scope } } };
   }
+  function metadata(scope: string, id: string, stop?: AbortSignal) {
+    check(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(id));
+    const req = scoped(scope, false, stop);
+    return { ...req, params: { ...req.params, path: { id } } };
+  }
   function at(id: string, write = false, extra: Record<string, string> = {}, stop?: AbortSignal) {
     const r = request(write, extra, stop, false, !('X-Freezeci-Cursor' in extra));
     return { ...r, params: { ...r.params, path: { id } } };
@@ -354,6 +359,37 @@ export function channel(signal: AbortSignal) {
           result.items.length <= body.limit &&
           new Set(result.items.map((row) => row.attempt)).size === result.items.length,
       );
+      return result;
+    },
+    async investigation(scope: string, id: string, stop?: AbortSignal) {
+      const request = metadata(scope, id, stop);
+      const result = await take(api.GET('/local/v1/investigations/{id}', request), 'Investigation');
+      check(
+        result.attempt === id &&
+          result.epoch === epoch &&
+          result.scope === scope &&
+          result.finalized >= result.created,
+      );
+      return result;
+    },
+    async components(scope: string, id: string, stop?: AbortSignal) {
+      const request = metadata(scope, id, stop);
+      const result = await take(
+        api.GET('/local/v1/captures/{id}/components', request),
+        'Components',
+      );
+      check(
+        result.attempt === id &&
+          result.epoch === epoch &&
+          result.scope === scope &&
+          new Set(result.items.map((item) => item.component)).size === result.items.length,
+      );
+      return result;
+    },
+    async component(scope: string, id: string, stop?: AbortSignal) {
+      const request = metadata(scope, id, stop);
+      const result = await take(api.GET('/local/v1/components/{id}', request), 'Component');
+      check(result.component === id && result.epoch === epoch && result.scope === scope);
       return result;
     },
     async overview(scope: string, stop?: AbortSignal) {

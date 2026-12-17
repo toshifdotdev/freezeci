@@ -1,0 +1,243 @@
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { Wire } from '@freezeci/contracts/descriptor';
+import { Glyph } from '@freezeci/ui';
+
+type Items = Wire['Investigations']['items'];
+type Item = Items[number];
+type Props = { items: Items; grouped: boolean; onOpen: (attempt: string, source?: string) => void };
+
+const outcomes = {
+  failed: 'Failed',
+  passed: 'Passed',
+  timedOut: 'Timed out',
+  skipped: 'Skipped',
+  interrupted: 'Interrupted',
+  unknown: 'Unknown',
+};
+const availability = {
+  original: 'Original',
+  full: 'Full import',
+  'database-only': 'Database only',
+  unavailable: 'Unavailable',
+};
+
+function groups(items: Items, grouped: boolean) {
+  const rows = new Map<string, Items>();
+  for (const item of items) {
+    const { repository, pullRequest, attempt } = item;
+    const key = !grouped
+      ? 'all'
+      : repository && pullRequest
+        ? `pr:${repository}:${pullRequest}`
+        : `single:${attempt}`;
+    const group = rows.get(key);
+    if (group) group.push(item);
+    else rows.set(key, [item]);
+  }
+  return rows;
+}
+
+function outcome(item: Item | Item['related']) {
+  if (!item) return 'Unknown';
+  const { retry, status } = item;
+  const name = retry === null ? 'Number unknown' : `#${retry + 1} ${retry ? 'Retry' : 'Original'}`;
+  const icon = status === 'passed' ? 'check' : status === 'failed' ? 'cancel' : 'clock';
+  return (
+    <span className="attempt-outcome">
+      {name}
+      <span data-result={status}>
+        <Glyph name={icon} />
+        {outcomes[status]}
+      </span>
+    </span>
+  );
+}
+
+function related(item: Item) {
+  if (item.relationship === 'linked') return outcome(item.related);
+  if (item.relationship === 'unknown') return 'Unknown';
+  return item.retry === 0 ? 'No linked retry' : 'No related attempt';
+}
+
+function saved(item: Item) {
+  return item.saved === null ? 'Unknown' : `${item.saved} saved`;
+}
+
+function stamp(value: number) {
+  const iso = new Date(value).toISOString();
+  return <time dateTime={iso}>{iso.replace('T', ' ').split('.')[0]} UTC</time>;
+}
+
+function fact(label: string, value: ReactNode) {
+  return (
+    <div>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+export function Attempts({ items, grouped, onOpen }: Props) {
+  const [selection, select] = useState<string>();
+  const [origin, remember] = useState<string>();
+  const current = items.find((item) => item.attempt === selection);
+  const preview = useId();
+  const heading = useRef<HTMLHeadingElement>(null);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const active = current?.attempt;
+  useLayoutEffect(() => {
+    if (active) heading.current?.focus();
+    else if (origin) {
+      anchor.current?.focus();
+      remember(undefined);
+      select(undefined);
+    }
+  }, [active, origin]);
+
+  const link = current?.relationship === 'linked' ? current.related : null;
+  const peer = link && items.find((item) => item.attempt === link.attempt);
+  return (
+    <section
+      className="attempts"
+      aria-label="Investigation results"
+      onKeyDown={(event) => {
+        if (current && event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          event.stopPropagation();
+          select(undefined);
+        }
+      }}
+    >
+      <div className="attempt-layout" data-preview={!!current}>
+        <div className="attempt-list">
+          <div className="attempt-head" aria-hidden="true">
+            <span>Test</span>
+            <span className="attempt-pr">PR / Commit</span>
+            <span>This attempt</span>
+            <span>Related attempt</span>
+            <span className="attempt-evidence">Evidence</span>
+            <span className="attempt-time">Created</span>
+          </div>
+          {Array.from(groups(items, grouped), ([key, rows]) => (
+            <div key={key}>
+              {grouped && (
+                <h2 className="attempt-group">
+                  PR {rows[0]?.pullRequest ?? 'unknown'}
+                  <span>Repository {rows[0]?.repository ?? 'unknown'}</span>
+                  <span>
+                    {rows.length} {rows.length === 1 ? 'attempt' : 'attempts'} on this page
+                  </span>
+                </h2>
+              )}
+              <ol>
+                {rows.map((item) => (
+                  <li key={item.attempt}>
+                    <button
+                      type="button"
+                      className="attempt-row"
+                      ref={origin === item.attempt ? anchor : undefined}
+                      aria-current={active === item.attempt || undefined}
+                      aria-expanded={active === item.attempt}
+                      aria-controls={active === item.attempt ? preview : undefined}
+                      onClick={() => {
+                        remember(item.attempt);
+                        select(active === item.attempt ? undefined : item.attempt);
+                      }}
+                    >
+                      <span className="attempt-test">
+                        <span className="sr-only">Preview </span>
+                        {item.test ?? 'Unknown test'}
+                        {item.pinned && (
+                          <>
+                            <Glyph name="pin" />
+                            <span className="sr-only">Pinned</span>
+                          </>
+                        )}
+                        <code>Run {item.run ?? 'unknown'}</code>
+                        <span className="attempt-compact">
+                          PR {item.pullRequest ?? 'unknown'} · {stamp(item.created)}
+                        </span>
+                      </span>
+                      <span className="attempt-pr">
+                        PR {item.pullRequest ?? 'unknown'}
+                        <code>{item.revision?.slice(0, 8) ?? 'Unknown commit'}</code>
+                      </span>
+                      <span className="attempt-current">
+                        <span className="attempt-label">This attempt </span>
+                        {outcome(item)}
+                      </span>
+                      <span>
+                        <span className="attempt-label">Related attempt </span>
+                        {related(item)}
+                      </span>
+                      <span className="attempt-evidence">
+                        <span className="attempt-label">Evidence </span>
+                        {item.availability === 'unavailable' ? 'Unavailable' : saved(item)}
+                      </span>
+                      <span className="attempt-time">
+                        <span className="attempt-label">Created </span>
+                        {stamp(item.created)}
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ))}
+        </div>
+        {current && (
+          <aside id={preview} className="attempt-preview" aria-label="Quick preview">
+            <button type="button" className="jump" onClick={() => select(undefined)}>
+              <Glyph name="cancel" /> Back to results
+            </button>
+            <h2 ref={heading} tabIndex={-1}>
+              {current.test ?? 'Unknown test'}
+              <span>
+                PR {current.pullRequest ?? 'unknown'} · Attempt{' '}
+                {current.retry === null ? 'unknown' : current.retry + 1} · {stamp(current.created)}
+              </span>
+            </h2>
+            <dl>
+              <div className="attempt-current">
+                <dt>This attempt</dt>
+                <dd>{outcome(current)}</dd>
+              </div>
+              <div>
+                <dt>Related attempt</dt>
+                <dd>
+                  {related(current)}
+                  {link && (
+                    <button
+                      type="button"
+                      className="jump"
+                      onClick={() =>
+                        peer ? select(peer.attempt) : onOpen(link.attempt, current.attempt)
+                      }
+                    >
+                      {peer ? 'Preview' : 'Open'} {link.retry === 0 ? 'original' : 'retry'}
+                    </button>
+                  )}
+                </dd>
+              </div>
+              {fact('Repository', current.repository ?? 'Unknown')}
+              {fact('Branch', <code>{current.branch ?? 'Unknown'}</code>)}
+              {fact('Commit', <code>{current.revision ?? 'Unknown'}</code>)}
+              {fact('Run', <code>{current.run ?? 'Unknown'}</code>)}
+            </dl>
+            <h3>Evidence</h3>
+            <dl>
+              {fact('Items', saved(current))}
+              {fact('Capture', current.completeness)}
+              {fact('Trust', current.trust)}
+              {fact('Availability', availability[current.availability])}
+              {fact('Retention', current.pinned ? 'Pinned' : 'Not pinned')}
+              {fact('Review date', stamp(current.reviewAt))}
+            </dl>
+            <button type="button" className="action" onClick={() => onOpen(current.attempt)}>
+              Open investigation
+            </button>
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}

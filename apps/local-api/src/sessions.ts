@@ -43,6 +43,7 @@ export type Tab = {
   nonces: Map<string, number>;
   cursors: Map<string, View>;
   attempts?: Map<string, string>;
+  components?: Map<string, { attempt: string; component: string; manifest: string }>;
   target: string;
   epoch: string;
   revision: string;
@@ -162,6 +163,7 @@ export function sessions(
         tab.nonces.clear();
         tab.cursors.clear();
         tab.attempts?.clear();
+        tab.components?.clear();
         tab.seen.clear();
         tab.views.clear();
         delete tab.preview;
@@ -307,6 +309,7 @@ export function sessions(
       if (!refresh) deny(409, 'revision');
       t.cursors.clear();
       t.attempts?.clear();
+      t.components?.clear();
       t.nonces.clear();
       t.views.clear();
       delete t.preview;
@@ -325,6 +328,7 @@ export function sessions(
       project: state.project,
       target: t.target,
       reason: state.reason,
+      history: state.history,
       canPin: state.reason === 'ready',
     };
   }

@@ -138,7 +138,7 @@ export async function openDashboard(
       if (closed || !foreground()) throw new Refusal(401);
       const info = await native.check();
       if (closed || !foreground()) throw new Refusal(401);
-      return { ...info, reason: hold ? ('hold' as const) : info.reason };
+      return { ...info, history: !!native.history, reason: hold ? ('hold' as const) : info.reason };
     });
   function guard(p: Pending) {
     if (!alive(p)) throw new Refusal(401);
@@ -166,6 +166,22 @@ export async function openDashboard(
   }
   return {
     check: snapshot,
+    inspect(gate: Gate, revision: string, capture: string, connected: () => boolean) {
+      return guarded(async () => {
+        requireGate(gate);
+        if (!native.history) throw new Refusal(404);
+        const result = await native.history.inspect(
+          {
+            valid: () => !closed && foreground() && !gate.signal.aborted && gate.valid(),
+            connected,
+          },
+          capture,
+        );
+        requireGate(gate);
+        if (closed || !foreground() || result.revision !== revision) throw new Refusal(409);
+        return result.record;
+      });
+    },
     search(
       gate: Gate,
       epoch: string,

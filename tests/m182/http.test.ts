@@ -5,7 +5,7 @@ import { request, type IncomingMessage, type IncomingHttpHeaders } from 'node:ht
 import supertest from 'supertest';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { instruction, type reasons } from '@freezeci/contracts/local-web/v1/codec';
-import { previewValid } from '../../apps/local-api/src/controller.ts';
+import { attemptHandles, previewValid } from '../../apps/local-api/src/controller.ts';
 import { start } from '../../apps/local-api/src/host.ts';
 import { boundary, metadata, message, route, endpoints } from '../../apps/local-api/src/routes.ts';
 import { operations } from '../../scripts/m182/spec.ts';
@@ -818,8 +818,21 @@ it('scopes investigation search, denies implicit history and burns each proof on
     dto.Capabilities.parse(
       JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
     );
+  const handles = new Map<string, string>();
+  const seed = attemptHandles(handles);
+  const oldest = randomUUID();
+  const expired = seed(oldest);
+  for (let i = 1; i < 256; i++) seed(randomUUID());
+  const next = attemptHandles(handles);
+  next(randomUUID());
+  const renewed = next(oldest);
+  expect(renewed).not.toBe(expired);
+  expect(handles.size).toBe(256);
+  expect(next(oldest)).toBe(renewed);
+  expect(handles.has(expired)).toBe(false);
   const first = await capabilities();
   const body: Wire['InvestigationSearch'] = {
+    term: null,
     repository: null,
     branch: null,
     revision: null,
@@ -863,6 +876,9 @@ it('scopes investigation search, denies implicit history and burns each proof on
         investigation: randomUUID(),
         created: new Date().toISOString(),
         reviewAt: Date.now() + 60000,
+        saved: 2,
+        relationship: 'none',
+        related: null,
         comparisonOf: null,
         repository: null,
         branch: null,
@@ -888,4 +904,70 @@ it('scopes investigation search, denies implicit history and burns each proof on
     status: 'failed',
     test: 'checkout',
   });
+
+  const { attempt } = dto.Investigations.parse(JSON.parse(response.raw)).items[0]!;
+  const get = (path: string) => call(key.message(prefix + path, { tab, scope: first.target }));
+  expect((await get('investigations/' + native)).status).toBe(404);
+  expect((await get('investigations/' + attempt)).status).toBe(404);
+  const source = randomUUID();
+  const entry = {
+    id: source,
+    role: 'database',
+    requiredFor: 'both',
+    state: 'missing',
+    reason: null,
+    bytes: 12,
+    sha256: 'f'.repeat(64),
+  } as const;
+  const inspect = vi.spyOn(fixture.api, 'inspect').mockResolvedValue({
+    timing: {
+      detectedAt: 1,
+      exportStart: null,
+      snapshotAt: null,
+      exportEnd: null,
+      cleanupStart: null,
+      cleanupEnd: null,
+      before: null,
+      after: null,
+      cleanup: 'unknown',
+      writes: 'unknown',
+      order: 'unproved',
+    },
+    status: 'failed',
+    test: 'checkout',
+    origin: 'local',
+    selection: 'original',
+    retry: 0,
+    expected: 'passed',
+    assertion: 'mismatch',
+    created: 1,
+    finalized: 2,
+    reviewAt: 3,
+    completeness: 'complete',
+    pinned: false,
+    manifest: 'c'.repeat(64),
+    signer: 'd'.repeat(64),
+    components: [entry, { ...entry, id: randomUUID(), role: 'image', requiredFor: 'full' }],
+  });
+  const detail = await get('investigations/' + attempt);
+  expect(detail.status).toBe(200);
+  expect(dto.Investigation.parse(JSON.parse(detail.raw))).toMatchObject({
+    attempt,
+    assertion: 'mismatch',
+  });
+  const list = await get('captures/' + attempt + '/components');
+  expect(list.raw).not.toContain(source);
+  const result = dto.Components.parse(JSON.parse(list.raw));
+  const { component } = result.items[0]!;
+  expect((await get('components/' + source)).status).toBe(404);
+  expect((await get('components/' + attempt)).status).toBe(404);
+  const item = await get('components/' + component);
+  expect(item.raw).not.toContain(source);
+  expect(dto.Component.parse(JSON.parse(item.raw))).toMatchObject({
+    attempt,
+    component,
+    state: 'missing',
+  });
+  expect(inspect).toHaveBeenCalledTimes(3);
+  expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
 });
