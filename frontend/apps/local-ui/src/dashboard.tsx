@@ -58,49 +58,108 @@ function NetworkStatus() {
     </div>
   );
 }
+const healthLabel = {
+  ready: 'Ready',
+  unsupported: 'Unsupported',
+  unknown: 'Unknown',
+  stale: 'Out of date',
+  unavailable: 'Unavailable',
+  denied: 'Access denied',
+} satisfies Record<Summary['health'], string>;
+const healthGuide = {
+  ready: 'Local library check passed.',
+  unsupported: 'This library cannot report its status.',
+  unknown: 'The service could not establish library health.',
+  stale: 'Refresh before relying on this result.',
+  unavailable: 'Check operation records before requesting changes.',
+  denied: 'This tab cannot inspect the library.',
+} satisfies Record<Summary['health'], string>;
+
 function Overview({
   project,
   summary,
   open,
+  refresh,
+  blocked,
 }: {
   project: string;
   summary: Summary;
   open: () => void;
+  refresh: () => void;
+  blocked: boolean;
 }) {
   const stamp = new Date(summary.checkedAt).toISOString();
   return (
     <>
       <div className="record-line">
         <h1>This machine</h1>
-        <button type="button" className="jump" onClick={open}>
+        <button type="button" className="jump" disabled={blocked} onClick={open}>
           View operations <span aria-hidden="true">→</span>
         </button>
       </div>
-      <p role="status">
-        Checked <time dateTime={stamp}>{stamp.replace('T', ' ').slice(0, 19)} UTC</time>
-      </p>
+      <div className="host-check">
+        <p role="status">
+          <Glyph name="clock" /> Checked{' '}
+          <time dateTime={stamp}>{stamp.replace('T', ' ').slice(0, 19)} UTC</time>
+        </p>
+        <button type="button" className="jump" disabled={blocked} onClick={refresh}>
+          <Glyph name="reconcile" /> Refresh overview
+        </button>
+      </div>
       <section className="host" aria-label="Project status">
-        <h2>{project}</h2>
+        <div className="record-line">
+          <h2>{project}</h2>
+          <span>Paired project</span>
+        </div>
         <dl>
           <div>
-            <dt>Library health</dt>
-            <dd>{summary.health}</dd>
-          </div>
-          <div>
-            <dt>Capture</dt>
-            <dd>{pinState[summary.reason]}</dd>
-          </div>
-          <div>
-            <dt>Recent activity</dt>
+            <dt>
+              <Glyph name="overview" /> Library health
+            </dt>
             <dd>
-              {summary.activity.observed}
-              {summary.activity.more ? ' or more' : ''} operation
-              {summary.activity.observed === 1 && !summary.activity.more ? '' : 's'}
+              <strong data-ready={summary.health === 'ready'}>
+                <Glyph name={summary.health === 'ready' ? 'check' : 'info'} />
+                {healthLabel[summary.health]}
+              </strong>
+              <span>{healthGuide[summary.health]}</span>
             </dd>
           </div>
           <div>
-            <dt>Disk capacity</dt>
-            <dd>Unknown · not inspected</dd>
+            <dt>
+              <Glyph name="pin" /> Capture
+            </dt>
+            <dd>
+              <strong>{pinState[summary.reason]}</strong>
+              <span>Reported by the paired host.</span>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <Glyph name="activity" /> Recent activity
+            </dt>
+            <dd>
+              <strong>
+                {summary.activity.more ? 'More than ' : ''}
+                {summary.activity.observed} operation
+                {summary.activity.observed === 1 && !summary.activity.more ? '' : 's'}
+              </strong>
+              <span>
+                From local operation records at{' '}
+                <time dateTime={new Date(summary.activity.checkedAt).toISOString()}>
+                  {new Date(summary.activity.checkedAt).toISOString().slice(11, 19)} UTC
+                </time>
+                .
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt>
+              <Glyph name="info" /> Disk capacity
+            </dt>
+            <dd>
+              <strong>Unknown · not inspected</strong>
+              <span>No disk scan requested.</span>
+            </dd>
           </div>
         </dl>
       </section>
@@ -464,7 +523,16 @@ export function Dashboard({
           {pane === 'activity' ? (
             children(values?.layout === 'comparison' ? 50 : (values?.split ?? 65))
           ) : pane === 'overview' && host ? (
-            <Overview project={project} summary={host} open={() => go('activity')} />
+            <Overview
+              project={project}
+              summary={host}
+              open={() => go('activity')}
+              blocked={!!blocked}
+              refresh={() => {
+                content.current?.focus();
+                go('overview');
+              }}
+            />
           ) : (
             <>
               <h1>{pane === 'overview' ? 'This machine' : 'Appearance'}</h1>

@@ -465,6 +465,10 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
       await expect(rows).toHaveCount(50);
       await action('Overview').click();
       await expect(page.getByLabel('Project status')).toContainText('not inspected');
+      await expect(page.getByLabel('Project status')).toContainText('More than 50 operations');
+      await expect(page.getByLabel('Project status')).toContainText('From local operation records');
+      await expect(page.locator('.host-check time')).toHaveText(/ UTC$/);
+      assert(!(await metrics(page)).overflow);
       await page.keyboard.press('Control+k');
       const query = page.getByRole('combobox', { name: 'Search commands' });
       await expect(query).toBeFocused();

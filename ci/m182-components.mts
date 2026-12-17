@@ -660,6 +660,16 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Try again').click();
           await expect(page.getByLabel('Project status')).toContainText('1 operation');
           await expect(page.getByLabel('Project status')).not.toContainText('1 operations');
+          await expect(page.getByLabel('Project status')).toContainText('Unavailable');
+          await expect(page.getByLabel('Project status')).toContainText('Review required');
+          projectDown = true;
+          await button('Refresh overview').click();
+          await expect(page.getByLabel('Project status')).toHaveCount(0);
+          await expect(page.locator('.view')).toContainText('Project check unavailable');
+          projectDown = false;
+          await button('Try again').click();
+          await expect(page.getByLabel('Project status')).toContainText('Reservation');
+          assert.equal(writes, 2);
           await button('View operations').click();
           fixture.records.set(refused.operation, {
             ...refused,
