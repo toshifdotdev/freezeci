@@ -25,9 +25,9 @@ on:
         required: true
         default: false
       tier:
-        description: Explicit qualification scope
+        description: Choose a scope (journey is a development check only)
         type: choice
-        options: [live, styles, verify, build, screen, review]
+        options: [live, styles, verify, build, journey, screen, review]
         required: true
       live:
         description: Authorize synthetic Docker and real PTY journeys on both profiles
@@ -54,7 +54,7 @@ jobs:
   check:
     if: >-
       github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha &&
-      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI'))) &&
+      (((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'journey' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI'))) &&
       github.ref == 'refs/heads/main' &&
       github.repository == 'toshifdotdev/freezeci' &&
       github.repository_id == '1494777878' &&
@@ -93,7 +93,7 @@ jobs:
               [[ "$DELIVERY" = off || "$DELIVERY" = PUBLIC-SYNTHETIC-UI ]]
               [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]]
               ;;
-            build|screen|verify|styles|live)
+            build|journey|screen|verify|styles|live)
               test "$DELIVERY" = off
               test "$SCENE" = start
               ;;
@@ -240,7 +240,7 @@ jobs:
         run: bash ci/m182-run.sh suite
       - name: Clean Chromium, accessibility and network faults
         id: browser
-        if: ${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}
+        if: ${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'journey' || inputs.tier == 'screen') }}
         timeout-minutes: 5
         run: bash ci/m182-run.sh browser
       - name: Reserve time for live verification and cleanup

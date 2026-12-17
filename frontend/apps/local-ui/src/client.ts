@@ -98,7 +98,9 @@ export function trusted() {
     location.protocol === 'http:' &&
     location.hostname === '127.0.0.1' &&
     !!location.port &&
-    location.href === location.origin + '/' &&
+    ['/', '/start/', '/overview/', '/investigations/'].some(
+      (path) => location.href === location.origin + path,
+    ) &&
     !location.search &&
     !navigator.serviceWorker?.controller
   );

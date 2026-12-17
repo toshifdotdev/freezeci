@@ -46,6 +46,9 @@ check() {
   printf 'M182 exit %s %s seconds %s\n' "$label" "$rc" "$((SECONDS-start))"
   return "$rc"
 }
+check_discovery() {
+  check discovery pnpm test tests/m182/{client,contracts,dashboard,discovery,dispatch,foundation,http,interaction,metadata,terminal,welcome,workflow}.test.ts --reporter=json --outputFile="$work/discovery.json"
+}
 keyring() {
   # Each stage uses a fresh random unlock password. Never point a new
   # daemon at another stage's login keyring or control socket.
@@ -90,7 +93,7 @@ case "$1" in
     check export pnpm m18:export
     check pack pnpm m182:pack
     if [[ "$workflow" = .github/workflows/m1-8-3.yml && "$FREEZECI_M182_TIER" = fast ]]; then
-      check discovery pnpm test tests/m182/{client,contracts,dashboard,discovery,dispatch,foundation,http,metadata,terminal,welcome}.test.ts --reporter=json --outputFile="$work/discovery.json"
+      check_discovery
     fi
     ;;
   nested)
@@ -121,10 +124,17 @@ case "$1" in
   browser)
     routes=$(/usr/sbin/ip route show default)
     test -z "$routes"
-    [[ "$FREEZECI_M182_TIER" = browser || "$FREEZECI_M182_TIER" = live ]]
+    if [[ "$FREEZECI_M182_TIER" = journey ]]; then
+      # Development only. Run the focused cases and shipped browser flows.
+      # No qualification credit for gallery or instrumented coverage.
+      test "$workflow" = .github/workflows/m1-8-3.yml
+      check_discovery
+    else
+      [[ "$FREEZECI_M182_TIER" = browser || "$FREEZECI_M182_TIER" = live ]]
+    fi
     check compatibility pnpm m18:browser
     check paired pnpm m182:browser
-    if [[ "$workflow" = .github/workflows/m1-8-3.yml ]]; then
+    if [[ "$workflow" = .github/workflows/m1-8-3.yml && "$FREEZECI_M182_TIER" != journey ]]; then
       check gallery node ci/m183-styles.mts --gallery
       # Full suites exercise this same bundle during aggregate coverage.
       if [[ "$FREEZECI_M182_TIER" = browser && ! -e "$work/suites.json" ]]; then

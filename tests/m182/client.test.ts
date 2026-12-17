@@ -116,7 +116,14 @@ async function refused(fn: Promise<unknown>, status = 0) {
 it('Q3 checks trusted tab context, time, disposal and no retry before transport', async () => {
   const t = setup();
   expect(trusted()).toBe(true);
+  for (const path of ['/start/', '/overview/', '/investigations/']) {
+    vi.stubGlobal('location', new URL(path, t.origin));
+    expect(trusted()).toBe(true);
+  }
   for (const target of [
+    'http://127.0.0.1:39020/overview/?',
+    'http://127.0.0.1:39020/overview/#',
+    'http://127.0.0.1:39020/investigations/private/',
     'http://127.0.0.1:39020/settings/',
     'http://127.0.0.1:39020/#credential',
     'http://user@127.0.0.1:39020/',

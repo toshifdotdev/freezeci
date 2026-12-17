@@ -77,12 +77,20 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   const fields = current.on.workflow_dispatch.inputs;
   expect(active).not.toMatch(/download-artifact|actions\/cache|secrets\.|id-token/);
   expect(fields.delivery.default).toBe('off');
-  expect(fields.tier.options).toEqual(['live', 'styles', 'verify', 'build', 'screen', 'review']);
+  expect(fields.tier.options).toEqual([
+    'live',
+    'styles',
+    'verify',
+    'build',
+    'journey',
+    'screen',
+    'review',
+  ]);
   expect(suite.if).toContain(
-    "((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start'",
+    "((inputs.tier == 'build' || inputs.tier == 'journey' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start'",
   );
   expect(active).toMatch(
-    /build\|screen\|verify\|styles\|live\)\s+test "\$DELIVERY" = off\s+test "\$SCENE" = start/,
+    /build\|journey\|screen\|verify\|styles\|live\)\s+test "\$DELIVERY" = off\s+test "\$SCENE" = start/,
   );
   expect(suite.env.FREEZECI_M182_TIER).toBe(
     "${{ inputs.tier == 'build' && 'fast' || (inputs.tier == 'verify' || inputs.tier == 'screen') && 'browser' || inputs.tier }}",
@@ -118,7 +126,7 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
     ['suite', "${{ inputs.live || inputs.tier == 'verify' }}"],
     [
       'browser',
-      "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}",
+      "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'journey' || inputs.tier == 'screen') }}",
     ],
     ['live', "${{ inputs.live && inputs.tier == 'live' }}"],
     ['coverage', "${{ success() && steps.suite.outcome == 'success' }}"],

@@ -5,6 +5,7 @@ import type { Dashboard } from '@freezeci/local/dashboard';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import {
   boundary,
+  pairingPage,
   endpoints,
   message,
   metadata,
@@ -89,7 +90,7 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
         privacy(res);
         if (stopping || !origin) deny(503, 'shutdown');
         const choice = boundary(req, origin);
-        if (!choice) return serve(assets, req.url!, res);
+        if (!choice) return serve(assets, pairingPage(req.url!) ? '/' : req.url!, res);
         routing.set(req, choice);
         app(req, res);
       } catch (error) {

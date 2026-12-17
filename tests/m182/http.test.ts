@@ -783,7 +783,25 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
   const { http, key, pair, call, fixture } = await host();
   for (const header of ['Purpose', 'Sec-Purpose', 'Next-Router-Prefetch', 'RSC'])
     await http.get('/').set(documentHeaders).set(header, 'prefetch').expect(403);
-  for (const path of ['/overview/', '/_next/data/private.json', '/settings/'])
+  for (const path of ['/start/', '/overview/', '/investigations/']) {
+    await http.get(path).set(documentHeaders).expect(200, 'local');
+    await http.get(path).set(documentHeaders).set('Sec-Fetch-Site', 'cross-site').expect(403);
+    await http.get(path).set(documentHeaders).set('Sec-Fetch-Dest', 'iframe').expect(403);
+    await http.get(path).set(documentHeaders).set('Purpose', 'prefetch').expect(403);
+    await http.get(path).set(documentHeaders).set('Authorization', 'Bearer CANARY').expect(403);
+    await http
+      .get(path + '?name=CANARY')
+      .set(documentHeaders)
+      .expect(400);
+  }
+  expect(fixture.tally().checks).toBe(0);
+  for (const path of [
+    '/overview',
+    '/overview/id/',
+    '/investigations/other/',
+    '/_next/data/private.json',
+    '/settings/',
+  ])
     await http.get(path).set(documentHeaders).expect(403);
   const tab = await pair();
   const cap = dto.Capabilities.parse(

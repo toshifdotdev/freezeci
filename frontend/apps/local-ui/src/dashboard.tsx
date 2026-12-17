@@ -14,7 +14,7 @@ import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
 import { Investigations, Recent } from './investigations';
 import { Appearance } from './appearance';
 import { CommandDrawer, labels, type Destination } from './controls';
-import { connection, problem } from './foundation';
+import { connection, destinations, problem } from './foundation';
 import type { Session, View } from './session';
 
 type Display = Wire['Presentation'];
@@ -261,7 +261,15 @@ export function Dashboard({
   api: Session;
   children: (split: number) => ReactNode;
 }) {
+  const [entry] = useState<'activity' | 'overview' | 'investigations'>(() =>
+    location.pathname === destinations.C02
+      ? 'overview'
+      : location.pathname === destinations.C03
+        ? 'investigations'
+        : 'activity',
+  );
   const [pane, show] = useState<Section>('activity');
+  const [arriving, arrive] = useState(entry !== 'activity');
   const [host, report] = useState<Summary>();
   const [saved, baseline] = useState<Display>();
   const { control, reset, setValue } = useForm<{ draft: Display }>();
@@ -340,7 +348,21 @@ export function Dashboard({
         if (!cancelled && current())
           tell('Appearance could not load. Open Appearance to try again.');
       } finally {
-        if (!cancelled) wait(false);
+        if (!cancelled) {
+          wait(false);
+          if (entry !== 'activity' && !current()) {
+            api.end('Navigation interrupted. Pair again from the terminal.');
+          } else if (entry !== 'activity') {
+            try {
+              api.access().select(entry);
+              arrive(false);
+              show(entry);
+              if (entry === 'overview') void request(entry);
+            } catch {
+              api.end('Page unavailable. Pair again from the address in your terminal.');
+            }
+          }
+        }
       }
     }
     void load();
@@ -446,6 +468,14 @@ export function Dashboard({
       tell('Display settings changed. Reload before editing.');
     }
   }
+  function address(id: Destination) {
+    // Only fixed read destinations can enter history. Ordinary single-capture
+    // sessions stay on the root unless opened directly on Overview.
+    if (!history && location.pathname === '/') return;
+    const path =
+      id === 'overview' ? destinations.C02 : id === 'investigations' ? destinations.C03 : '/';
+    if (path !== location.pathname) window.history.pushState(null, '', path);
+  }
   function go(id: Destination) {
     if (unavailable(id) || active.current || !current()) return;
     if (historyView && !api.menu().some((item) => item.id === id && item.purpose === 'read'))
@@ -458,6 +488,12 @@ export function Dashboard({
       const scope = api.access();
       if (pane === 'preferences') scope.discard();
       scope.select(id, view.selected ?? undefined);
+      try {
+        address(id);
+      } catch {
+        api.end('Navigation unavailable. Pair again from the terminal.');
+        return;
+      }
       tell('');
       if (id === 'overview') {
         report(undefined);
@@ -595,11 +631,19 @@ export function Dashboard({
               )}
             </div>
           )}
-          {pane === 'investigations' ? (
+          {arriving ? (
+            <p role="status">Checking the local service…</p>
+          ) : pane === 'investigations' ? (
             <Investigations
               api={api}
               request={(change) => {
                 if (blocked || active.current || !current()) return;
+                try {
+                  address('activity');
+                } catch {
+                  api.end('Navigation unavailable. Pair again from the terminal.');
+                  return;
+                }
                 api.access().select('activity');
                 show('activity');
                 void api.plan(null, change);

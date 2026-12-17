@@ -193,9 +193,11 @@ function tests(discovery = false) {
         'dispatch',
         'foundation',
         'http',
+        'interaction',
         'metadata',
         'terminal',
         'welcome',
+        'workflow',
       ].map((k) => 'tests/m182/' + k + '.test.ts');
       assert.deepEqual([...found].sort(), expected);
       assert.equal(old, 0);

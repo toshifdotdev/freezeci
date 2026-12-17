@@ -1,8 +1,8 @@
 import { Refused, type Client } from './client.ts';
 import { accepts, descriptor, type Wire } from '@freezeci/contracts/descriptor';
 
-// These addresses are reserved. Only the verified root is served. Navigation
-// inside a paired tab uses private in-memory selections, never URL state.
+// Only C01–C03 and the root serve the public pairing document. Other paths
+// are reserved. Filters and private selections never enter browser history.
 export const destinations = {
   C01: '/start/',
   C02: '/overview/',

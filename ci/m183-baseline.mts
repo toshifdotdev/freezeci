@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'journey' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -46,6 +46,15 @@ assert.equal(
     "github.actor == 'toshifdotdev' && github.triggering_actor == github.actor",
   ].join(' && '),
 );
+assert.deepEqual(workflow.on.workflow_dispatch.inputs.tier.options, [
+  'live',
+  'styles',
+  'verify',
+  'build',
+  'journey',
+  'screen',
+  'review',
+]);
 assert.equal(workflow.on.workflow_dispatch.inputs.ui_lock.required, true);
 assert.equal(job.env.FREEZECI_UI_LOCK, '${{ inputs.ui_lock }}');
 assert.equal(
@@ -59,7 +68,7 @@ const gates = (stage: string) =>
 for (const stage of ['nested', 'suite'])
   assert.deepEqual(gates(stage), ["${{ inputs.live || inputs.tier == 'verify' }}"]);
 assert.deepEqual(gates('browser'), [
-  "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'screen') }}",
+  "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'journey' || inputs.tier == 'screen') }}",
 ]);
 assert.deepEqual(gates('coverage'), ["${{ success() && steps.suite.outcome == 'success' }}"]);
 for (const step of job.steps) {

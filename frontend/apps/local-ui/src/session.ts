@@ -1,5 +1,5 @@
 import type { Wire } from '@freezeci/contracts/descriptor';
-import { workspace, commands } from './foundation.ts';
+import { workspace, commands, destinations } from './foundation.ts';
 import { channel, Refused } from './client.ts';
 import { consume, Gap, jitter, reconnect } from './events.ts';
 
@@ -404,13 +404,29 @@ export function session(
         return false;
       }
     },
-    async pair(code: string) {
+    async pair(code: string, path = '/') {
       pairing = true;
       try {
         await api.pair(code);
         expire();
         await renew();
         if (!caps || life.signal.aborted) return;
+        const allowed =
+          path === '/' ||
+          (caps.reason === 'setup'
+            ? path === destinations.C01
+            : path === destinations.C02 || (path === destinations.C03 && caps.history));
+        if (!allowed) {
+          closing = true;
+          clearTimeout(refresh);
+          try {
+            await api.close();
+            end('Page unavailable. Use the address and a fresh code from your terminal.');
+          } catch {
+            end('Page unavailable. Confirm tab revocation in your terminal.');
+          }
+          return;
+        }
         const page = await api.list();
         if (closing || life.signal.aborted) return;
         api.ensure();

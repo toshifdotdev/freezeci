@@ -693,6 +693,15 @@ it('Q6 holds preknown identity through a lost reply, missing receipt and an expl
   ui.stop();
 });
 it('E0 clears interrupted pairing before a delayed first list can reveal records', async () => {
+  for (const path of ['/start/', '/investigations/', '/overview/other/']) {
+    const denied = create();
+    await denied.ui.pair('synthetic', path);
+    expect(denied.port.close).toHaveBeenCalledOnce();
+    expect(denied.port.list).not.toHaveBeenCalled();
+    expect(denied.port.preview).not.toHaveBeenCalled();
+    expect(denied.received).toEqual([]);
+    expect(denied.reset).toHaveBeenCalledWith(expect.stringContaining('Page unavailable'));
+  }
   const { ui, port, reset, received } = create();
   let resume!: (page: Wire['Page']) => void;
   port.list.mockImplementationOnce(

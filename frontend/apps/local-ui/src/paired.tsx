@@ -709,7 +709,7 @@ export function Paired() {
       clear,
     );
     scope.current = api;
-    void api.pair(code);
+    void api.pair(code, location.pathname);
   }
   return (
     <div className="compat paired" data-palette={palette} data-entry={!hasSession}>

@@ -10,6 +10,11 @@ import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { Boundary, deny, type Headers, type Message } from './sessions.js';
 
 export const prefix = '/local/v1/';
+// These are exact addresses for the same public pairing document. Never
+// infer an API selection, project, or authority from a document request.
+export function pairingPage(path: string) {
+  return path === '/' || path === '/start/' || path === '/overview/' || path === '/investigations/';
+}
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hex = /^[a-f0-9]{64}$/;
 export const endpoints = [
@@ -157,7 +162,7 @@ export function boundary(req: IncomingMessage, origin: string) {
     deny(400, 'body');
   if (!path.startsWith(prefix)) {
     if (method !== 'GET') deny(405, 'method');
-    const nav = path === '/';
+    const nav = pairingPage(path);
     if (
       nav
         ? h['sec-fetch-dest'] !== 'document' ||

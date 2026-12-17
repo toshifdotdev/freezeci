@@ -159,6 +159,7 @@ async function opened(
   origin: string,
   issues: string[],
   scripts: Set<string>,
+  entry: '/' | '/start/' | '/overview/' | '/investigations/' = '/',
 ) {
   await context.routeWebSocket('**/*', (socket) => {
     issues.push('socket');
@@ -174,7 +175,14 @@ async function opened(
       url.origin !== origin ||
       url.search ||
       url.hash ||
-      !(assets.files[url.pathname] || isApi) ||
+      !(
+        assets.files[url.pathname] ||
+        isApi ||
+        (req.isNavigationRequest() &&
+          req.method() === 'GET' &&
+          (url.pathname === entry ||
+            (entry === '/overview/' && url.pathname === '/investigations/')))
+      ) ||
       (isApi &&
         ((req.method() !== 'GET' && headers.origin !== origin) ||
           headers.cookie ||
@@ -206,7 +214,7 @@ async function opened(
   await page.addInitScript(() =>
     document.addEventListener('securitypolicyviolation', () => console.error('policy-violation')),
   );
-  const response = await page.goto(origin);
+  const response = await page.goto(origin + entry);
   assert(response);
   assert.equal(response.status(), 200);
   assert.equal((await response.allHeaders())['content-security-policy'], assets.csp);
@@ -888,7 +896,7 @@ async function firstRun(browser: Browser, root?: string) {
       viewport: { width: 390, height: 844 },
       reducedMotion: 'reduce',
     });
-    const page = await opened(context, host.origin, issues, new Set());
+    const page = await opened(context, host.origin, issues, new Set(), '/start/');
     const input = page.getByLabel('Pairing code', { exact: true });
     await input.fill(host.issue());
     await input.press('Enter');
@@ -1064,13 +1072,28 @@ async function historyRoute(browser: Browser) {
       viewport: { width: 1440, height: 900 },
       reducedMotion: 'reduce',
     });
-    const page = await opened(context, host.origin, issues, new Set());
-    await pair(page, host.issue());
+    const scripts = new Set<string>();
+    const page = await opened(context, host.origin, issues, scripts, '/overview/');
+    const field = page.getByLabel('Pairing code', { exact: true });
+    await field.fill(host.issue());
+    await field.press('Enter');
+    await expect(page.getByRole('heading', { name: 'This machine', exact: true })).toBeVisible();
+    await expect(page.locator('.activity')).toHaveCount(0);
     await page.evaluate(axe.source);
     const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
-    await click('Overview');
     const first = page.locator('.recent .attempt-row').first();
     await expect(first).toContainText('checkout-confirms');
+    await expect(page.locator('.host')).toBeVisible();
+    assert.equal(page.url(), host.origin + '/overview/');
+    assert(
+      scripts.size > 0 &&
+        inventory.manifest.inlineBytes +
+          Array.from(scripts).reduce(
+            (total, path) => total + gzipSync(inventory.read(path)!.body, { level: 9 }).length,
+            0,
+          ) <=
+          350 * 1024,
+    );
     const count = searches;
     const selectedAt = await page.evaluate(() => performance.now());
     await first.click();
@@ -1156,11 +1179,42 @@ async function historyRoute(browser: Browser) {
     await expect.poll(() => filters.at(-1)).toBe('Checkout review');
     await expect(page.getByRole('button', { name: 'Remove collection filter' })).toBeVisible();
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
-    assert.equal(page.url(), host.origin + '/');
+    assert.equal(page.url(), host.origin + '/investigations/');
     assert(!(await metrics(page)).overflow);
     await click('End session');
     await unpaired(page);
     await expect(page.locator('.recent,.discovery,.investigation')).toHaveCount(0);
+    assert.equal(host.ids().length, 0);
+    // The browser may restore only the public address. Even re-pairing
+    // at this destination starts with fresh search criteria.
+    await field.fill(host.issue());
+    await field.press('Enter');
+    await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+    await expect(page.getByRole('button', { name: 'Remove collection filter' })).toHaveCount(0);
+    await page.goBack();
+    await unpaired(page);
+    assert.equal(page.url(), host.origin + '/overview/');
+    await expect(page.locator('.recent,.discovery,.investigation')).toHaveCount(0);
+    host.all();
+    await page.goForward();
+    assert.equal(page.url(), host.origin + '/investigations/');
+    await expect(field).toHaveValue('');
+    await expect(page.locator('.workspace')).toHaveCount(0);
+    const fresh = await page.reload();
+    assert(
+      fresh &&
+        fresh.status() === 200 &&
+        (await fresh.allHeaders())['content-security-policy'] === assets.csp,
+    );
+    await expect(field).toHaveValue('');
+    await expect(page.locator('.workspace')).toHaveCount(0);
+    await page.getByText('Frost', { exact: true }).click();
+    await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
+    await field.fill(host.issue());
+    await field.press('Enter');
+    await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+    await click('End session');
+    await unpaired(page);
     assert.equal(host.ids().length, 0);
     assert.deepEqual(issues, []);
   } finally {
