@@ -36,7 +36,7 @@ assert.equal(
   job.if.trim().replace(/\s+/g, ' '),
   [
     "github.run_attempt == '1' && inputs.approve && inputs.revision == github.sha",
-    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'journey' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI')))",
+    "(((inputs.tier == 'live' && inputs.live) || ((inputs.tier == 'build' || inputs.tier == 'journey' || inputs.tier == 'screen' || inputs.tier == 'verify' || inputs.tier == 'styles') && !inputs.live)) && inputs.delivery == 'off' && inputs.scene == 'start' || (inputs.tier == 'review' && !inputs.live && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI' || inputs.delivery == 'PUBLIC-OWNER-PREVIEW')))",
     "github.ref == 'refs/heads/main'",
     "github.repository == 'toshifdotdev/freezeci'",
     "github.repository_id == '1494777878'",
@@ -91,7 +91,7 @@ const steps = job.steps;
 const gate = steps.find((s: { id?: string }) => s.id === 'gate');
 assert.equal(
   gate.if,
-  "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI') && steps.seal.outcome == 'success' }}",
+  "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'off' || inputs.delivery == 'PUBLIC-SYNTHETIC-UI' || inputs.delivery == 'PUBLIC-OWNER-PREVIEW') && steps.seal.outcome == 'success' }}",
 );
 assert.match(gate.run, /metadata inventory '\/actions\/artifacts\?per_page=1'/);
 const send = steps.find((s: { id?: string }) => s.id === 'send');
@@ -105,7 +105,10 @@ assert.equal(workflow.on.workflow_dispatch.inputs.scene.type, 'string');
 assert.deepEqual(workflow.on.workflow_dispatch.inputs.delivery.options, [
   'off',
   'PUBLIC-SYNTHETIC-UI',
+  'PUBLIC-OWNER-PREVIEW',
 ]);
+assert(source.includes('PUBLIC-OWNER-PREVIEW) test "$SCENE" = "owner-$ARCHIVE_DIGEST"'));
+assert(source.includes('PUBLIC-OWNER-PREVIEW) [[ "$SCENE" =~ ^owner-[a-f0-9]{64}$ ]]'));
 for (const scene of [
   'start',
   'review-0000001',
@@ -118,7 +121,7 @@ for (const scene of ['review-0000000', 'review-1122112'])
   assert.equal(productPlan(scene).length, 56);
 assert.equal(
   send.if,
-  "${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}",
+  "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'PUBLIC-SYNTHETIC-UI' || inputs.delivery == 'PUBLIC-OWNER-PREVIEW') && steps.gate.outcome == 'success' }}",
 );
 assert.deepEqual(send.with, {
   path: '${{ runner.temp }}/m183-${{ github.run_id }}-1/synthetic-ui.zip',

@@ -99,7 +99,7 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
     {
       name: 'Send the verified synthetic UI views',
       id: 'send',
-      if: "${{ success() && inputs.tier == 'review' && inputs.delivery == 'PUBLIC-SYNTHETIC-UI' && steps.gate.outcome == 'success' }}",
+      if: "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'PUBLIC-SYNTHETIC-UI' || inputs.delivery == 'PUBLIC-OWNER-PREVIEW') && steps.gate.outcome == 'success' }}",
       'timeout-minutes': 2,
       uses: 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9',
       with: {
@@ -112,6 +112,9 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
       },
     },
   ]);
+  expect(active).toContain('PUBLIC-OWNER-PREVIEW) test "$SCENE" = "owner-$ARCHIVE_DIGEST"');
+  expect(active).toContain('PUBLIC-OWNER-PREVIEW) [[ "$SCENE" =~ ^owner-[a-f0-9]{64}$ ]]');
+  expect(active).toContain('PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]]');
   expect(suite.if).toContain("(inputs.tier == 'live' && inputs.live)");
   expect(suite.env.FREEZECI_UI_LOCK).toBe('${{ inputs.ui_lock }}');
   const stages = (suite.steps as Step[])

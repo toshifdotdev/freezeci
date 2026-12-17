@@ -5,6 +5,7 @@ import {
   cpSync,
   existsSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -19,6 +20,8 @@ import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import { serve } from '../tests/browser/static-host.ts';
 import { snapshot, sha } from '../scripts/m18/assets.ts';
 import { buildFor } from '../scripts/m18/spec.ts';
+import { openAssets, servePreview, limit } from './m183-owner-assets.mts';
+import { stored } from './m183-stored.mts';
 import { stage } from './m183-stage.mts';
 import { productPlan, type Surface } from './m183-product-plan.mts';
 import { stripped, packet, verifyPacket } from './m183-product-packet.mts';
@@ -27,7 +30,7 @@ let phase = 'identity';
 type View = ReturnType<typeof productPlan>[number];
 const app = 'frontend/apps/local-ui';
 
-function prepare(trial: string, gallery: boolean, revision: string) {
+function prepare(trial: string, gallery: boolean, revision: string, owner = false) {
   phase = 'export';
   const hero = realpathSync(join(app, 'node_modules/@heroui/styles'));
   stage(trial, realpathSync(join(hero, '../../tw-animate-css')), gallery);
@@ -35,7 +38,10 @@ function prepare(trial: string, gallery: boolean, revision: string) {
   if (!gallery) {
     const client = join(dir, 'src/client.ts');
     renameSync(client, join(dir, 'src/port.ts'));
-    cpSync('ci/m183-product-port.mts', client, { errorOnExist: true, force: false });
+    cpSync(owner ? 'ci/m183-owner-port.mts' : 'ci/m183-product-port.mts', client, {
+      errorOnExist: true,
+      force: false,
+    });
     // Every page, control and stylesheet must be the candidate, byte for byte.
     for (const sub of ['app', 'src']) {
       for (const file of readdirSync(join(app, sub), { recursive: true, encoding: 'utf8' })) {
@@ -47,6 +53,18 @@ function prepare(trial: string, gallery: boolean, revision: string) {
         );
       }
     }
+  }
+  if (owner) {
+    // Disable device prompts in this copy only, including when browser
+    // permission previously existed on the chosen loopback origin.
+    const settings = join(dir, 'src/settings.tsx');
+    const text = readFileSync(settings, 'utf8');
+    const stub = text.replace(
+      /Notification\.permission === 'default'\s*\? await Notification\.requestPermission\(\)\s*: Notification\.permission;/,
+      "await Promise.resolve<NotificationPermission>('denied');",
+    );
+    assert.notEqual(stub, text);
+    writeFileSync(settings, stub);
   }
   execFileSync(process.execPath, [resolve('scripts/m18/export.ts')], {
     cwd: trial,
@@ -394,12 +412,119 @@ async function build(scene: string, revision: string, run: string, dry: boolean)
   assert(selected);
   return selected;
 }
+async function preview(revision: string) {
+  // A fresh job creates .m18 during the normal offline export. Keep the
+  // trial path stable across runners for the prior-digest comparison.
+  const trial = resolve('.m18/owner');
+  assert(realpathSync('.m18') === resolve('.m18'));
+  mkdirSync(trial, { mode: 0o700 });
+  const before = lstatSync(trial);
+  try {
+    const { paired } = prepare(trial, false, revision, true);
+    assert(paired);
+    phase = 'packet';
+    const members = Object.keys(paired.manifest.entries)
+      .sort()
+      .map((route) => ({
+        name: route === '/' ? 'index.html' : route.slice(1),
+        bytes: paired.read(route)!.body,
+      }));
+    const raw = stored(members, limit);
+    phase = 'view-owner-0-0-1';
+    const assets = openAssets(raw, sha(raw), revision);
+    assert.equal(
+      assets.csp,
+      paired.manifest.csp.replace("connect-src 'self'", "connect-src 'none'"),
+    );
+    assert.throws(() => openAssets(raw, sha('unexpected'), revision));
+    const damaged = Buffer.from(raw);
+    damaged[30] = 0;
+    assert.throws(() => openAssets(damaged, sha(damaged), revision));
+    phase = 'browser';
+    const server = await servePreview(assets);
+    try {
+      const browser = await chromium.launch();
+      try {
+        const context = await browser.newContext({
+          serviceWorkers: 'block',
+          acceptDownloads: false,
+          permissions: [],
+          viewport: { width: 1440, height: 900 },
+        });
+        const page = await context.newPage();
+        let valid = true;
+        const reject = () => {
+          valid = false;
+        };
+        page
+          .on('pageerror', reject)
+          .on('dialog', reject)
+          .on('download', reject)
+          .on('popup', reject)
+          .on('websocket', reject);
+        page.setDefaultTimeout(8000);
+        await context.route('**/*', async (route) => {
+          const request = route.request(),
+            url = new URL(request.url());
+          if (
+            request.method() !== 'GET' ||
+            url.origin !== server.origin ||
+            url.search ||
+            url.hash ||
+            !assets.files.has(url.pathname) ||
+            request.frame() !== page.mainFrame()
+          ) {
+            reject();
+            await route.abort();
+          } else await route.continue();
+        });
+        assert.equal((await page.goto(server.origin))?.status(), 200);
+        phase = 'view-owner-0-0-2';
+        const field = page.locator('#pair-code');
+        await field.fill('0'.repeat(32));
+        await field.press('Enter');
+        const nav = page.getByRole('navigation', { name: 'Local workspace' });
+        await nav.waitFor();
+        for (const [name, selector] of [
+          ['Investigations', '.discovery .attempt-row'],
+          ['Environments', '.copy-row'],
+          ['Storage', '.storage-desk'],
+          ['Appearance', '[name="display-theme"]'],
+        ] as const) {
+          phase =
+            'view-' +
+            (name === 'Investigations'
+              ? 'history'
+              : name === 'Environments'
+                ? 'copies'
+                : name.toLowerCase()) +
+            '-0-0-3';
+          await nav.getByRole('button', { name, exact: true }).click();
+          await page.locator(selector).first().waitFor({ state: 'attached' });
+        }
+        assert(valid);
+      } finally {
+        await browser.close();
+      }
+    } finally {
+      await server.close();
+    }
+    return raw;
+  } finally {
+    const after = lstatSync(trial);
+    assert(after.isDirectory() && after.dev === before.dev && after.ino === before.ino);
+    rmSync(trial, { recursive: true });
+    assert(!existsSync(trial));
+  }
+}
+
 async function review() {
   const [revision, run, path, identity, mode] = process.argv.slice(2);
   assert(revision && run && path && identity);
   assert.match(run, /^[1-9]\d{0,15}$/);
   assert.match(revision, /^[a-f0-9]{40}$/);
-  productPlan(path);
+  const owner = path === 'owner-dry' || /^owner-[a-f0-9]{64}$/.test(path);
+  if (!owner) productPlan(path);
   assert(
     process.version === 'v22.23.2' &&
       process.env.GITHUB_SHA === revision &&
@@ -407,7 +532,11 @@ async function review() {
   );
   const work = '/tmp/freezeci-182-' + run;
   assert(tmpdir() === work + '/tmp' && readFileSync(work + '/.owned', 'utf8') === revision);
-  assert(mode === 'all' || mode === 'chosen');
+  assert(
+    owner
+      ? mode === (path === 'owner-dry' ? 'all' : 'preview')
+      : mode === 'all' || mode === 'chosen',
+  );
   const stage = '/home/runner/work/_temp/m183-' + run + '-1';
   function reserved() {
     const meta = lstatSync(stage, { bigint: true });
@@ -421,8 +550,11 @@ async function review() {
   }
   phase = 'reservation';
   reserved();
-  if (mode === 'all') assert.equal(path, 'review-0000000');
-  const archive = await build(path, revision, run, mode === 'all');
+  if (!owner && mode === 'all') assert.equal(path, 'review-0000000');
+  const archive = owner
+    ? await preview(revision)
+    : await build(path, revision, run, mode === 'all');
+  if (mode === 'preview') assert.equal(path, 'owner-' + sha(archive));
   phase = 'complete';
   reserved();
   const out = join(stage, 'synthetic-ui.zip');
@@ -436,7 +568,11 @@ async function review() {
   );
   assert(realpathSync(out) === out && readFileSync(out).equals(archive));
   assert.deepEqual(readdirSync(stage), ['synthetic-ui.zip']);
-  console.log(sha(archive), archive.length, sha(JSON.stringify(productPlan(path))));
+  console.log(
+    sha(archive),
+    archive.length,
+    owner ? sha(revision) : sha(JSON.stringify(productPlan(path))),
+  );
 }
 try {
   await review();

@@ -239,6 +239,7 @@ function authority(s: Session, selection: Selection) {
   return { owner, scope, trust, actor };
 }
 type Authority = ReturnType<typeof authority>;
+type ReceiptScope = { owner: OwnerStamp; actor: string; scope: string };
 function sameOwner(a: OwnerStamp, b: OwnerStamp) {
   return (
     a.principal === b.principal &&
@@ -262,7 +263,7 @@ function* rows(s: Session, a: Authority) {
       yield v as Scoped;
   }
 }
-function byId(s: Session, a: Pick<Authority, 'owner' | 'scope' | 'actor'>, id: string) {
+function byId(s: Session, a: ReceiptScope, id: string) {
   const item = get(s, id);
   if (
     item?.kind !== 'operation' ||
@@ -330,11 +331,7 @@ function reader(action: Dispatch['action']) {
 }
 // Follow signed links only. An unrelated recovery of a reused name, a different
 // owner or another generation must never release an older operation's hold.
-function repairChain(
-  s: Session,
-  scope: Pick<Authority, 'scope' | 'actor' | 'owner'>,
-  latest: Scoped,
-) {
+function repairChain(s: Session, scope: ReceiptScope, latest: Scoped) {
   const ids = new Set<string>();
   let current = latest;
   while (true) {
@@ -1860,13 +1857,15 @@ function subjectAt(s: Session, a: Authority, i: Intent) {
     r.dispatch.action === 'db edit' ||
     r.dispatch.action === 'db reconcile'
       ? { databaseAction: r.dispatch.action }
-      : isRun(r.dispatch.action)
-        ? { runAction: r.dispatch.action }
-        : isApplication(r.dispatch.action)
-          ? { applicationAction: r.dispatch.action }
-          : isLabAction(r.dispatch.action)
-            ? { checkpointAction: r.dispatch.action }
-            : {}),
+      : {}),
+    ...(isRun(r.dispatch.action) ? { runAction: r.dispatch.action } : {}),
+    ...(isApplication(r.dispatch.action) ? { applicationAction: r.dispatch.action } : {}),
+    ...(isLabAction(r.dispatch.action) &&
+    !isRun(r.dispatch.action) &&
+    !isApplication(r.dispatch.action) &&
+    !r.dispatch.action.startsWith('db ')
+      ? { checkpointAction: r.dispatch.action }
+      : {}),
     ...(r.dispatch.destination
       ? {
           restore: {
@@ -2025,7 +2024,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
                 continue;
               }
               if (work.copy !== key) fail('untrusted');
-              copies.push(work);
+              copies.push({ ...work, phase: work.phase });
             }
             copies.sort((a, b) => b.lastActive - a.lastActive || a.copy.localeCompare(b.copy));
             const items = copies.slice(0, 20).map((w, index) => {

@@ -564,11 +564,11 @@ export async function ui(args: readonly string[], review?: ReviewCommand) {
           selection.project +
           '. Read-only summaries in paired tabs. Pin approval still applies only to the selected capture.',
       );
-    if (!selection.setup && selection.support)
+    if (!selection.setup && 'support' in selection && selection.support)
       print(
         'Support reports only. Use the preview reference from Diagnostics for a separate local export review. Verify the selected fields, recipient and filename in the terminal.',
       );
-    if (!selection.setup && selection.field)
+    if (!selection.setup && 'field' in selection && selection.field)
       print(
         'Single-field reports only. A one-column, one-row query can retain an eligible value for one minute. Review the exact value, destination and recipient separately before export.',
       );
