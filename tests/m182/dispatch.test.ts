@@ -1350,7 +1350,11 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
     { ...pick, history: true, workingCopies: true, reviewCheckpoints: true },
     outcome,
   );
-  expect(await copies.checkpoints!(rev, () => true)).toEqual({ items: [], more: false });
+  expect(await copies.checkpoints!(rev, () => true)).toEqual({
+    items: [],
+    more: false,
+    compareRows: false,
+  });
   await expect(copies.checkpoints!(rev, () => false)).rejects.toMatchObject({ reason: 'conflict' });
   const verify = {
     session: randomUUID(),

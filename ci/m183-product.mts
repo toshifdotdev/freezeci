@@ -24,6 +24,7 @@ import { openAssets, servePreview, limit } from './m183-owner-assets.mts';
 import { stored } from './m183-stored.mts';
 import { stage } from './m183-stage.mts';
 import { productPlan, type Surface } from './m183-product-plan.mts';
+import { integrated, entry, expectedRoute, startView, interact } from './m183-scenes.mts';
 import { stripped, packet, verifyPacket } from './m183-product-packet.mts';
 
 let phase = 'identity';
@@ -100,6 +101,10 @@ async function select(page: Page, surface: Surface) {
   if (surface === 'pair') return;
   await input.fill('0'.repeat(32));
   await input.press('Enter');
+  if (integrated(surface)) {
+    await expect(input).toHaveCount(0);
+    return startView(page, surface);
+  }
   await page.locator('.activity ol li button').first().waitFor();
   await expect(input).toHaveCount(0);
   const nav = page.getByRole('navigation', { name: 'Local workspace' });
@@ -118,6 +123,7 @@ async function select(page: Page, surface: Surface) {
 async function gesture(page: Page, { surface, action }: View) {
   const primary = action === 1;
   if (!action) return;
+  if (integrated(surface)) return interact(page, surface, primary);
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   if (surface === 'check') {
     const open = button('Open details');
@@ -228,7 +234,7 @@ async function capture(browser: Browser, assets: Bundle, origin: string, view: V
       await route.continue();
     });
     point(2);
-    const response = await page.goto(origin);
+    const response = await page.goto(origin + entry(surface));
     assert(response?.status() === 200);
     await page.evaluate(async () => {
       await document.fonts.ready;
@@ -276,7 +282,7 @@ async function capture(browser: Browser, assets: Bundle, origin: string, view: V
         safe &&
           context.pages().length === 1 &&
           page.frames().length === 1 &&
-          page.url() === origin + '/',
+          page.url() === origin + expectedRoute(surface),
       );
       assert(
         await page.evaluate(
@@ -311,6 +317,10 @@ async function capture(browser: Browser, assets: Bundle, origin: string, view: V
                       field.getAttribute('aria-labelledby') === 'setting-split') ||
                       (field.type === 'number' &&
                         field.getAttribute('aria-label') === 'First pane percentage'))) ||
+                  (surface === 'storage' &&
+                    field.type === 'range' &&
+                    field.getAttribute('aria-label') === 'Storage check' &&
+                    field.value === '1') ||
                   (surface === 'gallery' &&
                     field.id === 'g-name' &&
                     field.value === 'checkout-pr184') ||
@@ -351,32 +361,45 @@ async function settle(page: Page) {
 }
 
 async function build(scene: string, revision: string, run: string, dry: boolean) {
-  const paths = dry ? ['review-1111111', 'review-2222222', scene] : [scene];
+  const extended = !scene.startsWith('review-');
+  const paths = dry ? [scene, scene.replaceAll('0', '1'), scene.replaceAll('0', '2')] : [scene];
   const sets = paths.map((path) => ({
     path,
     views: productPlan(path),
     frames: new Array<Buffer>(),
   }));
-  for (const gallery of [false, true]) {
+  const failures = new Map<Surface, string>();
+  for (const gallery of extended ? [false] : [false, true]) {
     const trial = mkdtempSync(join(tmpdir(), 'm183-review-'));
     try {
-      const { base, paired } = prepare(trial, gallery, revision);
+      const { base, paired } = prepare(trial, gallery, revision, extended);
       phase = 'browser';
       const browser = await chromium.launch();
       try {
-        for (const assets of [base, paired]) {
-          if (!assets) continue;
+        for (const source of [base, paired]) {
+          if (!source || (extended && source === base)) continue;
+          const assets: Bundle = extended
+            ? { ...source, read: (path: string) => source.read(path === '/start/' ? '/' : path) }
+            : source;
           const host = await serve(assets, false);
           try {
             for (const { views, frames } of sets)
               for (const view of views) {
                 if (
                   (view.surface === 'gallery') !== gallery ||
-                  (view.surface !== 'check' && !gallery) !== (assets === paired)
+                  (view.surface !== 'check' && !gallery) !== (source === paired)
                 )
                   continue;
-                assert.equal(view.name, views[frames.length]!.name);
-                frames.push(await capture(browser, assets, host.origin, view));
+                if (failures.has(view.surface)) continue;
+                if (!failures.size) assert.equal(view.name, views[frames.length]!.name);
+                try {
+                  frames.push(await capture(browser, assets, host.origin, view));
+                } catch (error) {
+                  // A dry run can report one failing step per surface. Never
+                  // construct a packet from a partial inventory.
+                  if (!dry) throw error;
+                  failures.set(view.surface, phase);
+                }
               }
           } finally {
             await host.close();
@@ -389,6 +412,10 @@ async function build(scene: string, revision: string, run: string, dry: boolean)
       rmSync(trial, { recursive: true });
       assert(!existsSync(trial));
     }
+  }
+  if (failures.size) {
+    phase = Array.from(failures.values()).join(',');
+    throw new Error('Incomplete review');
   }
   phase = 'packet';
   let selected: Buffer | undefined;
@@ -550,7 +577,7 @@ async function review() {
   }
   phase = 'reservation';
   reserved();
-  if (!owner && mode === 'all') assert.equal(path, 'review-0000000');
+  if (!owner && mode === 'all') assert(productPlan(path).every((v) => v.action === 0));
   const archive = owner
     ? await preview(revision)
     : await build(path, revision, run, mode === 'all');

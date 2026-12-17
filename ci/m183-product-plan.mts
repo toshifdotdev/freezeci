@@ -11,7 +11,27 @@ export const surfaces = [
   'appearance',
   'gallery',
 ] as const;
-export type Surface = (typeof surfaces)[number];
+export const discovery = [
+  'setup',
+  'history',
+  'detail',
+  'evidence',
+  'restore',
+  'config',
+  'checkpoint',
+] as const;
+export const tools = [
+  'copies',
+  'workbench',
+  'database',
+  'logs',
+  'runner',
+  'storage',
+  'diagnostic',
+  'settings',
+] as const;
+export type Surface =
+  (typeof surfaces)[number] | (typeof discovery)[number] | (typeof tools)[number];
 const sizes = [
   [1440, 900],
   [768, 960],
@@ -19,9 +39,13 @@ const sizes = [
   [320, 640],
 ] as const;
 export function productPlan(scene: string) {
-  assert.match(scene, /^review-(?:0000000|[12]{7})$/);
-  return surfaces.flatMap((surface, i) => {
-    const action = Number(scene[7 + i]);
+  const match = /^(review|discover|tools)-(0{7,8}|[12]{7,8})$/.exec(scene);
+  assert(match);
+  const group: readonly Surface[] =
+    match[1] === 'review' ? surfaces : match[1] === 'discover' ? discovery : tools;
+  assert.equal(match[2]!.length, group.length);
+  return group.flatMap((surface, i) => {
+    const action = Number(match[2]![i]);
     return sizes.flatMap(([width, height]) =>
       (['dark', 'light'] as const).map((colorScheme) => ({
         surface,

@@ -91,8 +91,8 @@ jobs:
           case "$TIER" in
             review)
               case "$DELIVERY" in
-                off) [[ "$SCENE" = review-0000000 || "$SCENE" = owner-dry ]] ;;
-                PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]] ;;
+                off) [[ "$SCENE" =~ ^((review|discover)-0000000|tools-00000000|owner-dry)$ ]] ;;
+                PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^((review|discover)-(0000000|[12]{7})|tools-(00000000|[12]{8}))$ ]] ;;
                 PUBLIC-OWNER-PREVIEW) [[ "$SCENE" =~ ^owner-[a-f0-9]{64}$ ]] ;;
                 *) exit 1 ;;
               esac
@@ -205,7 +205,7 @@ jobs:
           work="/tmp/freezeci-182-$GITHUB_RUN_ID"
           test "$(cat "$work/.owned")" = "$GITHUB_SHA"
           test "$RUNNER_TEMP" = /home/runner/work/_temp
-          [[ "$SCENE" =~ ^(review-(0000000|[12]{7})|owner-(dry|[a-f0-9]{64}))$ ]]
+          [[ "$SCENE" =~ ^((review|discover)-(0000000|[12]{7})|tools-(00000000|[12]{8})|owner-(dry|[a-f0-9]{64}))$ ]]
           unit="freezeci-m182-$GITHUB_RUN_ID-review.service"
           if ! result=$(sudo -n systemd-run --expand-environment=no --quiet --pipe --wait --collect --unit="$unit" \
             --working-directory="$GITHUB_WORKSPACE" -p PrivateNetwork=yes -p KillMode=control-group -p TimeoutStopSec=10s \
@@ -215,7 +215,9 @@ jobs:
             PLAYWRIGHT_BROWSERS_PATH="$work/browsers" RUNNER_ENVIRONMENT=github-hosted GITHUB_SHA="$GITHUB_SHA" \
             "$(realpath "$(command -v node)")" "$GITHUB_WORKSPACE/ci/m183-product.mts" \
             "$GITHUB_SHA" "$GITHUB_RUN_ID" "$SCENE" "$STAGE_ID" "$CHECK"); then
-            if [[ "$result" =~ ^reject\ (identity|reservation|export|browser|policy|packet|complete|view-[a-z]{4,10}-[0-9]{1,4}-[012]-[0-9]{1,4})$ ]]; then
+            if [[ "$CHECK" = all && "$result" =~ ^reject\ (view-[a-z]{4,10}-[0-9]{1,4}-[012]-[0-9]{1,4}(,view-[a-z]{4,10}-[0-9]{1,4}-[012]-[0-9]{1,4}){1,7})$ ]]; then
+              echo "M183 frames rejected ${BASH_REMATCH[1]}"
+            elif [[ "$result" =~ ^reject\ (identity|reservation|export|browser|policy|packet|complete|view-[a-z]{4,10}-[0-9]{1,4}-[012]-[0-9]{1,4})$ ]]; then
               echo "M183 frames rejected ${BASH_REMATCH[1]}"
             else
               echo 'M183 frames rejected launcher'
@@ -314,8 +316,8 @@ jobs:
           exec 2>/dev/null
           test "$TIER" = review
           case "$DELIVERY" in
-            off) [[ "$SCENE" = review-0000000 || "$SCENE" = owner-dry ]] ;;
-            PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]] ;;
+            off) [[ "$SCENE" =~ ^((review|discover)-0000000|tools-00000000|owner-dry)$ ]] ;;
+            PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^((review|discover)-(0000000|[12]{7})|tools-(00000000|[12]{8}))$ ]] ;;
             PUBLIC-OWNER-PREVIEW) test "$SCENE" = "owner-$ARCHIVE_DIGEST" ;;
             *) exit 1 ;;
           esac
@@ -363,6 +365,8 @@ jobs:
           chmod 500 "$stage"
           if [[ "$SCENE" = owner-* ]]; then
             echo 'M183 preview verified files 1 browser assets only'
+          elif [[ "$SCENE" = tools-* ]]; then
+            echo 'M183 frames verified files 1 entries 65'
           else
             echo 'M183 frames verified files 1 entries 57'
           fi

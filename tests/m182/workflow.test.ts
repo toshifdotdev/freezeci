@@ -114,7 +114,9 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   ]);
   expect(active).toContain('PUBLIC-OWNER-PREVIEW) test "$SCENE" = "owner-$ARCHIVE_DIGEST"');
   expect(active).toContain('PUBLIC-OWNER-PREVIEW) [[ "$SCENE" =~ ^owner-[a-f0-9]{64}$ ]]');
-  expect(active).toContain('PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^review-(0000000|[12]{7})$ ]]');
+  expect(active).toContain(
+    'PUBLIC-SYNTHETIC-UI) [[ "$SCENE" =~ ^((review|discover)-(0000000|[12]{7})|tools-(00000000|[12]{8}))$ ]]',
+  );
   expect(suite.if).toContain("(inputs.tier == 'live' && inputs.live)");
   expect(suite.env.FREEZECI_UI_LOCK).toBe('${{ inputs.ui_lock }}');
   const stages = (suite.steps as Step[])

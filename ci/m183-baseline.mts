@@ -114,11 +114,18 @@ for (const scene of [
   'review-0000001',
   'review-1111113',
   'review-1111111/',
+  'tools-0000000',
+  'discover-22222222',
+  'tools-10111111',
+  'discover-0000010',
+  'tools-22222223',
   'REVIEW-0000000',
 ])
   assert.throws(() => productPlan(scene));
-for (const scene of ['review-0000000', 'review-1122112'])
+for (const scene of ['review-0000000', 'review-1122112', 'discover-0000000', 'discover-1221221'])
   assert.equal(productPlan(scene).length, 56);
+for (const scene of ['tools-00000000', 'tools-21221212'])
+  assert.equal(productPlan(scene).length, 64);
 assert.equal(
   send.if,
   "${{ success() && inputs.tier == 'review' && (inputs.delivery == 'PUBLIC-SYNTHETIC-UI' || inputs.delivery == 'PUBLIC-OWNER-PREVIEW') && steps.gate.outcome == 'success' }}",

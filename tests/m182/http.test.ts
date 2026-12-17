@@ -648,7 +648,8 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
       availableMiB: 238,
       attention: 2,
       access: {
-        sessions: 1,
+        // Both paired tabs are live. Only the aggregate is disclosed.
+        sessions: 2,
         workingCopies: true,
         idleUntil: expect.any(Number),
         expires: expect.any(Number),
@@ -925,7 +926,8 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
     '/evidence/private/',
     '/investigation/42/',
     '/_next/data/private.json',
-    '/settings/',
+    '/settings/private/',
+    '/settings',
   ])
     await http.get(path).set(documentHeaders).expect(403);
   const tab = await pair();

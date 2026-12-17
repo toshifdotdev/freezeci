@@ -12,7 +12,7 @@ export type Request = { revision: string; run: string; path: string };
 export function checkedPlan({ revision, run, path }: Request) {
   assert.match(revision, /^[a-f0-9]{40}$/);
   assert.match(run, /^[1-9]\d{0,15}$/);
-  assert.match(path, /^review-\d{7}$/);
+  assert.match(path, /^(?:(?:review|discover)-\d{7}|tools-\d{8})$/);
   const plan = productPlan(path);
   assert(plan.length > 0 && plan.length <= 80);
   const names = new Set<string>();
