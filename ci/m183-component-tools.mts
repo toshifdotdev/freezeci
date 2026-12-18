@@ -187,6 +187,14 @@ async function database(page: Page, primary: boolean) {
   await expect(receipt).toContainText('Record cleared');
   await expect(receipt.locator('.db-page')).toHaveCount(0);
   await readReceipts(page);
+  // A comparison has no database destination. Revisit the original query
+  // and verify that returning to it does not reissue its one-use result.
+  await expect(button(page, 'Open Database')).toHaveCount(0);
+  await query.click();
+  await expect(query).toHaveAttribute('aria-current', 'true');
+  await button(receipt, 'View approved page').click();
+  await expect(receipt).toContainText('No result available in this tab');
+  await expect(receipt.locator('.db-page, .receipt-fields, pre')).toHaveCount(0);
   await button(page, 'Open Database').press('Enter');
   await expect(copyPicker(page)).toHaveValue('');
 }

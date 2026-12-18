@@ -39,6 +39,7 @@ import {
   openDispatch,
   projectFacts,
   projectPage,
+  projectRuns,
   serviceEvents,
 } from '../../packages/storage-local/src/developer/dispatch.ts';
 import { projectSnapshot } from '../../packages/storage-local/src/ledger.ts';
@@ -2029,46 +2030,47 @@ it('keeps a failed checkpoint switch on hold and requires its launch grant to ca
   dashboard.history!.close();
 });
 
-it('keeps seed assessments narrow and rejects unresolved comparisons', () => {
-  function group(cleanPass: boolean): Note[] {
-    return ['captured', 'clean', 'captured', 'clean'].map((from, i) => {
-      const id = randomUUID(),
-        pass = cleanPass && from === 'clean';
-      return {
-        id,
-        kind: 'experiment',
-        at: i,
-        revision: 0,
-        generation: 1,
-        copy: 'copy',
-        capture: 'capture',
-        fields: {
-          owner: id,
-          sourceDirty: false,
-          appChanged: false,
-          mutableRevision: 0,
-          profile: 'checkout',
-          view: 'test',
-          source: 'source',
-          build: 'build',
-          browser: 'pinned',
-          initialEvidence: 'manifest',
-          isolated: true,
-          startedFrom: from,
-          seed: from + '-digest',
-          status: pass ? 'passed' : 'failed',
-          classification: pass ? 'passed' : 'matching-failure',
-          exit: { kind: 'exit', code: pass ? 0 : 1 },
-          signature: {
-            version: 1,
-            test: 'test',
-            baseline: 'main-text',
-            observed: pass ? 'unknown' : 'main-text',
-          },
+function experiments(cleanPass: boolean): Note[] {
+  return ['captured', 'clean', 'captured', 'clean'].map((from, i) => {
+    const id = randomUUID(),
+      pass = cleanPass && from === 'clean';
+    return {
+      id,
+      kind: 'experiment',
+      at: i,
+      revision: 0,
+      generation: 1,
+      copy: 'copy',
+      capture: 'capture',
+      fields: {
+        owner: id,
+        sourceDirty: false,
+        appChanged: false,
+        mutableRevision: 0,
+        profile: 'checkout',
+        view: 'test',
+        source: 'source',
+        build: 'build',
+        browser: 'pinned',
+        initialEvidence: 'manifest',
+        isolated: true,
+        startedFrom: from,
+        seed: from + '-digest',
+        status: pass ? 'passed' : 'failed',
+        classification: pass ? 'passed' : 'matching-failure',
+        exit: { kind: 'exit', code: pass ? 0 : 1 },
+        signature: {
+          version: 1,
+          test: 'test',
+          baseline: 'main-text',
+          observed: pass ? 'unknown' : 'main-text',
         },
-      };
-    });
-  }
+      },
+    };
+  });
+}
+it('keeps seed assessments narrow and rejects unresolved comparisons', () => {
+  const group = experiments;
   const score = (rows: Note[]) => seedContrast(rows, 'manifest');
   const rows = group(true);
   expect(score(rows)).toBe('supported');
@@ -2612,6 +2614,83 @@ it('rejects crossed intent fields and loses access when a list is revoked during
 });
 
 const badProjection = expect.objectContaining({ reason: 'untrusted' });
+it('compares rerun inputs by page position and withholds native identifiers and exit details', () => {
+  const runs = experiments(true);
+  runs[1]!.fields.exit = { kind: 'signal', signal: 'SIGTERM' };
+  runs[2]!.fields.exit = { kind: 'unknown', details: 'hidden' };
+  runs[3]!.fields.browser = null;
+  runs[3]!.fields.build = 'different';
+  const rows = projectRuns(runs, 'manifest');
+  expect(rows.map((r) => [r.source, r.profile, r.build, r.seed])).toEqual([
+    [1, 1, 1, 1],
+    [1, 1, 1, 2],
+    [1, 1, 1, 1],
+    [1, 1, 4, 2],
+  ]);
+  expect(rows.map((r) => r.exit)).toEqual([
+    { kind: 'exit', code: 1 },
+    { kind: 'signal' },
+    { kind: 'unknown' },
+    { kind: 'exit', code: 0 },
+  ]);
+  expect(rows.map((r) => r.browser)).toEqual([true, true, true, false]);
+  for (const secret of [
+    ...runs.map((n) => n.id),
+    'manifest',
+    '-digest',
+    'SIGTERM',
+    'pinned',
+    'hidden',
+    'different',
+    'checkout',
+  ])
+    expect(JSON.stringify(rows)).not.toContain(secret);
+  expect(projectRuns(runs.slice(2), 'manifest')[1]).toMatchObject({ source: 1, build: 2, seed: 2 });
+  expect(projectRuns([], 'manifest')).toEqual([]);
+});
+it('rejects malformed, duplicated or foreign rerun rows before returning any history', () => {
+  const [first, second] = experiments(true);
+  const bad = (rows: Note[]) => expect(() => projectRuns(rows, 'manifest')).toThrow(badProjection);
+  bad([first!, first!]);
+  bad(Array.from({ length: 21 }, () => experiments(true)[0]!));
+  bad([{ ...first!, kind: 'mutation' }]);
+  for (const patch of [
+    { at: NaN },
+    { at: -1 },
+    { at: 8640000000000001 },
+    { generation: 0 },
+    { generation: 1.5 },
+    { revision: -1 },
+    { revision: Number.MAX_SAFE_INTEGER + 1 },
+  ])
+    bad([
+      { ...first!, ...patch, fields: { ...first!.fields, mutableRevision: patch.revision ?? 0 } },
+    ]);
+  for (const patch of [
+    { view: 'inspect' },
+    { browser: { name: 'private' } },
+    { initialEvidence: 'other' },
+    { owner: randomUUID() },
+    { isolated: false },
+    { mutableRevision: 1 },
+    { appChanged: 'false' },
+    { sourceDirty: 0 },
+    { signature: null },
+    { signature: { version: 2 } },
+    { signature: { version: 1, baseline: 'private', observed: 'unknown' } },
+    { exit: null },
+    { exit: { kind: 'raw' } },
+    ...['0', -1, 2.5, 256].map((code) => ({ exit: { kind: 'exit', code } })),
+    { source: '' },
+    { profile: 1 },
+    { build: null },
+    { seed: '' },
+    { startedFrom: 'latest' },
+    { status: 'OK' },
+    { classification: 'guessed' },
+  ])
+    bad([first!, { ...second!, fields: { ...second!.fields, ...patch } }]);
+});
 function resultFor(target: string, payload: unknown) {
   return { schema: 'freezeci.study/1', target, issue: null, payload };
 }

@@ -1108,3 +1108,241 @@ it('isolates the three disclosure channels and resolves a finding only from cons
     await Promise.all(all.map((h) => h.api.close()));
   }
 }, 20000);
+
+it('binds date and collection filters to the live tab and rejects history that changed while reading', async () => {
+  const query: Parameters<Awaited<ReturnType<typeof harness>>['api']['search']>[3] = {
+    term: null,
+    repository: null,
+    branch: 'main',
+    revision: null,
+    pullRequest: null,
+    run: null,
+    test: null,
+    trust: null,
+    completeness: null,
+    availability: null,
+    pinned: false,
+    status: null,
+    retention: null,
+    collection: { name: 'Focus', revision: 'e'.repeat(64) },
+    from: 0,
+    through: 86400000,
+    limit: 25,
+    cursor: null,
+  };
+  const epoch = 'f'.repeat(64);
+  const closed = await harness();
+  try {
+    await expect(
+      closed.api.search(closed.gate, epoch, state.revision, query, () => true),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      closed.api.inspect(closed.gate, state.revision, selection.capture, () => true),
+    ).rejects.toMatchObject({ status: 404 });
+  } finally {
+    await closed.api.close();
+  }
+  const h = await harness(undefined, 'project');
+  const history = h.port.history!;
+  const search = vi.mocked(history.search);
+  const inspect = vi.mocked(history.inspect);
+  const page = { items: [], next: null, observedAt: 23, revision: state.revision };
+  let live = true;
+  const read = (patch: Partial<typeof query> = {}) =>
+    h.api.search(h.gate, epoch, state.revision, { ...query, ...patch }, () => live);
+  try {
+    for (const patch of [
+      { from: 100, through: 99 },
+      { from: 253402300800000, through: null },
+      { through: 253402300800000 },
+    ])
+      await expect(read(patch)).rejects.toMatchObject({ status: 422 });
+    expect(search).not.toHaveBeenCalled();
+    search.mockImplementation(async (request) => {
+      expect(request.valid()).toBe(true);
+      expect(request.connected?.()).toBe(true);
+      return page;
+    });
+    expect(await read()).toEqual(page);
+    expect(search).toHaveBeenCalledWith(
+      expect.objectContaining({
+        session: h.gate.session,
+        epoch,
+        terms: {
+          branch: 'main',
+          pinned: false,
+          from: '1970-01-01T00:00:00.000Z',
+          through: '1970-01-02T00:00:00.000Z',
+        },
+        collection: query.collection,
+        limit: 25,
+        cursor: null,
+      }),
+    );
+    await read({ collection: null, from: null, through: null });
+    const args = search.mock.calls.at(-1)![0];
+    expect(args).not.toHaveProperty('collection');
+    expect(args.terms).toEqual({ branch: 'main', pinned: false });
+    search.mockResolvedValueOnce({ ...page, revision: '9'.repeat(64) });
+    await expect(read()).rejects.toMatchObject({ status: 409 });
+    inspect.mockImplementationOnce(async (access) => {
+      expect(access.valid()).toBe(true);
+      expect(access.connected?.()).toBe(true);
+      throw new StorageError('unavailable');
+    });
+    await expect(
+      h.api.inspect(h.gate, state.revision, selection.capture, () => live),
+    ).rejects.toMatchObject({ status: 404 });
+    live = false;
+    expect(args.connected?.()).toBe(false);
+    h.control.abort();
+    expect(args.valid()).toBe(false);
+    await expect(read()).rejects.toMatchObject({ status: 401 });
+    expect(search).toHaveBeenCalledTimes(3);
+    expect(h.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
+
+it('discards late support previews, refuses concurrent disclosure and expires references on both clocks', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+  const h = await harness(undefined, true, true, true);
+  const support = h.api.support!;
+  const fields = {
+    health: 'ready' as const,
+    operations: null,
+    availableMiB: null,
+    copiesNeedingAttention: null,
+  };
+  const filter = { health: true, resources: false, operations: false, copies: false };
+  let serial = 0;
+  const selectionTarget = selection.capture;
+  const prepare = vi.mocked(h.port.prepareSupport);
+  prepare.mockImplementation(async (_revision, valid, requested) => {
+    expect(requested).toEqual({
+      health: true,
+      operations: false,
+      availableMiB: false,
+      copiesNeedingAttention: false,
+    });
+    expect(valid()).toBe(true);
+    return {
+      kind: 'support',
+      command: 'exchange report',
+      file: 'check.freezeci',
+      recipient: 'age1' + 'q'.repeat(58),
+      request: randomUUID(),
+      target: selectionTarget,
+      checkedAt: Date.now(),
+      fields,
+      proof: String(++serial).padStart(128, '0'),
+    };
+  });
+  let connected = true;
+  const preview = () => support.preview(h.gate, state.revision, filter, () => connected);
+  try {
+    const pending = preview();
+    const second = preview();
+    connected = false;
+    await Promise.all([
+      expect(second).rejects.toMatchObject({ status: 429 }),
+      expect(pending).rejects.toMatchObject({ status: 409 }),
+    ]);
+    expect(prepare).toHaveBeenCalledOnce();
+    connected = true;
+    const monotonic = await preview();
+    const start = Date.now();
+    vi.advanceTimersByTime(60000);
+    vi.setSystemTime(start);
+    h.api.tick();
+    expect(support.take(monotonic.review)).toBeUndefined();
+    const backwards = await preview();
+    vi.setSystemTime(start - 1);
+    h.api.tick();
+    vi.setSystemTime(start);
+    expect(support.take(backwards.review)).toBeUndefined();
+    const expired = await preview();
+    vi.setSystemTime(start + 60000);
+    expect(support.take(expired.review)).toBeUndefined();
+    const ready = await preview();
+    expect(support.take(ready.review)?.fields).toEqual(fields);
+    expect(h.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
+
+it('separates rerun inputs from replacement builds and checkpoint plans before terminal approval', async () => {
+  const h = await harness(undefined, 'project', false, false, true);
+  const selected = { copy: randomUUID(), generation: 2, revision: 4 };
+  const build = randomUUID();
+  const checkpoint = { label: 'before-replacement' };
+  const { preview } = h.api;
+  const intent = {
+    action: 'rerun',
+    target: 'a'.repeat(64),
+    epoch: 'b'.repeat(64),
+    handle: randomUUID(),
+    generation: selected.generation,
+    revision: selected.revision,
+    from: 'clean',
+  } as const;
+  const plan = (action: 'rerun' | 'finding list' | 'pin', from: 'clean' | 'captured') =>
+    preview(
+      h.gate,
+      action,
+      null,
+      0,
+      undefined,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ...intent, from },
+    );
+  try {
+    await expect(plan('finding list', 'captured')).rejects.toMatchObject({ status: 404 });
+    await expect(plan('pin', 'clean')).rejects.toMatchObject({ status: 404 });
+    await expect(
+      preview(h.gate, 'app replace', null, 0, undefined, selected),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+
+    // Stop at native validation without creating a ticket or claiming any operation.
+    vi.mocked(h.port.prepare).mockRejectedValue(new StorageError('conflict'));
+    const verify = async (
+      action: 'rerun' | 'app replace' | 'checkpoint create',
+      extra: object,
+      pending: Promise<unknown>,
+    ) => {
+      await expect(pending).rejects.toMatchObject({ status: 409 });
+      expect(h.port.prepare).toHaveBeenLastCalledWith({
+        session: h.gate.session,
+        action,
+        subject: null,
+        sequence: 0,
+        environment: selected,
+        ...extra,
+      });
+    };
+    for (const from of ['clean', 'captured'] as const)
+      await verify('rerun', { from }, plan('rerun', from));
+    await verify(
+      'app replace',
+      { build },
+      preview(h.gate, 'app replace', null, 0, undefined, selected, undefined, build),
+    );
+    await verify(
+      'checkpoint create',
+      { checkpoint },
+      preview(h.gate, 'checkpoint create', null, 0, undefined, selected, checkpoint),
+    );
+    expect(h.port.prepare).toHaveBeenCalledTimes(4);
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.start).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});

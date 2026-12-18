@@ -11,7 +11,7 @@ import { attemptHandles, previewValid } from '../../apps/local-api/src/controlle
 import { start } from '../../apps/local-api/src/host.ts';
 import { boundary, metadata, message, route, endpoints } from '../../apps/local-api/src/routes.ts';
 import { operations } from '../../scripts/m182/spec.ts';
-import { build, sample, signer, row } from './fixture.ts';
+import { build, sample, signer, row, storageTotals } from './fixture.ts';
 import type { Message } from '../../apps/local-api/src/sessions.ts';
 
 const documentHeaders = {
@@ -1556,5 +1556,84 @@ it('requires a renewed view and a matching completed operation for each disclosu
     { operation: id, detail: null },
   );
   for (const take of [events, facts, comparison]) expect(take).toHaveBeenCalledOnce();
+  expect(fixture.requests).toEqual([]);
+});
+
+it('keeps storage estimates read-only and binds each dependency request to the exact launch epoch', async () => {
+  const { key, call, pair, fixture } = await host();
+  const api = fixture.api;
+  const initial = await api.check();
+  const state = vi.spyOn(api, 'check').mockResolvedValue({ ...initial, history: true });
+  const tab = await pair();
+  const renew = async () =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+    );
+  const storage = vi.spyOn(api, 'storage').mockImplementation(async (gate, rev, connected) => {
+    expect(gate.valid() && connected()).toBe(true);
+    expect(rev).toBe(initial.revision);
+    return storageTotals();
+  });
+  const record = {
+    reviewAt: 1,
+    days: 7,
+    eligible: false,
+    pinned: false,
+    active: 1,
+    modified: 0,
+    checkpoints: 0,
+    pending: false,
+    integrity: 'observed' as const,
+    parts: [{ role: 'image' as const, bytes: 45, present: true, shared: false }],
+    estimate: 0,
+  };
+  const dependencies = vi
+    .spyOn(api, 'dependencies')
+    .mockImplementation(async (gate, rev, connected) => {
+      expect(gate.valid() && connected()).toBe(true);
+      expect(rev).toBe(initial.revision);
+      return record;
+    });
+  const grant = await renew();
+  const read = await call(key.message(prefix + 'storage', { tab, scope: grant.target }));
+  expect(dto.Storage.parse(JSON.parse(read.raw))).toMatchObject({
+    ...storageTotals(),
+    scope: grant.target,
+    epoch: grant.epoch,
+  });
+  expect(storage).toHaveBeenCalledOnce();
+  const select = async (patch: object = {}) => {
+    const { nonces, target, epoch } = await renew();
+    return key.message(prefix + 'storage/dependencies', {
+      tab,
+      scope: target,
+      nonce: nonces[0]!,
+      method: 'POST',
+      content: JSON.stringify({ target, epoch, ...patch }),
+    });
+  };
+  for (const patch of [{ target: 'c'.repeat(64) }, { epoch: 'd'.repeat(64) }]) {
+    const result = await call(await select(patch));
+    expect(result.status).toBe(409);
+    expect(result.raw).not.toContain('parts');
+  }
+  expect((await call(await select({ capture: randomUUID() }))).status).toBe(400);
+  expect(dependencies).not.toHaveBeenCalled();
+  const signed = await select();
+  const result = await call(signed);
+  expect(result.status).toBe(200);
+  expect(dto.Dependencies.parse(JSON.parse(result.raw))).toMatchObject({
+    ...record,
+    scope: grant.target,
+    epoch: grant.epoch,
+  });
+  expect((await call(signed)).status).toBe(409);
+  expect(dependencies).toHaveBeenCalledOnce();
+  const withdrawn = await select();
+  state.mockResolvedValueOnce({ ...initial, history: true }).mockResolvedValue(initial);
+  const ended = await call(withdrawn);
+  expect(dependencies).toHaveBeenCalledTimes(2);
+  expect(ended.status).toBe(409);
+  expect(ended.raw).not.toContain('parts');
   expect(fixture.requests).toEqual([]);
 });

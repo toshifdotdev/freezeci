@@ -1490,29 +1490,25 @@ function latestContrast(s: Session, a: Authority, copy: CopySelection) {
   }
   return decision;
 }
-function runHistory(data: unknown, s: Session, copy: CopySelection, a: Authority) {
-  const { w, runs, findings, more, older } = runNotes(s, copy);
-  const result = data as {
-    schema?: string;
-    target?: string;
-    issue?: unknown;
-    payload?: { findings?: unknown };
-  } | null;
-  if (
-    result?.schema !== 'freezeci.study/1' ||
-    result.target !== w.copy ||
-    result.issue !== null ||
-    !Array.isArray(result.payload?.findings) ||
-    canonical(result.payload.findings) !== canonical(findings)
-  )
-    fail('untrusted');
-  const ids = runs.map((n) => n.id);
-  const rows = runs.map((n) => {
+// A page uses positions for comparison, never native keys or process details.
+export function projectRuns(runs: readonly Note[], manifest: string) {
+  if (runs.length > 20 || new Set(runs.map((n) => n.id)).size !== runs.length) fail('untrusted');
+  return runs.map((n) => {
     const f = n.fields,
       sig = f.signature as Record<string, unknown> | null,
       exit = f.exit as Record<string, unknown> | null;
     if (
-      f.initialEvidence !== w.manifest ||
+      n.kind !== 'experiment' ||
+      f.view !== 'test' ||
+      !Number.isSafeInteger(n.at) ||
+      n.at < 0 ||
+      n.at > 8640000000000000 ||
+      !Number.isSafeInteger(n.generation) ||
+      n.generation < 1 ||
+      !Number.isSafeInteger(n.revision) ||
+      n.revision < 0 ||
+      (f.browser != null && typeof f.browser !== 'string') ||
+      f.initialEvidence !== manifest ||
       f.owner !== n.id ||
       f.isolated !== true ||
       f.mutableRevision !== n.revision ||
@@ -1572,6 +1568,25 @@ function runHistory(data: unknown, s: Session, copy: CopySelection, a: Authority
       observed: reason(sig.observed),
     };
   });
+}
+function runHistory(data: unknown, s: Session, copy: CopySelection, a: Authority) {
+  const { w, runs, findings, more, older } = runNotes(s, copy);
+  const result = data as {
+    schema?: string;
+    target?: string;
+    issue?: unknown;
+    payload?: { findings?: unknown };
+  } | null;
+  if (
+    result?.schema !== 'freezeci.study/1' ||
+    result.target !== w.copy ||
+    result.issue !== null ||
+    !Array.isArray(result.payload?.findings) ||
+    canonical(result.payload.findings) !== canonical(findings)
+  )
+    fail('untrusted');
+  const ids = runs.map((n) => n.id);
+  const rows = projectRuns(runs, w.manifest);
   const leads = findings.flatMap((n) => {
     const f = n.fields;
     const run = ids.findIndex((id) => id === f.experiment) + 1;

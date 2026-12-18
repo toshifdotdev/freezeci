@@ -1,5 +1,5 @@
 {
-  "added": 410,
+  "added": 416,
   "files": [
     "tests/boundary.test.ts",
     "tests/bridge.test.ts",
@@ -77,13 +77,13 @@
     "tests/m182/client.test.ts": 24,
     "tests/m182/contracts.test.ts": 60,
     "tests/m182/custody.test.ts": 8,
-    "tests/m182/dashboard.test.ts": 20,
+    "tests/m182/dashboard.test.ts": 23,
     "tests/m182/discovery.test.ts": 5,
-    "tests/m182/dispatch.test.ts": 45,
+    "tests/m182/dispatch.test.ts": 47,
     "tests/m182/events.test.ts": 9,
     "tests/m182/finalization.test.ts": 4,
     "tests/m182/foundation.test.ts": 10,
-    "tests/m182/http.test.ts": 18,
+    "tests/m182/http.test.ts": 19,
     "tests/m182/interaction.test.ts": 34,
     "tests/m182/isolation.test.ts": 3,
     "tests/m182/journal.test.ts": 13,
