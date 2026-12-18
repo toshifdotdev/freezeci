@@ -123,6 +123,134 @@ async function checkpoint(page: Page, primary: boolean) {
   await expect(page.locator('#pair-code')).toHaveValue('');
 }
 
+async function removalConsent(page: Page, primary: boolean) {
+  const rows = page.locator('.copy-row');
+  const last = rows.last();
+  const detail = page.locator('.copy-detail');
+  const manage = detail.locator('.manage-copy');
+  const remove = manage.locator('[data-review="env remove"]');
+  const confirm = manage.getByRole('checkbox');
+  const send = button(manage, 'Request terminal approval');
+  await expect(rows).toHaveCount(3);
+  if (primary) await detail.getByRole('heading', { level: 2 }).press('Escape');
+  await rows.first().press('End');
+  await expect(last).toBeFocused();
+  await last.press('ArrowDown');
+  await expect(last).toBeFocused();
+  await last.press('Enter');
+  await expect(detail.getByRole('heading', { level: 2 })).toBeFocused();
+  await remove.press('Enter');
+  await expect(manage).toContainText('Removing the volume permanently discards');
+  await expect(send).toBeDisabled();
+  await confirm.check();
+  await expect(send).toBeEnabled();
+  await confirm.press('Escape');
+  await remove.press('Escape');
+  await rows.last().press('Home');
+  await expect(rows.first()).toBeFocused();
+  await expect(manage).toHaveCount(0);
+  await rows.first().press('End');
+  await last.press('Enter');
+  await remove.press('Enter');
+  await expect(confirm).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  await confirm.check();
+  await interrupt(page, primary ? 'pagehide' : 'freeze');
+  await expect(manage).toHaveCount(0);
+  await expect(page.locator('#pair-code')).toHaveValue('');
+}
+
+async function replacementConsent(page: Page) {
+  const bench = page.locator('.workbench');
+  const picker = bench.getByRole('combobox', { name: 'Working copy', exact: true });
+  await picker.selectOption({ label: 'Copy 01 · Gen 1 · Recorded running' });
+  await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Application');
+  const panel = bench.locator('.bench-application');
+  const replace = panel.locator('[data-command="app replace"]');
+  const send = button(panel, 'Request terminal approval');
+  const consent = panel.getByRole('checkbox');
+  await replace.press('Enter');
+  await expect(panel.getByRole('heading', { name: 'Replace build' })).toBeFocused();
+  await expect(send).toBeDisabled();
+  await consent.check();
+  await expect(send).toBeEnabled();
+  await picker.selectOption({ label: 'Copy 02 · Gen 1 · Recorded running' });
+  await expect(send).toHaveCount(0);
+  await replace.press('Enter');
+  await expect(panel).toContainText('Committed rows retained');
+  await expect(consent).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  await picker.selectOption('');
+  await expect(bench).toContainText('No working copy selected');
+  await expect(replace).toHaveCount(0);
+  await expect(send).toHaveCount(0);
+}
+
+async function validateReadScope(db: Locator) {
+  const send = button(db, 'Review read');
+  const fields = db.getByRole('group', { name: 'Selected fields' });
+  const status = fields.getByRole('checkbox', { name: 'status', exact: true });
+  const amount = fields.getByRole('checkbox', { name: 'amount_cents', exact: true });
+  const filter = db.getByLabel('Filter field');
+  const value = db.getByLabel('Match exactly');
+  await filter.selectOption('status');
+  await value.fill('Unreviewed value');
+  await expect(send).toBeDisabled();
+  await expect(db).toContainText('Enter a lowercase status token');
+  await status.uncheck();
+  await expect(value).toHaveCount(0);
+  await expect(filter).toHaveValue('');
+  await amount.uncheck();
+  await expect(send).toBeDisabled();
+  await expect(db).toContainText('Select at least one field');
+  await amount.check();
+  await filter.selectOption('amount_cents');
+  await value.fill('2147483648');
+  await expect(db).toContainText('Enter a whole number in the PostgreSQL integer range');
+  await expect(send).toBeDisabled();
+  await value.fill('-2147483648');
+  await db.getByLabel('Stable order').selectOption('desc');
+  await db.getByLabel('Page size').selectOption('20');
+  await expect(send).toBeEnabled();
+  await button(db, 'Read-only SQL').press('Enter');
+  const query = db.getByRole('textbox', { name: 'Read-only SQL' });
+  const valid =
+    'SELECT amount_cents\nFROM orders\nWHERE amount_cents = -2147483648\nORDER BY stable_key DESC LIMIT 20';
+  await expect(query).toHaveValue(valid);
+  for (const invalid of [
+    'SELECT sku FROM inventory ORDER BY stable_key ASC LIMIT 1',
+    valid.replace('LIMIT 20', 'LIMIT 21'),
+    valid.replace('SELECT amount_cents', 'SELECT status'),
+    valid.replace('SELECT amount_cents', 'SELECT amount_cents, amount_cents'),
+    valid.replace('-2147483648', "'123'"),
+    valid.replace('stable_key', 'amount_cents'),
+    valid + '; SELECT status FROM orders',
+    valid.replace('DESC', ''),
+    valid.replace('ORDER BY', 'ORDER'),
+    valid.replace(' = ', ' '),
+    valid.replace('WHERE', 'HAVING'),
+    valid.replace('FROM', 'JOIN'),
+    valid.replace('LIMIT 20', 'LIMIT 01'),
+  ]) {
+    await query.fill(invalid);
+    await expect(send).toBeDisabled();
+    await expect(db).toContainText('Unsupported query');
+  }
+  await button(db, 'Restore builder selection').press('Enter');
+  await expect(query).toHaveValue(valid);
+  await expect(send).toBeEnabled();
+  await query.fill(
+    "SELECT status FROM orders WHERE status = 'pending' ORDER BY stable_key ASC LIMIT 1",
+  );
+  await expect(send).toBeEnabled();
+  await button(db, 'Visual builder').press('Enter');
+  await expect(status).toBeChecked();
+  await expect(amount).not.toBeChecked();
+  await expect(filter).toHaveValue('status');
+  await expect(value).toHaveValue('pending');
+  await expect(db.getByLabel('Page size')).toHaveValue('1');
+}
+
 async function editBoundary(db: Locator) {
   const key = db.getByLabel('Debug key');
   const before = db.getByLabel('Expected value');
@@ -166,9 +294,8 @@ async function database(page: Page) {
   await button(db, 'Temporary edit').press('Enter');
   await editBoundary(db);
   await button(db, 'Discard draft and return to read').press('Enter');
+  await validateReadScope(db);
   const filter = db.getByLabel('Filter field');
-  await filter.selectOption('status');
-  await db.getByLabel('Match exactly').fill('pending');
   await button(db, 'Read-only SQL').press('Enter');
   const query = db.getByRole('textbox', { name: 'Read-only SQL' });
   await expect(query).toHaveValue(/WHERE status = 'pending'/);
@@ -395,8 +522,11 @@ export async function exerciseRecovery(page: Page, surface: Surface, primary: bo
   else if (surface === 'storage') await storage(page, primary);
   else if (surface === 'diagnostic' && primary) await diagnostics(page);
   else if (surface === 'database' && !primary) await database(page);
-  else if (surface === 'workbench' && primary) await keyboardLayout(page);
-  else if (surface === 'logs') await logs(page, primary);
+  else if (surface === 'copies') await removalConsent(page, primary);
+  else if (surface === 'workbench' && primary) {
+    await keyboardLayout(page);
+    await replacementConsent(page);
+  } else if (surface === 'logs') await logs(page, primary);
   else return;
   await expect(page).toHaveURL(route);
 }

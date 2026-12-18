@@ -2835,38 +2835,72 @@ async function withStudy(
   const environment = { copy, generation: 2, revision: 1 };
   let apply: (s: Session) => void = () => {};
   const populate = (s: Session) => {
-    s.state.work.set(copy, {
-      ...environment,
-      mode: 'full',
-      owner: pin.session,
-      db: 'study-db',
-      diskBytes: 4096,
-      volumeStamp: sha('volume'),
-      sentinel: sha('sentinel'),
+    // Only metadata exists in these authenticated views. The bytes, resource
+    // names and seals below cannot address a real checkpoint or container.
+    const shared = {
+      machine: sha('synthetic machine'),
       image: sha('image'),
       capture: pick.capture,
       manifest: input.manifest,
+      facts: sha('facts'),
+      mode: 'full' as const,
+      profile: 'checkout',
+    };
+    s.state.work.set(copy, {
+      ...shared,
+      ...environment,
+      owner: pin.session,
+      operation: pin.session,
+      plan: sha('plan'),
+      action: 'inspect',
+      expiry: 0,
+      dbImage: sha('database'),
       phase: 'running',
+      intent: 'inspect',
+      volume: 'study-volume',
+      volumeStamp: sha('volume'),
+      sentinel: sha('sentinel'),
+      db: 'study-db',
+      app: 'study-app',
+      dbCreated: 'synthetic',
+      appCreated: 'synthetic',
       sealed: true,
-      result: 'complete',
+      deleting: false,
+      detach: null,
+      version: 1,
+      decryptMs: 0,
+      volumeCleared: false,
+      diskBytes: 4096,
+      idleMinutes: 0,
+      lastActive: 123,
+      promoted: false,
       verified: true,
+      schemaDigest: sha('configuration'),
+      originalChecks: [],
+      checks: [],
+      result: 'complete',
+      reason: null,
+      cache: 'unused',
+      elapsedMs: 0,
       verifiedAt: 123,
-    } as Parameters<typeof s.state.work.set>[1]);
+    });
     for (const key of [id, other])
       s.state.snapshots.set(key, {
+        ...shared,
+        schema: 'freezeci.checkpoint/1',
         id: key,
         label: 'sample',
-        image: sha('image'),
         created: 123,
         bytes: 256,
-        omissions: [],
-        mode: 'full',
-        profile: 'checkout',
-        capture: pick.capture,
+        omissions: ['memory', 'uncommitted-transactions'],
         library: s.id,
-        manifest: input.manifest,
         source: { ...environment, operation: pin.session, checkpoint: key === other ? id : null },
-      } as Parameters<typeof s.state.snapshots.set>[1]);
+        build: null,
+        configuration: sha('configuration'),
+        digest: sha(key),
+        epoch: s.ring.epoch,
+        seal: 'not-a-stored-checkpoint',
+      });
     apply(s);
   };
   const snapshot = ledger.projectSnapshot;
