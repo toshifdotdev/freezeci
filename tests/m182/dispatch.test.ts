@@ -42,7 +42,7 @@ import {
   projectRuns,
   serviceEvents,
 } from '../../packages/storage-local/src/developer/dispatch.ts';
-import { projectSnapshot } from '../../packages/storage-local/src/ledger.ts';
+import * as ledger from '../../packages/storage-local/src/ledger.ts';
 import { sha, signature } from '../../packages/storage-local/src/keys.ts';
 import { presentation } from '../../packages/storage-local/src/developer/presentation.ts';
 import { sql, transaction } from '../../packages/storage-local/src/database.ts';
@@ -53,6 +53,7 @@ import {
   type Activity,
 } from '../../packages/storage-local/src/developer/records.ts';
 import { access, control } from '../../packages/storage-local/src/developer/plans.ts';
+import * as plans from '../../packages/storage-local/src/developer/plans.ts';
 import { append, protect, type Session } from '../../packages/storage-local/src/ledger.ts';
 import { projects } from '../../packages/storage-local/src/restore/profiles.ts';
 
@@ -1242,7 +1243,7 @@ it('E0 preserves damaged, linked and incompatible display records, never silentl
 it('E0 denies a second actor and preserves a correctly signed future schema in place', async () => {
   const { store } = await create();
   const path = join(store.home, 'presentation.v1');
-  await projectSnapshot(store.home, store.provider, (s) => {
+  await ledger.projectSnapshot(store.home, store.provider, (s) => {
     const actor = 'a'.repeat(64),
       ok = () => true;
     const prior = presentation(s, actor, ok);
@@ -2612,6 +2613,484 @@ it('rejects crossed intent fields and loses access when a list is revoked during
     port.history?.close();
   }
 });
+
+// Exercise the dispatch boundary with synthetic state attached only to the
+// current authenticated read. Stop at the first native proposal and check its
+// exact request without generating approval material or starting a workload.
+async function withStudy(
+  run: (ctx: {
+    port: Awaited<ReturnType<typeof openDispatch>>;
+    check: (intent: RequestFields, expected: object | string) => Promise<void>;
+    environment: { copy: string; generation: number; revision: number };
+    id: string;
+    other: string;
+    capture: string;
+    overlay: (apply: (s: Session) => void) => void;
+  }) => Promise<void>,
+) {
+  const { store, pick, pin, audit, before } = await create();
+  const port = await openDispatch(
+    store,
+    {
+      ...pick,
+      history: true,
+      workingCopies: true,
+      manageCopies: true,
+      reviewDatabase: true,
+      editDatabase: true,
+      reviewApplication: true,
+      reviewLogs: true,
+      reviewRuns: true,
+      reviewCheckpoints: true,
+    },
+    outcome,
+  );
+  const copy = randomUUID(),
+    id = randomUUID(),
+    other = randomUUID();
+  const environment = { copy, generation: 2, revision: 1 };
+  let apply: (s: Session) => void = () => {};
+  const snapshot = ledger.projectSnapshot;
+  const sample = vi.spyOn(ledger, 'projectSnapshot').mockImplementation((root, provider, project) =>
+    snapshot(root, provider, (s) => {
+      s.state.work.set(copy, {
+        ...environment,
+        mode: 'full',
+        capture: pick.capture,
+        manifest: input.manifest,
+        phase: 'running',
+        sealed: true,
+        result: 'complete',
+        verified: true,
+        verifiedAt: 123,
+      } as Parameters<typeof s.state.work.set>[1]);
+      for (const key of [id, other])
+        s.state.snapshots.set(key, {
+          id: key,
+          mode: 'full',
+          profile: 'checkout',
+          capture: pick.capture,
+          library: s.id,
+          manifest: input.manifest,
+          source: { ...environment, operation: pin.session, checkpoint: key === other ? id : null },
+        } as Parameters<typeof s.state.snapshots.set>[1]);
+      apply(s);
+      return project(s);
+    }),
+  );
+  const stopped = new Error('Reached proposal');
+  const proposal = vi.spyOn(plans, 'proposeChange').mockRejectedValue(stopped);
+  try {
+    await run({
+      port,
+      id,
+      other,
+      capture: pick.capture,
+      environment,
+      overlay: (next) => {
+        apply = next;
+      },
+      check: async (intent, expected) => {
+        proposal.mockClear();
+        const result = port.prepare({ ...pin, ...intent });
+        if (typeof expected === 'string') {
+          await expect(result).rejects.toMatchObject({ reason: expected });
+          expect(proposal).not.toHaveBeenCalled();
+        } else {
+          await expect(result).rejects.toBe(stopped);
+          expect(proposal).toHaveBeenCalledOnce();
+          expect(proposal.mock.calls[0]![1]).toStrictEqual(expected);
+        }
+      },
+    });
+  } finally {
+    proposal.mockRestore();
+    sample.mockRestore();
+    port.history?.close();
+  }
+  expect(await audit()).toEqual(before);
+  expect(await port.list()).toEqual([]);
+}
+type RequestFields = Omit<
+  Parameters<Awaited<ReturnType<typeof openDispatch>>['prepare']>[0],
+  'session' | 'subject' | 'sequence'
+>;
+it('keeps residual, pending and unhealthy generations separate and suppresses unsafe controls', async () => {
+  await withStudy(async ({ port, environment, overlay }) => {
+    const { revision } = await port.check();
+    const list = () => port.environments!(revision, () => true);
+    const copy = environment.copy;
+    const edit = { kind: 'update', revision: 1, at: 122, outcome: 'committed' };
+    overlay((s) => {
+      const current = s.state.work.get(copy)!;
+      Object.assign(current, {
+        action: 'inspect',
+        idleMinutes: 0,
+        checks: [{ status: 'pass' }, { status: 'failed' }, { status: 'skipped' }],
+        lastActive: 120,
+        edits: [{ ...edit, privateValue: 'marker' }],
+      });
+      const add = (key: string, extra: object) =>
+        s.state.work.set(key, Object.assign({ ...current, copy: key }, extra));
+      add(randomUUID(), { phase: 'removed' });
+      add(randomUUID(), { capture: randomUUID() });
+      add(randomUUID(), { manifest: sha('other') });
+      add(randomUUID(), {
+        lastActive: 119,
+        phase: 'stopped',
+        parent: { generation: 1, checkpoint: null },
+      });
+      add(randomUUID(), {
+        lastActive: 118,
+        phase: 'attention',
+        parent: { generation: 1, checkpoint: randomUUID() },
+      });
+      add(randomUUID(), { lastActive: 117, pending: { id: randomUUID() } });
+      const stranded = randomUUID();
+      add(stranded, { lastActive: 116 });
+      add(randomUUID(), { copy: stranded, slot: randomUUID() });
+    });
+    const view = await list();
+    expect(view.checkpoints).toBe(true);
+    expect(view.more).toBe(false);
+    expect(view.items.map((w) => [w.number, w.recovery, w.origin, w.verified, w.controls])).toEqual(
+      [
+        [1, 'none', 'original', true, ['env stop', 'env inspect']],
+        [2, 'none', 'working-copy', false, ['env resume', 'env remove']],
+        [3, 'attention', 'checkpoint', false, ['env recover']],
+        [4, 'pending-edit', 'original', false, []],
+        [5, 'residual', 'original', false, []],
+      ],
+    );
+    expect(view.items[0]).toMatchObject({
+      copy,
+      lastEdit: edit,
+      verification: { passed: 1, failed: 1, skipped: 1 },
+      editDatabase: true,
+      reviewApplication: true,
+      reviewLogs: true,
+      reviewRuns: true,
+    });
+    expect(JSON.stringify(view)).not.toContain('marker');
+    for (const patch of [
+      { copy: randomUUID() },
+      { edits: [{ ...edit, outcome: 'unknown' }] },
+      { edits: [{ ...edit, kind: 'unknown' }] },
+    ]) {
+      overlay((s) => {
+        Object.assign(s.state.work.get(copy)!, patch);
+      });
+      await expect(list()).rejects.toMatchObject({ reason: 'untrusted' });
+    }
+  });
+});
+
+it('limits checkpoint navigation to the newest twenty and preserves off-page parent indicators', async () => {
+  await withStudy(async ({ port, id, other, overlay }) => {
+    const { revision } = await port.check();
+    overlay((s) => {
+      const parent = s.state.snapshots.get(id)!;
+      const child = s.state.snapshots.get(other)!;
+      Object.assign(parent, { created: 1 });
+      Object.assign(child, { created: 2 });
+      for (let index = 3; index <= 21; index++) {
+        const key = randomUUID();
+        s.state.snapshots.set(key, {
+          ...child,
+          id: key,
+          created: index,
+          source: { ...child.source, checkpoint: index === 21 ? other : id },
+        });
+      }
+      const outside = randomUUID();
+      s.state.snapshots.set(outside, {
+        ...child,
+        capture: randomUUID(),
+        id: outside,
+        created: 22,
+        source: { ...child.source, checkpoint: null },
+      });
+    });
+    const view = await port.checkpoints!(revision, () => true);
+    expect(view.items).toHaveLength(20);
+    expect(view.more).toBe(true);
+    expect(view.compareRows).toBe(true);
+    expect(view.items[0]).toMatchObject({
+      number: 1,
+      created: 21,
+      ancestor: true,
+      parent: 20,
+      dependents: 0,
+    });
+    expect(view.items.at(-1)).toMatchObject({
+      number: 20,
+      id: other,
+      created: 2,
+      ancestor: true,
+      parent: null,
+      dependents: 1,
+    });
+    expect(JSON.stringify(view)).not.toContain(id);
+  });
+});
+
+it('requires intact checkpoint ancestry and protects a checkpoint with dependents before proposing a change', async () => {
+  await withStudy(async ({ check, environment, id, other, overlay }) => {
+    const compare = { action: 'checkpoint compare', checkpoint: { id, other } } as const;
+    await check(compare, { command: 'checkpoint compare', target: id, other });
+    await check({ action: 'checkpoint remove', checkpoint: { id } }, 'protected');
+    await check(
+      { action: 'checkpoint remove', checkpoint: { id: other } },
+      { command: 'checkpoint remove', target: other },
+    );
+    await check(
+      { action: 'env reset', environment, checkpoint: { id, loss: 'safety' } },
+      { command: 'env reset', target: environment.copy, source: id, loss: 'safety' },
+    );
+    await check(
+      { action: 'checkpoint create', environment, checkpoint: { label: 'before-edit' } },
+      { command: 'checkpoint create', target: environment.copy, label: 'before-edit' },
+    );
+    await check({ ...compare, checkpoint: { id, other: id } }, 'denied');
+    await check({ ...compare, environment }, 'denied');
+    await check({ ...compare, checkpoint: { id, other, label: 'ambiguous' } }, 'denied');
+    await check({ action: 'env duplicate', environment, checkpoint: { id } }, 'denied');
+    await check(
+      { action: 'checkpoint create', environment, checkpoint: { id, label: 'foreign' } },
+      'denied',
+    );
+    const verify = { action: 'checkpoint verify', checkpoint: { id: other } } as const;
+    overlay((s) => {
+      s.state.snapshots.delete(id);
+    });
+    await check(verify, 'untrusted');
+    for (const patch of [
+      { id: randomUUID() },
+      { library: randomUUID() },
+      { capture: randomUUID() },
+      { manifest: sha('foreign') },
+      { mode: 'database-only' },
+      { source: { checkpoint: other } },
+    ]) {
+      overlay((s) => {
+        Object.assign(s.state.snapshots.get(id)!, patch);
+      });
+      await check(verify, 'untrusted');
+    }
+    overlay((s) => {
+      Object.assign(s.state.snapshots.get(other)!, { profile: 'reservation' });
+    });
+    await check(compare, 'conflict');
+    overlay((s) => {
+      Object.assign(s.state.snapshots.get(other)!, { capture: randomUUID() });
+    });
+    await check(verify, 'unavailable');
+  });
+}, 15000);
+it('rejects stale or ineligible working copies before runtime, rerun and database proposals', async () => {
+  await withStudy(async ({ check, environment, overlay }) => {
+    const target = environment.copy;
+    for (const action of [
+      'app inspect',
+      'app files',
+      'app logs',
+      'app prepare',
+      'finding list',
+    ] as const)
+      await check({ action, environment }, { command: action, target });
+    await check(
+      { action: 'app preview', environment },
+      { command: 'app preview', target, browser: 'chromium' },
+    );
+    for (const from of ['clean', 'captured'] as const)
+      await check(
+        { action: 'rerun', environment, from },
+        { command: 'rerun', target, browser: 'chromium', from },
+      );
+    const inspect = { action: 'app inspect', environment } as const;
+    for (const patch of [{ generation: 1 }, { revision: 0 }, { copy: randomUUID() }])
+      await check({ ...inspect, environment: { ...environment, ...patch } }, 'unavailable');
+    for (const patch of [
+      { mode: 'database-only' },
+      { deleting: true },
+      { detach: 'db' },
+      { pending: {} },
+      { phase: 'stopped' },
+      { phase: 'removed' },
+      { result: 'failed' },
+      { sealed: false },
+      { capture: randomUUID() },
+      { manifest: sha('other') },
+    ]) {
+      overlay((s) => {
+        Object.assign(s.state.work.get(target)!, patch);
+      });
+      await check(inspect, 'unavailable');
+    }
+    overlay((s) => {
+      const work = s.state.work.get(target)!;
+      s.state.work.set(randomUUID(), { ...work, slot: randomUUID() });
+    });
+    await check(inspect, 'unavailable');
+    await check(
+      { action: 'db edit', environment, edit: { kind: 'insert', key: 4, value: 43 } },
+      'unavailable',
+    );
+  });
+}, 15000);
+it('binds a finding to the current isolated experiments and refuses unsupported adjudication', async () => {
+  await withStudy(async ({ check, environment, overlay, capture }) => {
+    const target = environment.copy;
+    const runs: Note[] = experiments(true).map((n) => ({
+      ...n,
+      ...environment,
+      capture,
+      fields: { ...n.fields, initialEvidence: input.manifest },
+    }));
+    overlay((s) => {
+      for (const run of runs) s.state.notes.set(run.id, run);
+    });
+    const seal = () => sha(canonical({ runs, findings: [], older: false, more: false }));
+    const experiment = runs[0]!.id,
+      counterevidence = runs[3]!.id;
+    const lead = {
+      experiment,
+      counterevidence,
+      historySeal: seal(),
+      hypothesis: 'seed-sensitive',
+      review: 'open',
+    } as const;
+    const intent = { action: 'finding record', environment, lead } as const;
+    const proposal = {
+      command: 'finding record',
+      target,
+      observation: 'matching-failure',
+      experiment,
+      counterevidence,
+      hypothesis: 'seed-sensitive',
+      review: 'open',
+    };
+    await check(intent, proposal);
+    await check(
+      { ...intent, lead: { ...lead, review: 'inconclusive', counterevidence: null } },
+      { ...proposal, review: 'inconclusive', counterevidence: null },
+    );
+    for (const patch of [
+      { experiment: randomUUID() },
+      { counterevidence: experiment },
+      { counterevidence: randomUUID() },
+      { historySeal: sha('stale') },
+      { review: 'supported' },
+      { review: 'contradicted', hypothesis: 'build-sensitive' },
+      { review: 'supported', experiment: runs[1]!.id },
+      { review: 'contradicted', counterevidence: runs[2]!.id },
+    ] as const)
+      await check({ ...intent, lead: { ...lead, ...patch } }, 'denied');
+    for (const index of [0, 3]) {
+      const fields = runs[index]!.fields;
+      for (const patch of [{ isolated: false }, { initialEvidence: sha('other') }]) {
+        runs[index]!.fields = { ...fields, ...patch };
+        await check({ ...intent, lead: { ...lead, historySeal: seal() } }, 'denied');
+      }
+      runs[index]!.fields = fields;
+    }
+    await check(intent, proposal);
+  });
+}, 15000);
+
+it('allows only the newest different image from the same capture for a replacement proposal', async () => {
+  await withStudy(async ({ check, environment, overlay }) => {
+    const target = environment.copy;
+    const current = sha('current'),
+      older = randomUUID(),
+      eligible = randomUUID(),
+      same = randomUUID(),
+      foreign = randomUUID(),
+      crossed = randomUUID();
+    overlay((s) => {
+      const w = s.state.work.get(target)!;
+      Object.assign(w, { image: current });
+      for (const id of [older, eligible, same, foreign, crossed]) {
+        s.state.builds.set(id, {
+          id: id === crossed ? randomUUID() : id,
+          capture: id === foreign ? randomUUID() : w.capture,
+          image: id === same ? current : sha(id),
+        } as Parameters<typeof s.state.builds.set>[1]);
+      }
+    });
+    const intent = { action: 'app replace', environment } as const;
+    await check(intent, 'denied');
+    for (const build of [older, same, foreign, crossed, randomUUID()])
+      await check({ ...intent, build }, 'conflict');
+    await check(
+      { ...intent, build: eligible },
+      { command: 'app replace', target, build: eligible },
+    );
+  });
+});
+
+it('checks column policy, numeric filters and page boundaries before reviewing a database read', async () => {
+  await withStudy(async ({ check, environment, overlay }) => {
+    const target = environment.copy;
+    const base = { table: 'orders', direction: 'asc' as const, limit: 1 };
+    const database = { ...base, fields: ['status', 'amount_cents'], filter: null, offset: 0 };
+    const read = { action: 'db query' as const, environment, database };
+    await check(read, { command: 'db query', target, query: base });
+    const continuation = {
+      ...base,
+      cursor: 'second',
+      filter: { field: 'amount_cents', equals: '-2147483648' },
+    };
+    await check(
+      { ...read, database: { ...database, ...continuation, offset: 1 } },
+      { command: 'db query', target, query: continuation },
+    );
+    for (const patch of [
+      { table: 'inventory' },
+      { fields: [] },
+      { fields: ['status', 'status'] },
+      { fields: ['marker'] },
+      { fields: ['unknown'] },
+      { offset: 0.5 },
+      { offset: 101 },
+      { offset: -1 },
+      { offset: 1 },
+      { cursor: 'first' },
+      { limit: 21 },
+      { extra: 'no' },
+      { filter: { field: 'marker', equals: 'x' } },
+      { filter: { field: 'status', equals: 'Bad value' } },
+      ...['01', '2147483648', '-2147483649'].map((equals) => ({
+        filter: { field: 'amount_cents', equals },
+      })),
+    ])
+      await check({ ...read, database: { ...database, ...patch } }, 'denied');
+    await check(
+      { action: 'db edit', environment, edit: { kind: 'update', before: 2, after: 2 } },
+      'denied',
+    );
+    for (const patch of [
+      { verified: false },
+      { verifiedAt: null },
+      { build: randomUUID() },
+      { pending: {} },
+      { dirty: true, verified: false, edits: [{ revision: 0 }] },
+    ]) {
+      overlay((s) => {
+        Object.assign(s.state.work.get(target)!, patch);
+      });
+      await check(read, 'unavailable');
+    }
+    overlay((s) => {
+      Object.assign(s.state.work.get(target)!, {
+        dirty: true,
+        verified: false,
+        edits: [{ revision: 1 }],
+      });
+    });
+    await check(read, { command: 'db query', target, query: base });
+  });
+}, 15000);
 
 const badProjection = expect.objectContaining({ reason: 'untrusted' });
 it('compares rerun inputs by page position and withholds native identifiers and exit details', () => {

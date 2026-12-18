@@ -13,6 +13,37 @@ function copyPicker(page: Page) {
   return page.getByRole('combobox', { name: 'Working copy', exact: true });
 }
 
+async function inspectCopy(detail: Locator, full: boolean) {
+  const tab = (name: string) => detail.getByRole('tab', { name, exact: true });
+  const panel = detail.getByRole('tabpanel');
+  await tab('Services').press('End');
+  await expect(tab('Activity')).toBeFocused();
+  await expect(panel).toHaveAccessibleName('Activity');
+  await expect(panel).toContainText(full ? 'inspect · complete' : 'stop · complete');
+  await tab('Activity').press('ArrowLeft');
+  await expect(tab('Configuration')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel).toContainText('Outbound blocked');
+  await expect(panel).toContainText('Hidden');
+  await expect(panel).toContainText(full ? 'Original build' : 'Excluded');
+  await expect(panel).toContainText(full ? '30 min' : 'Off');
+  await tab('Checkpoints').click();
+  await expect(panel).toContainText('Source · Paired capture');
+  await expect(button(panel, 'Open checkpoint history')).toBeEnabled();
+  await tab('Logs').click();
+  await expect(panel).toContainText('No service output is shown.');
+  await expect(panel.locator('dd')).toHaveText(full ? ['7', '0', '0'] : ['4', '0', '3']);
+  await tab('Resources').click();
+  await expect(panel).toContainText('Live CPU and memory use are unknown');
+  await expect(panel.locator('dd').nth(1)).toHaveText(
+    full ? 'Database 384 MiB · App 192 MiB' : 'Database 384 MiB',
+  );
+  await tab('Resources').press('Home');
+  await expect(tab('Overview')).toBeFocused();
+  await tab('Overview').press('ArrowRight');
+  await expect(tab('Services')).toBeFocused();
+  await expect(panel).toContainText(full ? 'Private database listener' : 'Excluded');
+}
+
 async function copies(page: Page, primary: boolean) {
   const detail = page.getByRole('region', { name: 'Selected working copy' });
   const cards = page.getByRole('group', { name: 'Working copies' });
@@ -21,6 +52,7 @@ async function copies(page: Page, primary: boolean) {
     await detail.getByRole('tab', { name: 'Overview' }).press('ArrowRight');
     const services = detail.getByRole('tabpanel', { name: 'Services' });
     await expect(services).toContainText('Copy only · No published port');
+    await inspectCopy(detail, true);
     await services.press('Escape');
     const first = cards.getByRole('button', { name: /Copy 01/ });
     await expect(first).toBeFocused();
@@ -34,11 +66,22 @@ async function copies(page: Page, primary: boolean) {
     await expect(cards.locator('.copy-recorded').first()).toBeVisible();
     await expect(cards.locator('.copy-verified')).toHaveText('Verified');
     await cards.getByRole('button', { name: /Copy 03/ }).press('Enter');
+    await detail.getByRole('tab', { name: 'Services' }).click();
+    await inspectCopy(detail, false);
     const manage = detail.getByRole('region', { name: 'Manage working copy' });
     const remove = manage.getByRole('button', { name: /^Remove/ });
     await remove.press('Enter');
     await expect(manage).toContainText('Copy 03 · Generation 1 · Revision 0');
-    await expect(button(manage, 'Request terminal approval')).toBeDisabled();
+    const approval = button(manage, 'Request terminal approval');
+    const consent = manage.getByRole('checkbox');
+    await expect(approval).toBeDisabled();
+    await consent.check();
+    await expect(approval).toBeEnabled();
+    await button(manage, 'Back to copy').press('Enter');
+    await expect(remove).toBeFocused();
+    await remove.press('Enter');
+    await expect(consent).not.toBeChecked();
+    await expect(approval).toBeDisabled();
     await manage.getByRole('heading', { name: 'Review remove' }).press('Escape');
     await expect(remove).toBeFocused();
     await remove.press('Escape');
@@ -437,6 +480,67 @@ async function diagnostic(page: Page, primary: boolean) {
   }
 }
 
+async function settingsControls(page: Page, index: Locator, sections: Locator) {
+  await button(sections, 'Capture').press('Enter');
+  await expect(index.locator('code')).toHaveText('freezeci ui --root .');
+  await button(sections, 'About').press('Enter');
+  await expect(index).toContainText('Local API v1');
+  const shortcuts = button(sections, 'Keyboard shortcuts');
+  await shortcuts.press('Enter');
+  await shortcuts.press('Enter');
+  await expect(
+    index.getByRole('heading', { name: 'Keyboard shortcuts', exact: true }),
+  ).toBeFocused();
+  const trigger = page.locator('.open-commands');
+  const toggle = index.getByRole('checkbox', { name: /Open commands/ });
+  await expect(toggle).toBeChecked();
+  await toggle.uncheck();
+  await expect(trigger).not.toHaveAttribute('aria-keyshortcuts');
+  await toggle.check();
+  await expect(trigger).toHaveAttribute('aria-keyshortcuts', 'Control+k Meta+k');
+  const radios = index.getByRole('radio');
+  await expect(radios).toHaveCount(3);
+  await radios.nth(1).check();
+  await expect(radios.nth(1)).toBeChecked();
+  await radios.nth(2).check();
+  await expect(radios.nth(1)).not.toBeChecked();
+  await expect(radios.nth(2)).toBeChecked();
+  await radios.first().check();
+  await button(sections, 'Notifications').press('Enter');
+  await expect(index).toContainText('Generic status only');
+  const allow = button(index, 'Allow desktop alerts for this tab');
+  const message = index.getByRole('status');
+  // A disposable document-local stand-in. Never request a browser permission
+  // or construct a real OS notification on the hosted machine.
+  for (const outcome of ['denied', 'unavailable', 'granted'] as const) {
+    await page.evaluate((value) => {
+      Object.defineProperty(window, 'Notification', {
+        configurable: true,
+        value: {
+          permission: 'default',
+          requestPermission: async () => {
+            if (value === 'unavailable') throw new Error('Unavailable');
+            return value;
+          },
+        },
+      });
+    }, outcome);
+    await allow.press('Enter');
+    await expect(message).toHaveText(
+      outcome === 'denied'
+        ? 'No permission granted. Alerts remain off.'
+        : outcome === 'unavailable'
+          ? 'Desktop alerts are unavailable in this browser.'
+          : 'Alerts on for this tab only.',
+    );
+  }
+  await button(index, 'Turn off desktop alerts').press('Enter');
+  await expect(message).toHaveText(
+    'Alerts off for this tab. Manage device permission in your browser.',
+  );
+  await expect(allow).toBeEnabled();
+}
+
 async function settings(page: Page, primary: boolean) {
   const index = page.locator('.settings-index');
   const sections = index.getByRole('navigation', { name: 'Settings sections' });
@@ -463,6 +567,7 @@ async function settings(page: Page, primary: boolean) {
     await button(workspace(page), 'Settings').press('Enter');
     await button(sections, 'Appearance').press('Enter');
     await expect(index.locator('dl')).toContainText('Compact');
+    await settingsControls(page, index, sections);
   } else {
     const all = button(index, 'All 15 sections');
     await expect(all).toBeVisible();

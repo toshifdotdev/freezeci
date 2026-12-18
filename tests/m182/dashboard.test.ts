@@ -16,6 +16,8 @@ vi.mock('@freezeci/storage-local', async (original) => ({
 
 type Port = Awaited<ReturnType<typeof openDispatch>>;
 type Ticket = Awaited<ReturnType<Port['prepare']>>;
+type Grants = Omit<Parameters<typeof openDashboard>[0], 'home' | 'project' | 'capture'>;
+const activity = { reviewApplication: true, reviewLogs: true, reviewRuns: true } as const;
 const flush = () => new Promise<void>((done) => setImmediate(done));
 const selection = { project: 'checkout', home: 'private', capture: randomUUID() } as const;
 afterEach(() => {
@@ -28,7 +30,7 @@ async function harness(
   history: boolean | 'project' = false,
   facts = false,
   reports = false,
-  activityReads = false,
+  grants: Grants = {},
 ) {
   const op = randomUUID();
   const request = {
@@ -109,9 +111,7 @@ async function harness(
                   organize: true,
                   storageSummary: true,
                   reviewCheckpoints: true,
-                  ...(activityReads
-                    ? ({ reviewApplication: true, reviewLogs: true, reviewRuns: true } as const)
-                    : {}),
+                  ...grants,
                 } as const)
               : {}),
           }
@@ -139,6 +139,8 @@ async function harness(
     expected,
   };
 }
+
+const project = (grants: Grants) => harness(undefined, 'project', false, false, grants);
 
 it('withholds scoped projections without history and without the specific terminal grant', async () => {
   for (const history of [false, true]) {
@@ -346,6 +348,28 @@ it('Q5/Q6 freezes scope before native claim, consumes once, accepts only a match
   expect(h.withdraw).toHaveBeenCalledOnce();
   expect(h.claim).toHaveBeenCalledOnce();
 });
+it('rechecks the caller after lookup even when the native operation already exists', async () => {
+  const h = await harness();
+  let valid = true;
+  const caller = { ...h.gate, valid: () => valid };
+  const submit = () => h.api.submit(caller, h.request);
+  try {
+    vi.mocked(h.port.lookup).mockResolvedValue(h.expected);
+    const stale = submit();
+    valid = false;
+    await expect(stale).rejects.toMatchObject({ status: 401 });
+    await expect(submit()).rejects.toMatchObject({ status: 401 });
+    expect(h.port.lookup).toHaveBeenCalledExactlyOnceWith(h.request, caller.session);
+    valid = true;
+    expect(await submit()).toEqual({ status: h.expected, fresh: false });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.start).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
+
 it('Q6 never retries a failed or ambiguous claim, detects a lost foreground inside the commit guard', async () => {
   for (const point of ['lost', 'tty', 'signal']) {
     const h = await harness();
@@ -615,6 +639,92 @@ it('delivers a read once in the requesting session and purges on revocation', as
   }
 });
 
+async function pendingFacts() {
+  const h = await harness(undefined, true, true);
+  const facts = { copy: randomUUID(), generation: 1, revision: 2 };
+  Object.assign(h.ticket.challenge, {
+    facts: { ...facts, table: 'orders', limit: 1, fields: ['status', 'amount_cents'] },
+  });
+  let release!: () => void;
+  const publishing = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  h.start.mockImplementationOnce(async (guard, _signal, give) => {
+    guard();
+    await publishing;
+    give!({ table: 'orders', status: 'pending', amountCents: 2599, at: 12 });
+  });
+  return { ...h, release, facts };
+}
+
+it('waits only for the matching completed read and expires its unclaimed facts', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  const h = await pendingFacts();
+  const { release, facts } = h;
+  const { operation } = h.request;
+  const complete = (id: string) => ({
+    ...row(),
+    action: 'facts' as const,
+    operation: id,
+    receipt: { id, result: 'complete' as const, reason: 'none' as const, exit: 0 },
+  });
+  const current = complete(operation);
+  const other = complete(randomUUID());
+  const read = vi.mocked(h.port.read);
+  read.mockResolvedValueOnce({ status: current, events: [] });
+  read.mockResolvedValueOnce({ status: other, events: [] });
+  try {
+    await h.api.preview(h.gate, 'facts', null, 0, undefined, facts);
+    await flush();
+    await h.submit();
+    expect(h.start).toHaveBeenCalledOnce();
+    const delivered = vi.fn();
+    const result = h.api.latest(operation).then(delivered);
+    expect(await h.api.latest(other.operation)).toEqual(other);
+    await flush();
+    expect(delivered).not.toHaveBeenCalled();
+    const take = () => h.api.takeFacts(h.gate, operation);
+    expect(take).toThrow(expect.objectContaining({ status: 404 }));
+    release();
+    await result;
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(current);
+    vi.advanceTimersByTime(60000);
+    h.api.tick();
+    expect(take).toThrow(expect.objectContaining({ status: 404 }));
+    expect(h.api.decision(h.gate, h.request.plan).decision).toBe('consumed');
+    expect(h.withdraw).not.toHaveBeenCalled();
+  } finally {
+    release();
+    await h.api.close();
+  }
+});
+
+it('discards an in-flight facts read when its session is revoked', async () => {
+  const h = await pendingFacts();
+  const { release, facts } = h;
+  try {
+    await h.api.preview(h.gate, 'facts', null, 0, undefined, facts);
+    await flush();
+    await h.submit();
+    const signal = h.start.mock.calls[0]![1]!;
+    h.api.revoke(randomUUID());
+    expect(signal.aborted).toBe(false);
+    h.api.revoke(h.gate.session);
+    expect(signal.aborted).toBe(true);
+    release();
+    await flush();
+    expect(h.withdraw).toHaveBeenCalledOnce();
+    expect(() => h.api.takeFacts(h.gate, h.request.operation)).toThrow(
+      expect.objectContaining({ status: 404 }),
+    );
+    await expect(h.submit()).rejects.toMatchObject({ status: 404 });
+    expect(h.claim).toHaveBeenCalledOnce();
+  } finally {
+    release();
+    await h.api.close();
+  }
+});
+
 it.each(['pin', 'db query'] as const)(
   'keeps a submitted %s alive when cancellation review is denied or malformed',
   async (action) => {
@@ -759,7 +869,8 @@ it('starts the short edit timer when the owner decides, never on submit', async 
 });
 
 it('reviews a previous page without returning native anchors or caching projected values', async () => {
-  const h = await harness(async () => true, true, true);
+  const field = { file: 'field.freezeci', recipient: 'age1' + 'q'.repeat(58) };
+  const h = await project({ reviewDatabase: true, field });
   const copy = { copy: randomUUID(), generation: 1, revision: 0 };
   const handle = randomUUID();
   const query = {
@@ -776,6 +887,15 @@ it('reviews a previous page without returning native anchors or caching projecte
       pageFrom,
     });
   const anchor = randomUUID();
+  const offer = {
+    ...field,
+    command: 'exchange report',
+    kind: 'field',
+    request: randomUUID(),
+    target: selection.capture,
+    proof: 'a'.repeat(128),
+    fields: { table: 'orders', field: 'status', value: 'pending' },
+  } as const;
   const read = async (index: number) => {
     h.start.mockImplementationOnce(async (guard, _abort, _facts, _comparison, _events, page) => {
       guard();
@@ -784,6 +904,7 @@ it('reviews a previous page without returning native anchors or caching projecte
         total: 2,
         rows: [[index ? 'paid' : 'pending']],
         next: index ? null : anchor,
+        ...(index ? {} : { offer: { ...offer, checkedAt: Date.now() } }),
       });
     });
     await flush();
@@ -792,16 +913,71 @@ it('reviews a previous page without returning native anchors or caching projecte
       timeout: 12500,
       interval: 200,
     });
-    const result = h.api.takePage(h.gate, h.request.operation);
-    expect(result.offset).toBe(index);
-    expect(JSON.stringify(result)).not.toContain(anchor);
+    const take = (gate: Gate, operation: string) => h.api.takePage(gate, operation);
+    const missing = expect.objectContaining({ status: 404 });
+    expect(() => take({ ...h.gate, session: randomUUID() }, h.request.operation)).toThrow(missing);
+    expect(() => take(h.gate, randomUUID())).toThrow(missing);
+    const result = take(h.gate, h.request.operation);
+    expect(result).toEqual({
+      offset: index,
+      query,
+      handle,
+      generation: copy.generation,
+      revision: copy.revision,
+      rows: [[index ? 'paid' : 'pending']],
+      at: 12,
+      total: 2,
+      review: index ? null : expect.stringMatching(/^[0-9a-f]{12}$/),
+    });
+    if (!index) {
+      expect(h.api.support!.take(result.review!)).toEqual({
+        ...offer,
+        checkedAt: expect.any(Number),
+      });
+      expect(h.api.support!.take(result.review!)).toBeUndefined();
+    }
     expect(() => h.api.takePage(h.gate, h.request.operation)).toThrow(
       expect.objectContaining({ status: 404 }),
     );
   };
   try {
+    expect(h.api.support!.mode).toBe('field');
+    await expect(
+      h.api.support!.preview(
+        h.gate,
+        state.revision,
+        { health: true, operations: false, resources: false, copies: false },
+        () => true,
+      ),
+    ).rejects.toMatchObject({ status: 404 });
+    expect(h.port.prepareSupport).not.toHaveBeenCalled();
     const first = await prepare(null);
     await read(0);
+    const pageFrom = { operation: first.operation, move: 'next' } as const;
+    for (const [selected, browse] of [
+      [
+        { ...copy, copy: randomUUID() },
+        { handle, query },
+      ],
+      [
+        { ...copy, generation: 2 },
+        { handle, query },
+      ],
+      [
+        { ...copy, revision: 1 },
+        { handle, query },
+      ],
+      [copy, { handle: randomUUID(), query }],
+      [copy, { handle, query: { ...query, direction: 'desc' as const } }],
+    ] as const) {
+      await expect(
+        h.api.preview(h.gate, 'db query', null, 0, undefined, selected, undefined, undefined, {
+          ...browse,
+          pageFrom,
+        }),
+      ).rejects.toMatchObject({ status: 409 });
+    }
+    expect(h.port.prepare).toHaveBeenCalledOnce();
     await expect(prepare({ operation: first.operation, move: 'previous' })).rejects.toMatchObject({
       status: 409,
     });
@@ -873,6 +1049,160 @@ it('keeps the signed support selection in terminal custody and invalidates old o
   }
 });
 
+it('denies unpaired restore, export and organization before preparing a terminal question', async () => {
+  const h = await harness(undefined, true);
+  const change = { kind: 'delete-view', name: 'Focus', revision: state.revision } as const;
+  try {
+    expect(h.api.exportMode(selection.capture)).toBeNull();
+    for (const action of ['restore-full', 'restore-database', 'exchange export'] as const)
+      await expect(h.api.preview(h.gate, action, null, 0)).rejects.toMatchObject({ status: 404 });
+    await expect(h.api.preview(h.gate, 'organize', null, 0, change)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+  const enrolled = await project({});
+  try {
+    await enrolled.api.preview(enrolled.gate, 'organize', null, 0, change);
+    expect(enrolled.port.prepare).toHaveBeenCalledExactlyOnceWith({
+      session: enrolled.gate.session,
+      action: 'organize',
+      subject: null,
+      sequence: 0,
+      change,
+    });
+    expect(enrolled.claim).not.toHaveBeenCalled();
+  } finally {
+    await enrolled.api.close();
+  }
+});
+
+it('keeps export bound to the terminal target and withdraws a queued export on disconnect', async () => {
+  const outgoing = {
+    command: 'exchange export',
+    target: selection.capture,
+    selection: 'database-only',
+    recipient: 'age1' + 'q'.repeat(58),
+    file: 'copy.freezeci',
+  } as const;
+  const wrong = await project({ outgoing: { ...outgoing, target: randomUUID() } });
+  try {
+    await expect(wrong.api.preview(wrong.gate, 'exchange export', null, 0)).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(wrong.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await wrong.api.close();
+  }
+  const h = await project({ outgoing });
+  try {
+    expect(h.api.exportMode(selection.capture)).toBe('database-only');
+    expect(h.api.exportMode(randomUUID())).toBeNull();
+    h.trusted(false);
+    expect(h.api.exportMode(selection.capture)).toBeNull();
+    h.trusted(true);
+    await h.api.preview(h.gate, 'exchange export', null, 0);
+    await flush();
+    expect(h.port.prepare).toHaveBeenCalledExactlyOnceWith({
+      session: h.gate.session,
+      action: 'exchange export',
+      subject: null,
+      sequence: 0,
+    });
+    const queued = { ...h.expected, action: 'exchange export' as const };
+    h.claim.mockResolvedValueOnce(queued);
+    expect(await h.submit()).toEqual({ status: queued, fresh: true });
+    h.control.abort();
+  } finally {
+    await h.api.close();
+  }
+  expect(h.api.exportMode(selection.capture)).toBeNull();
+  expect(h.claim).toHaveBeenCalledOnce();
+  expect(h.start).not.toHaveBeenCalled();
+  expect(h.withdraw).toHaveBeenCalledOnce();
+});
+
+it('requires the matching read and edit grants even for an otherwise valid copy selection', async () => {
+  const selected = { copy: randomUUID(), generation: 1, revision: 0 };
+  const browse = {
+    handle: randomUUID(),
+    pageFrom: null,
+    query: {
+      table: 'orders' as const,
+      fields: ['status' as const],
+      limit: 1,
+      filter: null,
+      direction: 'desc' as const,
+    },
+  };
+  const edit = { kind: 'update', before: 2, after: 3 } as const;
+  const h = await project({ reviewDatabase: true });
+  const { preview } = h.api;
+  const args = [null, 0, undefined, selected, undefined, undefined] as const;
+  const runner = {
+    action: 'finding list',
+    target: 'a'.repeat(64),
+    epoch: 'b'.repeat(64),
+    handle: randomUUID(),
+    generation: 1,
+    revision: 0,
+  } as const;
+  try {
+    const denied = [
+      () => preview(h.gate, 'db edit', ...args, undefined, edit),
+      () => preview(h.gate, 'db reconcile', ...args),
+      () => preview(h.gate, 'db query', ...args),
+      () =>
+        preview(h.gate, 'db query', null, 0, undefined, undefined, undefined, undefined, browse),
+      () => preview(h.gate, 'facts', null, 0, undefined, selected),
+      () => preview(h.gate, 'pin', ...args, browse),
+      () => preview(h.gate, 'finding list', ...args, undefined, undefined, runner),
+      () =>
+        preview(h.gate, 'checkpoint create', null, 0, undefined, selected, {
+          selection: { table: 'orders', changesOnly: true, page: 1 },
+        }),
+    ];
+    for (const attempt of denied) await expect(attempt()).rejects.toMatchObject({ status: 404 });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
+
+it('queues only the reviewed restore or copy command and withdraws before start on shutdown', async () => {
+  for (const action of ['restore-full', 'restore-database', 'env stop', 'db reconcile'] as const) {
+    const h = await project({ manageCopies: true, reviewDatabase: true, editDatabase: true });
+    const selected = { copy: randomUUID(), generation: 2, revision: 4 };
+    const restore = action === 'restore-full' || action === 'restore-database';
+    try {
+      if (!restore)
+        await expect(h.api.preview(h.gate, action, null, 0)).rejects.toMatchObject({ status: 404 });
+      await h.api.preview(h.gate, action, null, 0, undefined, restore ? undefined : selected);
+      await flush();
+      expect(h.port.prepare).toHaveBeenCalledExactlyOnceWith({
+        session: h.gate.session,
+        action,
+        subject: null,
+        sequence: 0,
+        ...(restore ? {} : { environment: selected }),
+      });
+      const queued = { ...h.expected, action };
+      h.claim.mockResolvedValueOnce(queued);
+      expect(await h.submit()).toEqual({ status: queued, fresh: true });
+      await expect(h.submit()).rejects.toMatchObject({ status: 409 });
+    } finally {
+      await h.api.close();
+    }
+    expect(h.claim).toHaveBeenCalledOnce();
+    expect(h.withdraw).toHaveBeenCalledOnce();
+    expect(h.start).not.toHaveBeenCalled();
+  }
+});
+
 it('rejects a request with a stale review context before native preparation', async () => {
   const h = await harness(undefined, 'project');
   const selected = { copy: randomUUID(), generation: 1, revision: 0 };
@@ -919,9 +1249,9 @@ it('rejects a request with a stale review context before native preparation', as
 
 it('isolates the three disclosure channels and resolves a finding only from consumed history', async () => {
   // Use independent synthetic ports so the real cancellation windows can overlap.
-  const logs = await harness(undefined, 'project', false, false, true);
-  const pair = await harness(undefined, 'project', false, false, true);
-  const runs = await harness(undefined, 'project', false, false, true);
+  const logs = await project(activity);
+  const pair = await project(activity);
+  const runs = await project(activity);
   const selected = { copy: randomUUID(), generation: 1, revision: 0 };
   const handle = randomUUID();
   const identity = {
@@ -995,6 +1325,7 @@ it('isolates the three disclosure channels and resolves a finding only from cons
       generation?: number;
       revision?: number;
     } = {},
+    copy = selected,
   ) =>
     runs.api.preview(
       runs.gate,
@@ -1002,7 +1333,7 @@ it('isolates the three disclosure channels and resolves a finding only from cons
       null,
       0,
       undefined,
-      selected,
+      copy,
       undefined,
       undefined,
       undefined,
@@ -1083,6 +1414,13 @@ it('isolates the three disclosure channels and resolves a finding only from cons
       await expect(record(change)).rejects.toMatchObject({ status: 409 });
     for (const change of [{ generation: 2 }, { revision: 1 }])
       await expect(record(change)).rejects.toMatchObject({ status: 404 });
+    await expect(record({}, { ...selected, copy: randomUUID() })).rejects.toMatchObject({
+      status: 409,
+    });
+    for (const change of [{ generation: 2 }, { revision: 1 }])
+      await expect(record(change, { ...selected, ...change })).rejects.toMatchObject({
+        status: 409,
+      });
     expect(runs.port.prepare).toHaveBeenCalledOnce();
     // Inspect the native input and stop before a second approval can be requested.
     vi.mocked(runs.port.prepare).mockRejectedValueOnce(new StorageError('conflict'));
@@ -1108,6 +1446,67 @@ it('isolates the three disclosure channels and resolves a finding only from cons
     await Promise.all(all.map((h) => h.api.close()));
   }
 }, 20000);
+
+it('checks the selected capture and the live caller again before delivering inspected metadata', async () => {
+  const h = await harness(undefined, true);
+  const inspect = vi.mocked(h.port.history!.inspect);
+  const record = {
+    timing: {
+      detectedAt: 1,
+      exportStart: null,
+      snapshotAt: null,
+      exportEnd: null,
+      cleanupStart: null,
+      cleanupEnd: null,
+      before: null,
+      after: null,
+      cleanup: 'unknown',
+      writes: 'unknown',
+      order: 'unproved',
+    },
+    status: 'failed',
+    test: 'checkout',
+    origin: 'local',
+    selection: 'original',
+    retry: 0,
+    expected: 'passed',
+    assertion: 'mismatch',
+    created: 1,
+    finalized: 2,
+    reviewAt: 3,
+    completeness: 'complete',
+    pinned: false,
+    manifest: 'c'.repeat(64),
+    signer: 'd'.repeat(64),
+  } as const;
+  const metadata = { ...record, components: [] };
+  inspect.mockResolvedValue({ revision: state.revision, record: metadata });
+  let valid = true;
+  const gate = { ...h.gate, valid: () => valid };
+  const read = (revision = state.revision) =>
+    h.api.inspect(gate, revision, selection.capture, () => true);
+  try {
+    expect(await read()).toEqual(metadata);
+    expect(inspect).toHaveBeenCalledWith(expect.any(Object), selection.capture);
+    await expect(read('9'.repeat(64))).rejects.toMatchObject({ status: 409 });
+    const hidden = read();
+    const access = inspect.mock.calls.at(-1)![0];
+    expect(access.valid()).toBe(true);
+    h.trusted(false);
+    expect(access.valid()).toBe(false);
+    await expect(hidden).rejects.toMatchObject({ status: 409 });
+    h.trusted(true);
+    const revoked = read();
+    valid = false;
+    expect(inspect.mock.calls.at(-1)![0].valid()).toBe(false);
+    await expect(revoked).rejects.toMatchObject({ status: 401 });
+    await expect(read()).rejects.toMatchObject({ status: 401 });
+    expect(inspect).toHaveBeenCalledTimes(4);
+    expect(h.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
 
 it('binds date and collection filters to the live tab and rejects history that changed while reading', async () => {
   const query: Parameters<Awaited<ReturnType<typeof harness>>['api']['search']>[3] = {
@@ -1195,10 +1594,18 @@ it('binds date and collection filters to the live tab and rejects history that c
     ).rejects.toMatchObject({ status: 404 });
     live = false;
     expect(args.connected?.()).toBe(false);
+    live = true;
+    const hidden = read();
+    h.trusted(false);
+    expect(args.valid()).toBe(false);
+    await expect(hidden).rejects.toMatchObject({ status: 409 });
+    h.trusted(true);
+    const revoked = read();
     h.control.abort();
     expect(args.valid()).toBe(false);
+    await expect(revoked).rejects.toMatchObject({ status: 401 });
     await expect(read()).rejects.toMatchObject({ status: 401 });
-    expect(search).toHaveBeenCalledTimes(3);
+    expect(search).toHaveBeenCalledTimes(5);
     expect(h.port.prepare).not.toHaveBeenCalled();
   } finally {
     await h.api.close();
@@ -1274,7 +1681,7 @@ it('discards late support previews, refuses concurrent disclosure and expires re
 });
 
 it('separates rerun inputs from replacement builds and checkpoint plans before terminal approval', async () => {
-  const h = await harness(undefined, 'project', false, false, true);
+  const h = await project(activity);
   const selected = { copy: randomUUID(), generation: 2, revision: 4 };
   const build = randomUUID();
   const checkpoint = { label: 'before-replacement' };
