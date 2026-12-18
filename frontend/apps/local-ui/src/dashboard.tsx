@@ -79,9 +79,9 @@ function NetworkStatus() {
       </span>
       <span>
         {internet === 'reported-online'
-          ? 'Browser reports online'
+          ? 'Network hint · online'
           : internet === 'reported-offline'
-            ? 'Browser reports offline'
+            ? 'Network hint · offline'
             : 'Network status unknown'}
       </span>
     </div>

@@ -88,7 +88,7 @@ export function Runner({
             <div className="run-case">
               <Glyph name="receipt" />
               <strong>{attempt.test}</strong>
-              <span>Original · {attempt.status}</span>
+              <span data-fail={attempt.status === 'failed'}>Original · {attempt.status}</span>
             </div>
             <details>
               <summary>Guided experiment · Is the captured seed necessary?</summary>

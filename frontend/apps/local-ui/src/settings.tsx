@@ -211,8 +211,12 @@ export function Settings({
             <h2 ref={heading} tabIndex={-1}>
               {entry[0]}
             </h2>
-            <p>{entry[2]}</p>
-            <h3>{entry[1]}</h3>
+            {entry[0] !== 'Security' && (
+              <>
+                <p>{entry[2]}</p>
+                <h3>{entry[1]}</h3>
+              </>
+            )}
             {entry[0] === 'General' ? (
               <>
                 {(
@@ -343,7 +347,7 @@ export function Settings({
                 <p>Preferences unavailable. Reopen Appearance to check the latest saved values.</p>
               )
             ) : entry[0] === 'Security' ? (
-              <Security api={api} />
+              <Security api={api} title={entry[1]} detail={entry[2]} />
             ) : entry[0] === 'Privacy' || entry[0] === 'Integrations' ? (
               <>
                 <p>
@@ -393,7 +397,7 @@ export function Settings({
   );
 }
 
-function Security({ api }: { api: Session }) {
+function Security({ api, title, detail }: { api: Session; title: string; detail: string }) {
   const [info, show] = useState<Wire['Diagnostics']>();
   const [message, tell] = useState('');
   const [refresh, request] = useState(0);
@@ -431,10 +435,6 @@ function Security({ api }: { api: Session }) {
   }, [api, refresh]);
   return (
     <>
-      <p>
-        Paired tabs have separate access. An idle tab expires after 15 minutes and all tabs must
-        pair again within four hours.
-      </p>
       <button
         type="button"
         className="jump"
@@ -475,6 +475,12 @@ function Security({ api }: { api: Session }) {
           </div>
         </dl>
       )}
+      <h3>{title}</h3>
+      <p>{detail}</p>
+      <p>
+        Paired tabs have separate access. An idle tab expires after 15 minutes and all tabs must
+        pair again within four hours.
+      </p>
       <p>
         Signing and decryption keys stay on the host. If another tab looks unfamiliar, type{' '}
         <code>sessions</code> in the paired terminal, then <code>revoke all</code> to disconnect
@@ -482,8 +488,9 @@ function Security({ api }: { api: Session }) {
       </p>
       <div className="end-tab">
         <p id="disconnect-note">
-          Disconnecting ends access in this tab. It cannot recall disclosed data or undo operations
-          that already started. Check receipts after pairing again.
+          Disconnecting ends access in this tab, just like End session. Other tabs stay paired.
+          Neither action can recall disclosed data or undo operations that already started. Check
+          receipts after pairing again.
         </p>
         <button type="button" aria-describedby="disconnect-note" onClick={() => void api.close()}>
           Disconnect this tab

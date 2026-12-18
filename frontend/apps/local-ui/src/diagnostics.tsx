@@ -331,8 +331,9 @@ export function Diagnostics({
                   </div>
                 ))}
                 <p>
-                  Only existing local records and enabled machine observations are included. Use
-                  --machine-summary for disk and copy counts.
+                  Only existing local records and enabled machine observations are included. Use{' '}
+                  <code className="machine-option">--machine-summary</code> for disk and copy
+                  counts.
                 </p>
               </div>
               <aside className="health-detail" aria-live="polite">
@@ -347,7 +348,7 @@ export function Diagnostics({
               <h2>Checks in this view</h2>
               <p>Evidence library only. Quick checks do not probe Docker or the browser.</p>
               {history.map((row, i) => (
-                <div className="run-row" key={i}>
+                <div className="run-row check-result" key={i}>
                   {utc(row.checkedAt)}
                   <span>
                     <strong>Library · {row.reason}</strong> · {row.unknown} unresolved

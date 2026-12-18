@@ -30,9 +30,9 @@ function bytes(n: number) {
     unit
   );
 }
-function observed(t: number) {
+function observed(t: number, compact = false) {
   const iso = new Date(t).toISOString();
-  return <time dateTime={iso}>{iso.slice(0, -1).replace('T', ' ')} UTC</time>;
+  return <time dateTime={iso}>{iso.slice(0, compact ? 19 : -1).replace('T', ' ')} UTC</time>;
 }
 function History({ samples }: { samples: Sample[] }) {
   const [chart, showChart] = useState(true);
@@ -55,7 +55,7 @@ function History({ samples }: { samples: Sample[] }) {
     <div className="storage-pair">
       <section>
         <div className="record-line">
-          <h2>Measured commitments</h2>
+          <h2>Measured commitments · {bytes(current.physical + current.reserved)}</h2>
           <div className="fact-format" role="group" aria-label="History display">
             <button type="button" aria-pressed={chart} onClick={() => showChart(true)}>
               Chart
@@ -691,13 +691,13 @@ export function Storage({
               </button>
             ))}
           </div>
-          <p>Whole library · {observed(data.checkedAt)} · Manual cleanup only.</p>
+          <p>Whole library · {observed(data.checkedAt, true)} · Manual cleanup only.</p>
           {tab === 'Overview' && (
             <>
-              <div className="record-line">
+              <div className="record-line storage-totals">
                 <h2>
-                  <strong className="usage-figure">{bytes(used)}</strong> of {bytes(data.capacity)}{' '}
-                  committed
+                  <strong className="usage-figure">{bytes(used)}</strong>{' '}
+                  <span>of {bytes(data.capacity)} committed</span>
                 </h2>
                 <span>
                   {level} · {percent.toFixed(1)}%
@@ -730,11 +730,11 @@ export function Storage({
                 ))}
               </svg>
               <div className="run-tools">
+                <strong>{bytes(data.available)} available</strong>
                 <span>{bytes(data.reserved)} reserved</span>
                 <span>
                   Warning {data.warningPercent}% · Critical {data.criticalPercent}%
                 </span>
-                <strong>{bytes(data.available)} available</strong>
               </div>
               {(data.residualFiles > 0 || data.missingOrWrongLength > 0) && (
                 <p role="alert">

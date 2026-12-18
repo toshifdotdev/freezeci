@@ -390,7 +390,7 @@ function ToolPanel({
         />
       ) : (
         <>
-          <div className="record-line">
+          <div className={tool === 'database' ? 'record-line db-context' : 'record-line'}>
             <strong>{copyName(copy)}</strong>
             <span>{copy.phase} · recorded</span>
           </div>
@@ -666,8 +666,9 @@ function Layout({
   }
   const panelSelector = (
     <label className="bench-switch">
-      Panel{' '}
+      <span className="panel-label">Panel</span>
       <select
+        aria-label="Panel"
         disabled={editingCopy}
         value={chosen}
         onChange={(e) => choose(e.currentTarget.value as Tool)}
@@ -833,7 +834,9 @@ function Layout({
             }
           }}
         >
-          <summary>Arrange panels</summary>
+          <summary aria-label="Arrange panels">
+            Arrange<span className="arrange-label"> panels</span>
+          </summary>
           {narrow && layoutSelector}
           {([0, 1] as const).map((side) => (
             <label key={side}>
@@ -1108,9 +1111,7 @@ export function Workbench({
             </span>
             <span>{data.attempt.pinned ? 'Capture pinned' : 'Capture not pinned'}</span>
             <label>
-              <span className="bench-copy-label">
-                Working copy <span className="bench-recorded">· last recorded</span>
-              </span>
+              <span className="bench-copy-label">Working copy</span>
               <select
                 aria-label="Working copy"
                 disabled={pinned || editingCopy || blocked}
@@ -1131,12 +1132,13 @@ export function Workbench({
                 <option value="">Select a copy</option>
                 {data.copies.items.map((copy) => (
                   <option key={copy.handle} value={copy.handle}>
-                    {copyName(copy)} · Generation {copy.generation} · {copy.phase}
+                    {copyName(copy)} · Gen {copy.generation} · Recorded {copy.phase}
                   </option>
                 ))}
               </select>
             </label>
             <span>{selected ? 'Revision ' + selected.revision : 'Original only'}</span>
+            {runner && selected && <span>Reruns exclude copy edits</span>}
             <button
               type="button"
               className="jump"

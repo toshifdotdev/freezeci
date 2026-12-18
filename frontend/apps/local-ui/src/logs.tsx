@@ -363,7 +363,7 @@ function Stream({
           </button>
         )}
         <span role="status">
-          {matches.length} of {entries.length}
+          {matches.length} of {entries.length} events shown
         </span>
       </div>
       {live && (
@@ -484,7 +484,24 @@ function Stream({
             </div>
             <div aria-live="polite">
               <strong>{current.message}</strong>
-              <p>{current.detail}</p>
+              {current.id === 'test' ? (
+                <dl className="bench-delta">
+                  <div>
+                    <dt>Expected</dt>
+                    <dd>{inputs.attempt.expected}</dd>
+                  </div>
+                  <div>
+                    <dt>Observed</dt>
+                    <dd data-fail={inputs.attempt.status === 'failed'}>{inputs.attempt.status}</dd>
+                  </div>
+                  <div>
+                    <dt>Assertion</dt>
+                    <dd>{inputs.attempt.assertion}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <p>{current.detail}</p>
+              )}
             </div>
             <dl className="bench-delta">
               <div>

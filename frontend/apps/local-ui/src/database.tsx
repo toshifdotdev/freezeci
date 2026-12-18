@@ -250,6 +250,7 @@ export function Database({
 }) {
   const [editing, change] = useState(false);
   const editButton = useRef<HTMLButtonElement>(null);
+  const readReview = useRef<HTMLDivElement>(null);
   const available = tables(project);
   const [draft, set] = useState(() => defaults(available[0] ?? 'orders'));
   const [sql, edit] = useState<string | null>(null);
@@ -341,6 +342,9 @@ export function Database({
     <div className="db-query">
       <div className="db-title">
         <h3>Read query</h3>
+        <button type="button" className="jump" onClick={() => readReview.current?.focus()}>
+          Jump to review ↓
+        </button>
         {copy.editDatabase && (
           <button
             type="button"
@@ -593,7 +597,13 @@ export function Database({
           approves an export.
         </p>
       </details>
-      <div className="restore-footer">
+      <div
+        className="restore-footer"
+        ref={readReview}
+        tabIndex={-1}
+        role="group"
+        aria-label="Read review"
+      >
         <p>
           The host checks live services and reads all approved sample tables locally. Only the
           selected page reaches this tab.

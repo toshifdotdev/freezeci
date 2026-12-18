@@ -45,14 +45,16 @@ function stamp(value: number) {
   return <time dateTime={iso}>{iso.slice(0, 19).replace('T', ' ')} UTC</time>;
 }
 
-function age(item: Copy, checkedAt: number) {
+function verificationTime(item: Copy, checkedAt: number) {
   if (!item.verified) return 'Unverified';
-  if (item.verifiedAt === null || item.verifiedAt > checkedAt) return 'Age unknown';
-  const seconds = Math.floor((checkedAt - item.verifiedAt) / 1000);
-  if (seconds < 60) return seconds + ' s ago';
-  if (seconds < 3600) return Math.floor(seconds / 60) + ' min ago';
-  if (seconds < 86400) return Math.floor(seconds / 3600) + ' h ago';
-  return Math.floor(seconds / 86400) + ' d ago';
+  if (item.verifiedAt === null || item.verifiedAt > checkedAt) return 'Time unknown';
+  const iso = new Date(item.verifiedAt).toISOString();
+  const sameDay = iso.slice(0, 10) === new Date(checkedAt).toISOString().slice(0, 10);
+  return (
+    <time dateTime={iso} title={iso}>
+      {sameDay ? iso.slice(11, 16) + ' UTC' : iso.slice(0, 10)}
+    </time>
+  );
 }
 
 function disk(bytes: number) {
@@ -752,6 +754,9 @@ function Copies({
                     {name(item)}
                   </strong>
                   {mode(item)}
+                  {(!cards || split) && item.origin === 'checkpoint' && (
+                    <span> · {ancestry(item)}</span>
+                  )}
                 </span>
                 <Phase item={item} />
                 {cards && !split && (
@@ -772,7 +777,7 @@ function Copies({
                       Verified{' '}
                     </span>
                   )}
-                  {age(item, checkedAt)}
+                  {verificationTime(item, checkedAt)}
                 </span>
                 <span className="copy-disk">
                   <span className="copy-label">Disk </span>

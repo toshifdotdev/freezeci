@@ -270,7 +270,8 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await expect(local).toContainText('Local host paired');
           // The runner namespace is offline even when loopback works.
           const actual = await page.evaluate(() => navigator.onLine);
-          const hint = (online: boolean) => 'Browser reports ' + (online ? 'online' : 'offline');
+          const hint = (online: boolean) =>
+            online ? 'Network hint · online' : 'Network hint · offline';
           await expect(local).toContainText(hint(actual));
           const main = page.locator('main');
           const skip = page.getByRole('link', { name: 'Skip to main' });
