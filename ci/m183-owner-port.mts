@@ -277,7 +277,7 @@ const primary: Wire['Environments']['items'][number] = {
   reviewLogs: true,
   reviewApplication: true,
   prepared: id(41),
-  controls: ['env inspect', 'env stop', 'env idle-stop'],
+  controls: ['env inspect', 'env stop'],
   idleMinutes: 30,
   edits: 0,
 };
@@ -295,6 +295,7 @@ const copies: Wire['Environments']['items'] = [
     verified: false,
     verifiedAt: ago(46),
     lastActive: ago(32),
+    controls: ['env inspect', 'env stop', 'env idle-stop'],
     lastAction: 'restore',
     diskBytes: 54 * MiB,
     lastEdit: { revision: 1, kind: 'update', outcome: 'committed', at: ago(38) },

@@ -2,6 +2,7 @@
 // Review plans and consent affordances without sending an approval request.
 import { expect, type Page } from '@playwright/test';
 import type { Surface } from './m183-product-plan.mts';
+import { browseHistory, revisitInvestigation } from './m183-component-history.mts';
 
 export async function exerciseDiscovery(page: Page, surface: Surface, primary: boolean) {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
@@ -59,6 +60,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
         await expect(term).toHaveValue('');
       }
       await expect(area.locator('.attempt-row').first()).toBeVisible();
+      await browseHistory(page, primary);
       break;
     }
     case 'detail': {
@@ -92,6 +94,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await expect(review).toHaveCount(0);
       await exposure.locator('summary').press('Enter');
       await expect(exposure).not.toContainText('exchange report CAPTURE');
+      await revisitInvestigation(page, primary);
       break;
     }
     case 'evidence': {

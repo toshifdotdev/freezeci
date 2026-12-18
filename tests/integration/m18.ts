@@ -238,6 +238,11 @@ async function journey(project: 'checkout' | 'reservation') {
         assert.deepEqual(unwrap(await client.environments.list()).items, [copy]);
         assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
       }
+      if (native) {
+        const { refuseCopyActions } = await import('./m182-dispatch.ts');
+        await refuseCopyActions(home, client, project, target, copy.copy, retry.id);
+        assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
+      }
       if (native && project === 'checkout') {
         const { studyEvidence } = await import('./m182-study.ts');
         await studyEvidence(client, home, project, target, copy.copy, experiment.id);

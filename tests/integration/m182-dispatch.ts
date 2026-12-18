@@ -122,3 +122,158 @@ export async function exerciseDispatch(
     log.close();
   }
 }
+
+// Exercise the native projection behind a paired tab while a real, sealed
+// sample copy exists. Never start a prepared operation in this branch.
+export async function refuseCopyActions(
+  home: string,
+  client: LocalClient,
+  project: 'checkout' | 'reservation',
+  capture: string,
+  copy: string,
+  retry: string,
+) {
+  assert(process.argv[2] === '--workspace-native' && process.env.FREEZECI_M182_LIVE === 'true');
+  const store = { home, provider: 'secret-service' as const };
+  const unexpected = (): never => {
+    throw Error('Refused action reached execution');
+  };
+  const outcome = { success: unexpected, failure: unexpected };
+  const checkpoints = unwrap(await client.study.checkpoints());
+  const before = unwrap(await client.environments.list());
+  assert.equal(before.total, 1);
+  assert(before.items[0]?.copy === copy && before.items[0].verified && !before.items[0].modified);
+  const selection = { project, capture, history: true, workingCopies: true } as const;
+  const scope = {
+    ...selection,
+    reviewDatabase: true,
+    editDatabase: true,
+    reviewApplication: true,
+    reviewLogs: true,
+    manageCopies: true,
+    reviewCheckpoints: true,
+    reviewRuns: true,
+    reviewFacts: true,
+  } as const;
+  const service = await openDispatch(store, scope, outcome);
+  const session = randomUUID();
+  const environment = { copy, generation: 1, revision: 0 };
+  const base = { session, subject: null, sequence: 0 };
+  const scoped = { ...base, environment };
+  const table = project === 'checkout' ? 'orders' : 'inventory';
+  const fields = project === 'checkout' ? ['status', 'amount_cents'] : ['sku', 'available'];
+  const database = { table, fields, direction: 'asc' as const, limit: 1, offset: 0, filter: null };
+  const read = { ...scoped, action: 'db query' as const, database };
+  const edit = {
+    ...scoped,
+    action: 'db edit' as const,
+    edit: { kind: 'insert' as const, key: 3, value: 40 },
+  };
+  try {
+    const initial = await service.check();
+    const opened = await service.environments!(initial.revision, () => true);
+    assert.equal(opened.items.length, 1);
+    assert.equal(opened.items[0]?.verified, true);
+    const history = await service.list();
+    // A paired retry must not inherit a failed attempt's copy, even when
+    // the project, actor and copy generation are otherwise correct.
+    assert.notEqual(retry, capture);
+    const other = await openDispatch(store, { ...scope, capture: retry }, outcome);
+    try {
+      const check = await other.check();
+      assert.deepEqual((await other.environments!(check.revision, () => true)).items, []);
+      const activity = await other.list();
+      await assert.rejects(other.prepare(read), { reason: 'unavailable' });
+      await assert.rejects(other.prepare(edit), { reason: 'unavailable' });
+      assert.deepEqual(await other.list(), activity);
+    } finally {
+      other.history?.close();
+    }
+    for (const stale of [
+      { ...environment, generation: 2 },
+      { ...environment, revision: 1 },
+      { ...environment, copy: randomUUID() },
+    ]) {
+      await assert.rejects(service.prepare({ ...edit, environment: stale }), {
+        reason: 'unavailable',
+      });
+      await assert.rejects(service.prepare({ ...read, environment: stale }), {
+        reason: 'unavailable',
+      });
+    }
+    for (const bad of [
+      project === 'checkout'
+        ? { fields: ['marker'] }
+        : { table: 'reservations', fields: ['reference'] },
+      { fields: [fields[0]!, fields[0]!] },
+      { fields: [] },
+      { offset: 1 },
+      { filter: { field: 'marker', equals: 'pending' } },
+      { table: table === 'orders' ? 'inventory' : 'orders' },
+    ])
+      await assert.rejects(service.prepare({ ...read, database: { ...database, ...bad } }), {
+        reason: 'denied',
+      });
+    await assert.rejects(
+      service.prepare({ ...edit, edit: { kind: 'update', before: 40, after: 40 } }),
+      { reason: 'denied' },
+    );
+    assert.deepEqual(await service.list(), history);
+    const intents: Parameters<typeof service.prepare>[0][] = [
+      { ...base, action: 'facts', facts: environment },
+      read,
+      edit,
+      { ...scoped, action: 'app logs' },
+      { ...scoped, action: 'env stop' },
+      { ...scoped, action: 'rerun', from: 'captured' },
+      { ...scoped, action: 'checkpoint create', checkpoint: { label: 'before-review' } },
+    ];
+    const declined = new Set<string>();
+    for (const intent of intents) {
+      const plan = await service.prepare(intent);
+      const { challenge, request } = plan;
+      assert.equal(challenge.effect, intent.action);
+      assert.equal(challenge.owner.target, capture);
+      assert.equal(challenge.session, session);
+      assert.equal(challenge.operation, request.operation);
+      assert.equal(challenge.digest.slice(0, 12), request.reference);
+      assert(!declined.has(request.operation));
+      if (intent.action === 'db query') {
+        assert.deepEqual(challenge.database?.fields, fields);
+        assert.equal(challenge.database?.table, table);
+        assert.equal(challenge.database?.copy, copy);
+      }
+      if (intent.action === 'db edit') {
+        assert.equal(challenge.mutation?.copy, copy);
+        assert.equal(challenge.mutation?.revision, 0);
+        assert.equal(challenge.recipient, 'existing-local-working-copy');
+      }
+      const denied = await plan.claim(false, unexpected);
+      assert.equal(denied.state, 'denied');
+      assert.equal(denied.receipt?.reason, 'denied');
+      assert.equal(denied.receipt?.id, request.operation);
+      assert.equal(denied.receipt?.exit, 3);
+      assert.equal(denied.cancellable, false);
+      assert.equal(denied.recoverable, false);
+      await assert.rejects(service.lookup(request, session), { reason: 'conflict' });
+      await assert.rejects(service.lookup(request, randomUUID()), { reason: 'conflict' });
+      await assert.rejects(plan.claim(false, unexpected), { reason: 'conflict' });
+      await assert.rejects(plan.start(unexpected), { reason: 'denied' });
+      await plan.withdraw();
+      const entry = await service.read(request.operation);
+      assert.deepEqual(entry.status, denied);
+      assert.deepEqual(
+        entry.events.map((e) => e.stage),
+        ['finished'],
+      );
+      declined.add(request.operation);
+    }
+    assert.equal((await service.list()).length, history.length + intents.length);
+    assert.deepEqual(await service.check(), initial);
+    assert.deepEqual(unwrap(await client.environments.list()), before);
+    assert.deepEqual(unwrap(await client.study.checkpoints()), checkpoints);
+    assert.equal(unwrap(await client.investigations.verify(capture)).status, 'verified');
+  } finally {
+    service.history?.close();
+  }
+}

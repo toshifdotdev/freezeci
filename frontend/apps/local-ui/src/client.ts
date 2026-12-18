@@ -663,6 +663,7 @@ export function channel(signal: AbortSignal) {
             (item, i) =>
               item.number === i + 1 &&
               (!item.editDatabase || item.reviewDatabase) &&
+              (!item.reviewLogs || item.reviewApplication) &&
               (!item.lastEdit || (item.editDatabase && item.lastEdit.revision <= item.revision)) &&
               (item.prepared === null || (item.reviewApplication && item.mode === 'full')) &&
               new Set(item.controls).size === item.controls.length &&

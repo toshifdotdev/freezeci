@@ -750,3 +750,263 @@ it('binds private history reads to their selectors and keeps criteria out of pat
   expect(t.requests).toHaveLength(prior);
   expect(t.writes).toEqual(cap.nonces.slice(0, 1));
 });
+
+function pairedProject() {
+  return {
+    scope: cap.target,
+    epoch: cap.epoch,
+    project: cap.project,
+    source: 'paired',
+    checkedAt: 50,
+  } as const;
+}
+
+it('refuses inconsistent copy permissions, state and controls before a paired tab can show them', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const copy: Wire['Environments']['items'][number] = {
+    handle: randomUUID(),
+    generation: 1,
+    revision: 0,
+    number: 1,
+    mode: 'full',
+    phase: 'running',
+    modified: false,
+    verifiedAt: 40,
+    verified: true,
+    diskBytes: 100,
+    lastActive: 49,
+    recovery: 'none',
+    replacement: false,
+    editDatabase: false,
+    lastEdit: null,
+    reviewDatabase: false,
+    reviewFacts: false,
+    origin: 'original',
+    fromGeneration: null,
+    lastAction: 'inspect',
+    outcome: 'complete',
+    verification: { passed: 1, skipped: 0, failed: 0 },
+    reviewRuns: false,
+    reviewLogs: false,
+    reviewApplication: false,
+    prepared: null,
+    controls: ['env inspect', 'env stop', 'env idle-stop'],
+    idleMinutes: 30,
+    edits: 0,
+  };
+  const view: Wire['Environments'] = {
+    ...pairedProject(),
+    checkedAt: 1_800_050,
+    attempt: randomUUID(),
+    checkpoints: false,
+    items: [copy],
+    more: false,
+  };
+  const read = () => t.api.environments(view.scope);
+  t.send(view);
+  expect(await read()).toEqual(view);
+  const granted = {
+    ...copy,
+    reviewDatabase: true,
+    editDatabase: true,
+    reviewApplication: true,
+    reviewLogs: true,
+  };
+  const allowed = { ...view, items: [granted] };
+  t.send(allowed);
+  expect(await read()).toEqual(allowed);
+  for (const patch of [
+    { reviewLogs: true },
+    { editDatabase: true },
+    { prepared: randomUUID() },
+    { lastEdit: { revision: 1, kind: 'update', outcome: 'committed', at: 40 }, revision: 1 },
+    { verifiedAt: null },
+    { modified: true },
+    { phase: 'stopped', controls: [] },
+    { recovery: 'pending-edit' },
+    { controls: ['env inspect', 'env inspect'] },
+    { controls: ['env remove'] },
+    { controls: ['env resume'] },
+    { idleMinutes: 0 },
+  ]) {
+    t.send({ ...view, items: [{ ...copy, ...patch }] });
+    await refused(read());
+  }
+  t.send({ ...view, items: [copy, { ...copy, number: 2 }] });
+  await refused(read());
+  expect(t.writes).toHaveLength(0);
+});
+
+it('accepts only internally consistent checkpoint lineage on the requested scope', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const base: Wire['Checkpoints']['items'][number] = {
+    number: 2,
+    handle: randomUUID(),
+    label: 'initial',
+    generation: 1,
+    revision: 0,
+    created: 20,
+    bytes: 100,
+    mode: 'full',
+    replacement: false,
+    parent: null,
+    ancestor: false,
+    dependents: 1,
+  };
+  const child = {
+    ...base,
+    number: 1,
+    handle: randomUUID(),
+    label: 'second',
+    created: 30,
+    parent: 2,
+    ancestor: true,
+    dependents: 0,
+  };
+  const page: Wire['Checkpoints'] = {
+    ...pairedProject(),
+    compareRows: true,
+    items: [child, base],
+    more: false,
+  };
+  const read = () => t.api.checkpoints(page.scope);
+  t.send(page);
+  expect(await read()).toEqual(page);
+  for (const patch of [
+    { more: true },
+    { epoch: key(817) },
+    { scope: key(819) },
+    ...[
+      { handle: base.handle },
+      { number: 2 },
+      { ancestor: false },
+      { parent: 1 },
+      { parent: null },
+      { parent: 3 },
+      { mode: 'database-only' },
+    ].map((change) => ({ items: [{ ...child, ...change }, base] })),
+  ]) {
+    t.send({ ...page, ...patch });
+    await refused(read());
+  }
+  expect(t.writes).toHaveLength(0);
+});
+
+it('rejects inflated storage headroom, inconsistent accounting and reserves that were not deducted', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const storage: Wire['Storage'] = {
+    ...pairedProject(),
+    images: 45,
+    databases: 5,
+    logical: 100,
+    uniquePayload: 50,
+    deduplicationSavings: 50,
+    physical: 65,
+    reserved: 5,
+    capacity: 100,
+    minimumFree: 10,
+    recoveryHeadroom: 10,
+    available: 25,
+    diskFree: 50,
+    workingVolumesLastObserved: 0,
+    checkpoints: 5,
+    pinned: 0,
+    staged: 2,
+    quarantined: 1,
+    pendingDeletion: 2,
+    backup: 0,
+    totalLibrary: 65,
+    externalStaging: 0,
+    residualFiles: 0,
+    missingOrWrongLength: 0,
+    transferReservations: 0,
+    retentionDays: 7,
+    warningPercent: 80,
+    criticalPercent: 95,
+  };
+  const read = () => t.api.storage(storage.scope, t.life.signal);
+  for (const page of [
+    storage,
+    { ...storage, diskFree: 200, available: 30 },
+    { ...storage, diskFree: 15, available: 0 },
+  ]) {
+    t.send(page);
+    expect(await read()).toEqual(page);
+  }
+  for (const patch of [
+    { capacity: 0 },
+    { available: 30 },
+    { criticalPercent: 80 },
+    { criticalPercent: 101 },
+    { logical: 50 },
+    { physical: 59 },
+    { reserved: 0 },
+    { recoveryHeadroom: 0 },
+    { diskFree: 100 },
+    { epoch: key(43) },
+  ]) {
+    t.send({ ...storage, ...patch });
+    await refused(read());
+  }
+  expect(t.writes).toHaveLength(0);
+});
+
+it('only credits reclaimable exclusive bytes for observed, eligible, unreferenced captures', async () => {
+  const target = cap.target;
+  const eligible: Wire['Dependencies'] = {
+    ...pairedProject(),
+    reviewAt: 40,
+    days: 7,
+    eligible: true,
+    pinned: false,
+    active: 0,
+    modified: 0,
+    checkpoints: 0,
+    pending: false,
+    integrity: 'observed',
+    estimate: 11,
+    parts: [
+      { role: 'image', bytes: 80, present: true, shared: true },
+      { role: 'database', bytes: 11, present: true, shared: false },
+    ],
+  };
+  const held = { ...eligible, eligible: false, estimate: 0, active: 1, modified: 1 };
+  const wrong = [
+    { estimate: 91 },
+    { reviewAt: 51 },
+    { modified: 1 },
+    { active: 1 },
+    { pinned: true },
+    { checkpoints: 1 },
+    { pending: true },
+    { integrity: 'unknown' },
+    { parts: eligible.parts.map((p) => ({ ...p, present: false })) },
+    { eligible: false },
+    { scope: key(889) },
+    { epoch: key(888) },
+  ];
+  const t = setup();
+  await t.api.pair(code);
+  const read = () => t.api.dependencies(target, t.life.signal);
+  for (const page of [eligible, held]) {
+    t.send(page);
+    expect(await read()).toEqual(page);
+  }
+  for (const [index, patch] of wrong.entries()) {
+    if (!t.api.canSubmit()) {
+      t.send({
+        ...cap,
+        history: true,
+        nonces: Array.from({ length: 8 }, (_, n) => key(1000 + index * 8 + n)),
+      });
+      await t.api.renew([]);
+    }
+    t.send({ ...eligible, ...patch });
+    await refused(read());
+  }
+  expect(t.writes).toHaveLength(wrong.length + 2);
+  expect(new Set(t.writes).size).toBe(t.writes.length);
+});
