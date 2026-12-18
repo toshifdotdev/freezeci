@@ -2796,11 +2796,14 @@ it('rejects crossed intent fields and loses access when a list is revoked during
 });
 
 // Exercise the dispatch boundary with synthetic state attached only to the
-// current authenticated read. Stop at the first native proposal and check its
-// exact request without generating approval material or starting a workload.
+// authenticated session. Check request boundaries with a sentinel or sign a
+// real proposal with disposable keys. Never start a native workload.
 async function withStudy(
   run: (ctx: {
     port: Awaited<ReturnType<typeof openDispatch>>;
+    sign: (
+      intent: RequestFields,
+    ) => ReturnType<Awaited<ReturnType<typeof openDispatch>>['prepare']>;
     check: (intent: RequestFields, expected: object | string) => Promise<void>;
     environment: { copy: string; generation: number; revision: number };
     id: string;
@@ -2831,34 +2834,65 @@ async function withStudy(
     other = randomUUID();
   const environment = { copy, generation: 2, revision: 1 };
   let apply: (s: Session) => void = () => {};
+  const populate = (s: Session) => {
+    s.state.work.set(copy, {
+      ...environment,
+      mode: 'full',
+      owner: pin.session,
+      db: 'study-db',
+      diskBytes: 4096,
+      volumeStamp: sha('volume'),
+      sentinel: sha('sentinel'),
+      image: sha('image'),
+      capture: pick.capture,
+      manifest: input.manifest,
+      phase: 'running',
+      sealed: true,
+      result: 'complete',
+      verified: true,
+      verifiedAt: 123,
+    } as Parameters<typeof s.state.work.set>[1]);
+    for (const key of [id, other])
+      s.state.snapshots.set(key, {
+        id: key,
+        label: 'sample',
+        image: sha('image'),
+        created: 123,
+        bytes: 256,
+        omissions: [],
+        mode: 'full',
+        profile: 'checkout',
+        capture: pick.capture,
+        library: s.id,
+        manifest: input.manifest,
+        source: { ...environment, operation: pin.session, checkpoint: key === other ? id : null },
+      } as Parameters<typeof s.state.snapshots.set>[1]);
+    apply(s);
+  };
   const snapshot = ledger.projectSnapshot;
   const sample = vi.spyOn(ledger, 'projectSnapshot').mockImplementation((root, provider, project) =>
     snapshot(root, provider, (s) => {
-      s.state.work.set(copy, {
-        ...environment,
-        mode: 'full',
-        capture: pick.capture,
-        manifest: input.manifest,
-        phase: 'running',
-        sealed: true,
-        result: 'complete',
-        verified: true,
-        verifiedAt: 123,
-      } as Parameters<typeof s.state.work.set>[1]);
-      for (const key of [id, other])
-        s.state.snapshots.set(key, {
-          id: key,
-          mode: 'full',
-          profile: 'checkout',
-          capture: pick.capture,
-          library: s.id,
-          manifest: input.manifest,
-          source: { ...environment, operation: pin.session, checkpoint: key === other ? id : null },
-        } as Parameters<typeof s.state.snapshots.set>[1]);
-      apply(s);
+      populate(s);
       return project(s);
     }),
   );
+  const session = ledger.session;
+  const nativeSession = vi
+    .spyOn(ledger, 'session')
+    .mockImplementation((root, provider, write, fn, master, restore) =>
+      session(
+        root,
+        provider,
+        write,
+        (s) => {
+          populate(s);
+          return fn(s);
+        },
+        master,
+        restore,
+      ),
+    );
+  const propose = plans.proposeChange;
   const stopped = new Error('Reached proposal');
   const proposal = vi.spyOn(plans, 'proposeChange').mockRejectedValue(stopped);
   try {
@@ -2871,8 +2905,12 @@ async function withStudy(
       overlay: (next) => {
         apply = next;
       },
+      sign: (intent) => {
+        proposal.mockImplementation(propose);
+        return port.prepare({ ...pin, ...intent });
+      },
       check: async (intent, expected) => {
-        proposal.mockClear();
+        proposal.mockRejectedValue(stopped).mockClear();
         const result = port.prepare({ ...pin, ...intent });
         if (typeof expected === 'string') {
           await expect(result).rejects.toMatchObject({ reason: expected });
@@ -2886,6 +2924,7 @@ async function withStudy(
     });
   } finally {
     proposal.mockRestore();
+    nativeSession.mockRestore();
     sample.mockRestore();
     port.history?.close();
   }
@@ -2896,6 +2935,179 @@ type RequestFields = Omit<
   Parameters<Awaited<ReturnType<typeof openDispatch>>['prepare']>[0],
   'session' | 'subject' | 'sequence'
 >;
+it('separates application inspection, build retention and one-tab log disclosure in signed decisions', async () => {
+  await withStudy(async ({ sign, environment }) => {
+    for (const action of [
+      'app inspect',
+      'app files',
+      'app prepare',
+      'app logs',
+      'app preview',
+    ] as const) {
+      const { challenge, request } = await sign({ action, environment });
+      expect(challenge).toMatchObject({
+        operation: request.operation,
+        reference: request.reference,
+        effect: action,
+        native: expect.stringMatching(/^[a-f0-9]{64}$/),
+        recipient: action === 'app logs' ? 'requesting-paired-tab' : 'selected-local-library',
+        application: {
+          action,
+          request: {
+            command: action,
+            target: environment.copy,
+            ...(action === 'app preview' ? { browser: 'chromium' } : {}),
+          },
+          source: { ...environment, role: 'active', manifest: input.manifest },
+          destination: null,
+          disclosure: expect.stringContaining(
+            action === 'app logs' ? 'No daemon output' : 'No application document',
+          ),
+          impact: expect.stringContaining(
+            action === 'app prepare' ? 'separate replacement decision' : 'Read-only',
+          ),
+        },
+      });
+    }
+  });
+});
+it('distinguishes temporary run copies from disclosure of local observations', async () => {
+  await withStudy(async ({ sign, environment }) => {
+    for (const from of ['clean', 'captured'] as const) {
+      const { challenge, request } = await sign({ action: 'rerun', environment, from });
+      expect(challenge).toMatchObject({
+        recipient: 'new-local-working-copy',
+        run: {
+          request: { command: 'rerun', from, browser: 'chromium', target: environment.copy },
+          source: environment,
+          destination: { copy: request.operation, generation: 1 },
+          scope: expect.stringContaining('Edited rows excluded'),
+        },
+      });
+    }
+    const history = await sign({ action: 'finding list', environment });
+    expect(history.challenge).toMatchObject({
+      recipient: 'requesting-paired-tab',
+      run: {
+        historySeal: expect.stringMatching(/^[0-9a-f]{64}$/),
+        destination: null,
+        scope: expect.stringContaining('No raw IDs'),
+      },
+    });
+  });
+});
+it('separates checkpoint comparison, creation, duplication and same-copy replacement effects', async () => {
+  await withStudy(async ({ sign, environment, id, other }) => {
+    const created = await sign({
+      action: 'checkpoint create',
+      environment,
+      checkpoint: { label: 'before-edit' },
+    });
+    expect(created.challenge).toMatchObject({
+      recipient: 'selected-local-library',
+      checkpoint: { source: environment, request: { label: 'before-edit' }, destination: null },
+    });
+    const comparison = await sign({ action: 'checkpoint compare', checkpoint: { id, other } });
+    expect(comparison.challenge).toMatchObject({
+      recipient: 'requesting-paired-tab',
+      checkpoint: {
+        source: { id },
+        other: { id: other },
+        notice: expect.stringContaining('Never send row values'),
+      },
+    });
+    const duplicate = await sign({ action: 'env duplicate', environment, checkpoint: {} });
+    expect(duplicate.challenge).toMatchObject({
+      recipient: 'new-local-working-copy',
+      checkpoint: { destination: { copy: duplicate.request.operation, generation: 1 } },
+    });
+    const reset = await sign({
+      action: 'env reset',
+      environment,
+      checkpoint: { id, loss: 'safety' },
+    });
+    expect(reset.challenge).toMatchObject({
+      recipient: 'existing-local-working-copy',
+      checkpoint: {
+        source: environment,
+        other: { id },
+        effects: expect.stringContaining('safety checkpoint'),
+        destination: { copy: environment.copy, generation: environment.generation + 1 },
+      },
+    });
+  });
+});
+it('binds the requested page to a cursor digest without returning the raw continuation in the challenge', async () => {
+  await withStudy(async ({ sign, environment }) => {
+    const cursor = 'opaque-second-page';
+    const database = {
+      table: 'orders',
+      direction: 'asc' as const,
+      fields: ['status'],
+      limit: 1,
+      filter: null,
+      offset: 1,
+      cursor,
+    };
+    const { challenge } = await sign({ action: 'db query', environment, database });
+    expect(challenge).toMatchObject({
+      recipient: 'requesting-paired-tab',
+      database: {
+        ...environment,
+        fields: ['status'],
+        offset: 1,
+        continuation: sha(canonical(cursor)),
+      },
+    });
+    expect(JSON.stringify(challenge)).not.toContain(cursor);
+  });
+});
+it('withdraws a signed approval request when the working generation or observed history changes', async () => {
+  await withStudy(async ({ sign, environment, overlay, capture }) => {
+    const guard = vi.fn();
+    const inspection = await sign({ action: 'app inspect', environment });
+    const history = await sign({ action: 'finding list', environment });
+    overlay((s) => {
+      Object.assign(s.state.work.get(environment.copy)!, {
+        generation: environment.generation + 1,
+      });
+    });
+    await expect(inspection.claim(true, guard)).rejects.toMatchObject({ reason: 'unavailable' });
+    const first = experiments(true)[0]!;
+    overlay((s) => {
+      s.state.notes.set(first.id, { ...first, ...environment, capture });
+    });
+    await expect(history.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard).not.toHaveBeenCalled();
+  });
+});
+it('rejects missing, stale and inconsistent edit approval clocks without journaling a write', async () => {
+  await withStudy(async ({ sign, environment }) => {
+    const edit = { kind: 'update' as const, before: 1, after: 2 };
+    const ticket = await sign({ action: 'db edit', environment, edit });
+    expect(ticket.challenge).toMatchObject({
+      recipient: 'existing-local-working-copy',
+      mutation: {
+        ...environment,
+        action: 'db edit',
+        edit: { field: 'amount_cents', current: 1, proposed: 2, expectedRows: 1 },
+        window: expect.stringContaining('No automatic retry'),
+      },
+    });
+    for (const stamp of [
+      undefined,
+      { approved: 0, monotonic: performance.now() },
+      { approved: Date.now(), monotonic: Infinity },
+      { approved: Date.now(), monotonic: performance.now() - 61000 },
+      { approved: Date.now(), monotonic: performance.now() - 5000 },
+    ]) {
+      const guard = vi.fn();
+      await expect(ticket.claim(true, guard, stamp)).rejects.toMatchObject({ reason: 'expired' });
+      expect(guard).toHaveBeenCalledOnce();
+    }
+  });
+});
+
 it('keeps residual, pending and unhealthy generations separate and suppresses unsafe controls', async () => {
   await withStudy(async ({ port, environment, overlay }) => {
     const { revision } = await port.check();
