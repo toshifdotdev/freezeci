@@ -142,6 +142,11 @@ for (const source of lines) {
     counters.push(line);
   if (label === 'live' && /^M183 spans (?:checkout|reservation) p95-us(?: \d{1,8}){3}$/.test(line))
     counters.push(line);
+  if (
+    label === 'live' &&
+    /^M183 draft (?:checkout|reservation) update insert delete discard revoke unchanged$/.test(line)
+  )
+    counters.push(line);
   if (line.startsWith('M183 active ') && label !== 'live') continue;
   if (line.startsWith('M183 history ') && label !== 'live') continue;
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
@@ -390,6 +395,7 @@ try {
         {
           once(new RegExp('^M182 live ' + project + ' '));
           once(new RegExp('^M183 active ' + project + ' '));
+          once(new RegExp('^M183 draft ' + project + ' '));
           for (const entry of ['root', 'overview']) {
             const prefix = 'M183 cold ' + project + ' ' + entry + ' ';
             const values = counters.filter((line) => line.startsWith(prefix));

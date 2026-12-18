@@ -68,3 +68,73 @@ export async function inspectActiveCopy(
     await devtools.detach();
   }
 }
+
+// A separate installed session can prepare an edit, but the browser is
+// restricted to read traffic, pairing and revocation. Never submit a plan.
+export async function inspectDraft(page: Page, profile: 'checkout' | 'reservation') {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const rail = page.getByRole('navigation', { name: 'Local workspace' });
+  await rail.getByRole('button', { name: 'Environments', exact: true }).click();
+  await expect(page.locator('.copy-row')).toHaveCount(1);
+  await expect(page.locator('.copy-detail')).toContainText('Generation 1');
+  await button('Open workbench').click();
+  const bench = page.locator('.workbench');
+  await expect(bench.locator('.bench-context')).toContainText('Revision 0');
+  await bench.locator('.bench-bar > label select').selectOption('Database');
+  const db = bench.locator('.db-query');
+  const open = button('Temporary edit');
+  await open.click();
+  await expect(bench.locator('.bench-context select')).toBeDisabled();
+  await expect(db).toContainText(
+    profile === 'checkout' ? 'sales.orders.amount_cents' : 'warehouse.inventory.available',
+  );
+  const before = db.getByLabel('Expected value');
+  const next = db.getByLabel('New value');
+  const ack = db.getByRole('checkbox');
+  await before.fill('10');
+  await next.fill('10');
+  await expect(ack).toBeDisabled();
+  await next.fill('10001');
+  await expect(ack).toBeDisabled();
+  await next.fill('0');
+  await ack.check();
+  await expect(button('Request update approval')).toBeEnabled();
+  await button('Add debug row').click();
+  const key = db.getByLabel('Debug key');
+  await expect(ack).not.toBeChecked();
+  await expect(next).toHaveValue('');
+  await next.fill('10000');
+  await key.fill('2');
+  await expect(ack).toBeDisabled();
+  await key.fill('3');
+  await expect(db.locator('h4')).toContainText(
+    profile === 'checkout' ? 'Debug order 3' : 'SKU 1003',
+  );
+  await expect(db.locator('.edit-diff del')).toHaveText('Absent');
+  await ack.check();
+  await expect(button('Request insert approval')).toBeEnabled();
+  await key.fill('4');
+  await expect(ack).not.toBeChecked();
+  await expect(button('Request insert approval')).toBeDisabled();
+  await button('Delete debug row').click();
+  await expect(key).toHaveValue('');
+  await expect(before).toHaveValue('');
+  await key.fill('4');
+  await before.fill('5');
+  await expect(db.locator('.edit-diff ins')).toHaveText('Deleted');
+  await ack.check();
+  await expect(button('Request delete approval')).toBeEnabled();
+  await button('Discard draft and return to read').click();
+  await expect(open).toBeFocused();
+  await open.press('Enter');
+  await expect(before).toHaveValue('');
+  await expect(next).toHaveValue('');
+  await expect(ack).toBeDisabled();
+  await before.fill('25');
+  await next.fill('26');
+  await ack.check();
+  await button('End session').click();
+  await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
+  await expect(page.locator('.workspace')).toHaveCount(0);
+  await expect(page.locator('.edit-diff')).toHaveCount(0);
+}

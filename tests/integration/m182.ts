@@ -103,8 +103,9 @@ async function disposed(origin: string) {
   assert.equal(result, 'ECONNREFUSED');
 }
 type Probe = 'before' | 'after' | 'controlBefore' | 'controlAfter';
-type HistoryAccess = boolean | 'decline-restore';
+type HistoryAccess = boolean | 'decline-restore' | 'edit-draft';
 async function terminal(probe?: Probe, selection = id, history: HistoryAccess = false) {
+  if (history === 'edit-draft') assert(activeCopy);
   const command = [
     process.execPath,
     cli,
@@ -120,6 +121,7 @@ async function terminal(probe?: Probe, selection = id, history: HistoryAccess = 
       : history
         ? ['--project-history', '--machine-summary', '--organize']
         : []),
+    ...(history === 'edit-draft' ? ['--review-database', '--edit-database'] : []),
     ...(history === 'decline-restore' ? ['--working-copies', '--review-restore'] : []),
   ];
   assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
@@ -607,6 +609,20 @@ async function exerciseInstalled() {
       const foreign: string[] = [];
       await context.route('**/*', async (route) => {
         const u = new URL(route.request().url());
+        if (history === 'edit-draft') {
+          const method = route.request().method();
+          if (!(
+            method === 'GET' ||
+            (method === 'DELETE' && u.pathname === '/local/v1/session') ||
+            (method === 'POST' &&
+              (u.pathname === '/local/v1/session/exchange' ||
+                u.pathname === '/local/v1/investigations/search'))
+          )) {
+            foreign.push('draft-mutation');
+            await route.abort();
+            return;
+          }
+        }
         if (u.origin !== t.origin || u.search || u.hash) {
           foreign.push('origin');
           await route.abort();
@@ -619,7 +635,7 @@ async function exerciseInstalled() {
       page.on('pageerror', () => foreign.push('script'));
       page.on('websocket', () => foreign.push('socket'));
       const measure =
-        history && activeCopy
+        history === true && activeCopy
           ? (await import('./m183-cold.ts')).coldEntry(page, t.origin, entry)
           : undefined;
       const documentResponse = await page.goto(t.origin + entry);
@@ -712,6 +728,18 @@ async function exerciseInstalled() {
     assert.deepEqual(await lib.operations(), prior);
     assert.deepEqual(await reads.list(), priorDispatch);
     assert.deepEqual(await lib.list(), baseline);
+    const draft = await open(undefined, id, 'edit-draft');
+    try {
+      const { inspectDraft } = await import('./m183-active.ts');
+      await inspectDraft(draft.page, profile);
+    } finally {
+      await draft.close();
+    }
+    assert.deepEqual(unwrap(await sdk.environments.list()), before);
+    assert.deepEqual(await lib.operations(), prior);
+    assert.deepEqual(await reads.list(), priorDispatch);
+    assert.deepEqual(await lib.list(), baseline);
+    console.log('M183 draft', profile, 'update insert delete discard revoke unchanged');
     return;
   }
   console.log('M182 phase live-scope');
