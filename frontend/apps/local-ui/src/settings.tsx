@@ -125,6 +125,7 @@ export function Settings({
   blocked: boolean;
 }) {
   const [selected, choose] = useState<Topic>('General');
+  const [expanded, expand] = useState(false);
   const [term, type] = useState('');
   const query = term.trim().toLowerCase();
   const results = sections.filter((parts) => parts.join(' ').toLowerCase().includes(query));
@@ -147,8 +148,9 @@ export function Settings({
       jumpToHeading.current = false;
       heading.current?.focus();
     }
-  }, [current, term, selected]);
+  }, [current, term, selected, expanded]);
   const select = (topic: Topic) => {
+    expand(false);
     if (!term && topic === selected) {
       heading.current?.focus();
       return;
@@ -168,23 +170,42 @@ export function Settings({
             autoComplete="off"
             value={term}
             maxLength={80}
-            onChange={(event) => type(event.currentTarget.value)}
+            onChange={(event) => {
+              expand(false);
+              type(event.currentTarget.value);
+            }}
           />
         </label>
       </div>
       <div className="settings-grid">
-        <nav ref={navigation} aria-label="Settings sections">
-          {results.map(([title]) => (
+        <div className="settings-categories" data-expanded={expanded}>
+          {results.length > 1 && (
             <button
               type="button"
-              key={title}
-              aria-current={entry?.[0] === title ? 'true' : undefined}
-              onClick={() => select(title)}
+              className="settings-all"
+              aria-controls="settings-sections"
+              aria-expanded={expanded}
+              onClick={() => expand(!expanded)}
             >
-              {title}
+              {expanded ? 'Collapse' : 'All ' + results.length + ' sections'}
             </button>
-          ))}
-        </nav>
+          )}
+          <nav id="settings-sections" ref={navigation} aria-label="Settings sections">
+            {results.map(([title]) => (
+              <button
+                type="button"
+                key={title}
+                data-divider={
+                  !query && ['Workbench', 'Performance', 'Privacy', 'About'].includes(title)
+                }
+                aria-current={entry?.[0] === title ? 'true' : undefined}
+                onClick={() => select(title)}
+              >
+                {title}
+              </button>
+            ))}
+          </nav>
+        </div>
         {entry ? (
           <div>
             <h2 ref={heading} tabIndex={-1}>

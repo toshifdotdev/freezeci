@@ -43,7 +43,7 @@ export async function inspectActiveCopy(
     await expect(bench.locator('.bench-context')).toContainText('Revision 0');
     await click('Lock copy');
     await expect(bench.locator('.bench-context select')).toBeDisabled();
-    await bench.locator('.bench-bar > label select').selectOption('Database');
+    await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Database');
     await expect(page).toHaveURL(origin + '/database/');
     await expect(bench).toContainText('Database access was not enabled in this terminal.');
     await expect(bench).toContainText(
@@ -80,7 +80,7 @@ export async function inspectDraft(page: Page, profile: 'checkout' | 'reservatio
   await button('Open workbench').click();
   const bench = page.locator('.workbench');
   await expect(bench.locator('.bench-context')).toContainText('Revision 0');
-  await bench.locator('.bench-bar > label select').selectOption('Database');
+  await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Database');
   const db = bench.locator('.db-query');
   const open = button('Temporary edit');
   await open.click();

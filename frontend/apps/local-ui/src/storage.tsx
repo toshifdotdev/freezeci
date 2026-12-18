@@ -203,6 +203,7 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
   const rows = entries(u);
   const [selected, select] = useState(0);
   const row = rows[selected]!;
+  const share = u.physical ? ((100 * row[1]) / u.physical).toFixed(2) + '%' : undefined;
   const categories = (
     <div className="usage-categories" role="group" aria-label="Storage categories">
       {rows.map(([title, value], index) => (
@@ -215,8 +216,15 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
           onClick={() => select(index)}
         >
           <span aria-hidden="true">{map ? index + 1 : null}</span>
-          {title}
-          {index === selected && <span aria-hidden="true">✓</span>}
+          <span>
+            {title}
+            {index === selected && (
+              <>
+                <span aria-hidden="true"> ✓</span>
+                {share && <small className="usage-share">{share} of stored bytes</small>}
+              </>
+            )}
+          </span>
           <strong>{bytes(value)}</strong>
         </button>
       ))}
@@ -296,7 +304,7 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
         <h2>{row[0]}</h2>
         <p className="usage-figure">{row[1].toLocaleString('en')} B</p>
         <p>
-          {u.physical ? ((100 * row[1]) / u.physical).toFixed(2) + '% of stored bytes. ' : ''}
+          {share ? share + ' of stored bytes. ' : ''}
           {row[2]}
         </p>
         <h3>Whole library</h3>
@@ -683,10 +691,7 @@ export function Storage({
               </button>
             ))}
           </div>
-          <p>
-            Whole library · {observed(data.checkedAt)} · Refresh reads the local host. Cleanup is
-            manual.
-          </p>
+          <p>Whole library · {observed(data.checkedAt)} · Manual cleanup only.</p>
           {tab === 'Overview' && (
             <>
               <div className="record-line">

@@ -66,6 +66,9 @@ async function workbench(page: Page, primary: boolean) {
     const adjusted = await width();
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(bench.locator('.bench-switch')).toBeVisible();
+    await expect(bench.locator('.bench-copy-label')).toBeVisible();
+    await expect(bench.locator('.bench-saved')).toBeHidden();
+    await expect(bench.getByRole('combobox', { name: 'Layout', exact: true })).toHaveCount(0);
     await page.setViewportSize({ width: 1440, height: 900 });
     await expect(divider).toBeVisible();
     // Ratio retention is rounded to a whole percentage point.
@@ -89,7 +92,6 @@ async function workbench(page: Page, primary: boolean) {
     await half.press('Space');
     await expect(half).toHaveAttribute('aria-pressed', 'true');
     await arrange.getByLabel('First panel').selectOption('events');
-    await arrange.locator('summary').press('Enter');
     const template = bench.locator('.bench-saved');
     await template.locator('summary').press('Enter');
     await button(template, 'Save template').press('Enter');
@@ -108,7 +110,7 @@ async function workbench(page: Page, primary: boolean) {
 async function database(page: Page, primary: boolean) {
   const db = page.locator('.db-query');
   if (!primary) {
-    await page.locator('.bench-arrange summary').press('Enter');
+    await page.locator('.bench-arrange > summary').press('Enter');
     await expect(page.locator('.bench-switch select')).toHaveValue('database');
     const edit = button(db, 'Temporary edit');
     await edit.press('Enter');
@@ -212,6 +214,8 @@ async function logs(page: Page, primary: boolean) {
       'Playwright trace excluded by policy.',
     );
     await expect(details).toContainText('Reason · policy');
+    await viewer.getByRole('button', { name: /^Event \d+ details/ }).press('Enter');
+    await expect(details.getByRole('heading', { name: 'Event details' })).toBeFocused();
     await button(viewer, 'Live').press('Enter');
     await button(viewer, 'Pause follow').press('Enter');
     await expect(viewer).toContainText('Selection paused');
@@ -290,6 +294,9 @@ async function storage(page: Page, primary: boolean) {
     );
     await expect(detail.getByRole('heading', { name: 'Whole library' })).toBeVisible();
     await expect(detail.locator('.usage-figure')).toHaveText('9,437,184 B');
+    await expect(desk.locator('.usage-line[aria-pressed=true] .usage-share')).toHaveText(
+      '1.49% of stored bytes',
+    );
     await button(desk, 'Limits and location').press('Enter');
     const preview = desk.locator('.usage-policy');
     await preview.locator('summary').press('Enter');
@@ -335,8 +342,15 @@ async function diagnostic(page: Page, primary: boolean) {
     await button(desk, 'Clear check history').press('Enter');
     await expect(desk).toContainText('Check history cleared');
     await button(desk, 'Health').press('Enter');
+    await expect(button(desk, 'Open environments')).toBeVisible();
     await desk.getByRole('button', { name: /Library disk/ }).press('Enter');
-    await expect(desk.locator('aside')).toContainText('12,384 MiB free');
+    const disk = desk.getByRole('button', { name: /Library disk/ });
+    await expect(disk).toContainText('12,384 MiB free');
+    await expect(disk).toHaveAccessibleDescription(/Allow at least 512 MiB free/);
+    const note = desk.locator('.health-note');
+    await expect(note).toBeVisible();
+    await expect(note).toContainText('Allow at least 512 MiB free');
+    await expect(button(note, 'Open storage')).toBeVisible();
     await button(desk, 'Compatibility').press('Enter');
     await expect(desk).toContainText('PostgreSQL 17');
   }
@@ -369,6 +383,13 @@ async function settings(page: Page, primary: boolean) {
     await button(sections, 'Appearance').press('Enter');
     await expect(index.locator('dl')).toContainText('Compact');
   } else {
+    const all = button(index, 'All 15 sections');
+    await expect(all).toBeVisible();
+    await all.press('Space');
+    await expect(sections.getByRole('button')).toHaveCount(15);
+    await expect(button(index, 'Collapse')).toHaveAttribute('aria-expanded', 'true');
+    await button(index, 'Collapse').press('Enter');
+    await expect(all).toHaveAttribute('aria-expanded', 'false');
     const search = index.getByRole('searchbox', { name: 'Search settings' });
     await search.fill('missing setting');
     await expect(index.getByRole('status')).toHaveText('No matching settings.');

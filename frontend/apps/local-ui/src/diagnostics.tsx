@@ -203,6 +203,11 @@ export function Diagnostics({
       row.state === 'started',
   );
   const active = items.find((item) => item.title === selected) ?? items[0];
+  const nextStep = active && api.menu().some((item) => item.id === active.open) && (
+    <Button className="quiet-action" isDisabled={blocked} onPress={() => go(active.open)}>
+      Open {active.open === 'activity' ? 'operations' : active.open}
+    </Button>
+  );
   const refresh = () => {
     heading.current?.focus();
     list(undefined);
@@ -306,6 +311,7 @@ export function Diagnostics({
                       className="run-row"
                       type="button"
                       aria-pressed={active === row}
+                      aria-describedby={active === row ? 'selected-check-guidance' : undefined}
                       onClick={() => choose(row.title)}
                     >
                       <span>
@@ -317,11 +323,10 @@ export function Diagnostics({
                       <strong>{row.result}</strong>
                     </button>
                     {active === row && (
-                      <p className="health-note">
-                        {row.title === 'Docker and browser'
-                          ? 'Quick checks skip Docker and Chromium. Use a restore or application plan for preflight.'
-                          : 'See the check details and next action below.'}
-                      </p>
+                      <div className="health-note">
+                        <p id="selected-check-guidance">{active.detail}</p>
+                        {nextStep}
+                      </div>
                     )}
                   </div>
                 ))}
@@ -330,19 +335,11 @@ export function Diagnostics({
                   --machine-summary for disk and copy counts.
                 </p>
               </div>
-              <aside aria-live="polite">
+              <aside className="health-detail" aria-live="polite">
                 <h2>{active.title}</h2>
                 <strong>{active.result}</strong>
                 <p>{active.detail}</p>
-                {api.menu().some((item) => item.id === active.open) && (
-                  <Button
-                    className="quiet-action"
-                    isDisabled={blocked}
-                    onPress={() => go(active.open)}
-                  >
-                    Open {active.open === 'activity' ? 'operations' : active.open}
-                  </Button>
-                )}
+                {nextStep}
               </aside>
             </div>
           ) : tab === 'Check history' ? (

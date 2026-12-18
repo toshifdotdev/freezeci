@@ -332,7 +332,7 @@ function ToolPanel({
         <>
           <div className="record-line bench-test">
             <code>{attempt.test}</code>
-            <strong data-fail={attempt.status === 'failed'}>{attempt.status}</strong>
+            <strong data-fail={attempt.status === 'failed'}>Assertion · {attempt.assertion}</strong>
           </div>
           <dl className="bench-delta">
             <div>
@@ -344,7 +344,6 @@ function ToolPanel({
               <dd>{attempt.status}</dd>
             </div>
           </dl>
-          <p>Assertion · {attempt.assertion}</p>
           <div className="bench-foot">
             <Glyph name="clock" />
             Detected at {time(attempt.timing.detectedAt)} UTC
@@ -665,6 +664,93 @@ function Layout({
     pick((next === 'Custom' ? custom : presets[next])[0]);
     focus(false);
   }
+  const panelSelector = (
+    <label className="bench-switch">
+      Panel{' '}
+      <select
+        disabled={editingCopy}
+        value={chosen}
+        onChange={(e) => choose(e.currentTarget.value as Tool)}
+      >
+        {Object.entries(tools).map(([id, label]) => (
+          <option key={id} value={id}>
+            {label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+  const layoutSelector = (
+    <label>
+      Layout{' '}
+      <select
+        disabled={editingCopy}
+        value={preset}
+        onChange={(e) => layout(e.currentTarget.value as Layout)}
+      >
+        {[...Object.keys(presets), 'Custom'].map((name) => (
+          <option key={name}>{name}</option>
+        ))}
+      </select>
+    </label>
+  );
+  const savedControls = (
+    <>
+      {' '}
+      <details className="bench-template bench-saved">
+        <summary>Layout template</summary>
+        <p>
+          One template for this paired tab. Only panels, proportions and panel shortcuts are saved.
+          No selection or evidence.
+        </p>
+        <label>
+          <input
+            type="checkbox"
+            checked={keys}
+            disabled={editingCopy}
+            onChange={(e) => shortcuts(e.currentTarget.checked)}
+          />
+          Switch panels with Alt + Shift + 1–8
+        </label>
+        <p aria-live="polite">
+          {template
+            ? tools[template.panels[0]] +
+              ' / ' +
+              tools[template.panels[1]] +
+              ' · ' +
+              template.share +
+              '%'
+            : 'No template saved.'}
+        </p>
+        <button type="button" disabled={editingCopy} onClick={save}>
+          {template ? 'Replace template' : 'Save template'}
+        </button>
+        <button type="button" disabled={!template || editingCopy} onClick={restore}>
+          Apply template
+        </button>
+        <button
+          type="button"
+          disabled={!template || editingCopy}
+          onClick={() => saveTemplate(undefined)}
+        >
+          Forget template
+        </button>
+      </details>
+      <button
+        type="button"
+        disabled={editingCopy}
+        onClick={() => {
+          resize(initialWidth);
+          setCustom(['failure', 'copy']);
+          layout('Debugging');
+          show(true);
+          reset((n) => n + 1);
+        }}
+      >
+        Reset layout
+      </button>
+    </>
+  );
   return (
     <div
       ref={boundary}
@@ -700,18 +786,7 @@ function Layout({
       }}
     >
       <div className="bench-bar">
-        <label>
-          Layout{' '}
-          <select
-            disabled={editingCopy}
-            value={preset}
-            onChange={(e) => layout(e.currentTarget.value as Layout)}
-          >
-            {[...Object.keys(presets), 'Custom'].map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-        </label>
+        {narrow ? panelSelector : layoutSelector}
         {!narrow && (
           <>
             <button
@@ -759,6 +834,7 @@ function Layout({
           }}
         >
           <summary>Arrange panels</summary>
+          {narrow && layoutSelector}
           {([0, 1] as const).map((side) => (
             <label key={side}>
               {side ? 'Second panel' : 'First panel'}
@@ -797,59 +873,9 @@ function Layout({
             ))}
           </div>
           {narrow && <p>Showing one panel. The split applies when there is room for both.</p>}
+          {narrow && savedControls}
         </details>
-        <details className="bench-template bench-saved">
-          <summary>Layout template</summary>
-          <p>
-            One template for this paired tab. Only panels, proportions and panel shortcuts are
-            saved. No selection or evidence.
-          </p>
-          <label>
-            <input
-              type="checkbox"
-              checked={keys}
-              disabled={editingCopy}
-              onChange={(e) => shortcuts(e.currentTarget.checked)}
-            />
-            Switch panels with Alt + Shift + 1–8
-          </label>
-          <p aria-live="polite">
-            {template
-              ? tools[template.panels[0]] +
-                ' / ' +
-                tools[template.panels[1]] +
-                ' · ' +
-                template.share +
-                '%'
-              : 'No template saved.'}
-          </p>
-          <button type="button" disabled={editingCopy} onClick={save}>
-            {template ? 'Replace template' : 'Save template'}
-          </button>
-          <button type="button" disabled={!template || editingCopy} onClick={restore}>
-            Apply template
-          </button>
-          <button
-            type="button"
-            disabled={!template || editingCopy}
-            onClick={() => saveTemplate(undefined)}
-          >
-            Forget template
-          </button>
-        </details>
-        <button
-          type="button"
-          disabled={editingCopy}
-          onClick={() => {
-            resize(initialWidth);
-            setCustom(['failure', 'copy']);
-            layout('Debugging');
-            show(true);
-            reset((n) => n + 1);
-          }}
-        >
-          Reset layout
-        </button>
+        {!narrow && savedControls}
       </div>
       <div className="bench-body" data-rail={rail && !narrow}>
         {rail && !narrow ? (
@@ -879,22 +905,9 @@ function Layout({
               </button>
             ))}
           </div>
-        ) : (
-          <label className="bench-switch">
-            Panel{' '}
-            <select
-              disabled={editingCopy}
-              value={chosen}
-              onChange={(e) => choose(e.currentTarget.value as Tool)}
-            >
-              {Object.entries(tools).map(([id, label]) => (
-                <option key={id} value={id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        ) : !narrow ? (
+          panelSelector
+        ) : null}
         <div className="bench-area">
           {solo ? (
             <ToolPanel {...context} tool={chosen} />
@@ -1095,7 +1108,9 @@ export function Workbench({
             </span>
             <span>{data.attempt.pinned ? 'Capture pinned' : 'Capture not pinned'}</span>
             <label>
-              <span className="bench-copy-label">Working copy</span>
+              <span className="bench-copy-label">
+                Working copy <span className="bench-recorded">· last recorded</span>
+              </span>
               <select
                 aria-label="Working copy"
                 disabled={pinned || editingCopy || blocked}

@@ -1493,18 +1493,21 @@ async function historyRoute(browser: Browser) {
     await click('Unlock copy');
     await expect(page.locator('.bench-context select')).toBeEnabled();
     const arrange = page.locator('.bench-arrange');
-    await arrange.locator('summary').click();
+    const options = arrange.locator(':scope > summary');
+    const presets = page.getByRole('combobox', { name: 'Layout', exact: true });
+    await expect(presets).toHaveCount(0);
+    await options.click();
     await arrange.getByLabel('First panel').selectOption('copy');
     await expect(arrange.getByLabel('Second panel')).toHaveValue('failure');
     await arrange.getByRole('button', { name: '35 / 65' }).click();
-    await arrange.locator('summary').click();
     const selector = page.locator('.bench-context select');
     await selector.selectOption('');
-    await expect(page.locator('.bench-bar > label select')).toHaveValue('Custom');
+    await expect(presets).toHaveValue('Custom');
     await selector.selectOption({ index: 1 });
-    await expect(page.locator('.bench-bar > label select')).toHaveValue('Custom');
+    await expect(presets).toHaveValue('Custom');
     await expect(page.locator('.bench-context')).toContainText('Revision 1');
-    await page.locator('.bench-bar > label select').selectOption('Database');
+    await presets.selectOption('Database');
+    await options.click();
     const sections = page.getByRole('navigation', { name: 'Investigation tools' });
     await sections.getByRole('button', { name: 'Logs and traces' }).click();
     await expect(sections.getByRole('button', { name: 'Logs and traces' })).toHaveAttribute(
@@ -1521,7 +1524,8 @@ async function historyRoute(browser: Browser) {
     await click('Pause follow');
     await expect(page.getByRole('button', { name: 'Resume follow' })).toBeVisible();
     await sections.getByRole('button', { name: 'Workbench' }).click();
-    await expect(page.locator('.bench-bar > label select')).toHaveValue('Database');
+    await options.click();
+    await expect(presets).toHaveValue('Database');
     assert.equal(page.url(), host.origin + '/database/');
     const layout = page.locator('.bench-saved');
     await layout.locator('summary').click();

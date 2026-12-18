@@ -4134,8 +4134,13 @@
   outline-offset: -3px;
   outline-color: var(--key-focus);
 }
+.workspace .environments .copy-name svg {
+  color: var(--ice);
+}
 .workspace .environments .copy-name strong {
-  display: block;
+  display: flex;
+  gap: 0.5em;
+  align-items: center;
   font-size: 1.1em;
   color: var(--text);
   margin-bottom: 0.2em;
@@ -4818,6 +4823,10 @@
   border: 1px solid var(--edge);
   font-variant-numeric: tabular-nums;
 }
+.workspace .bench-context .bench-recorded {
+  font-weight: 400;
+  color: var(--quiet);
+}
 .workspace .bench-context span {
   color: var(--secondary);
 }
@@ -5432,6 +5441,17 @@
   padding-block: 0.8em;
   font-size: 0.875em;
 }
+.workspace .log-toolbar .log-jump {
+  display: none;
+}
+@container (width < 62rem) {
+  .workspace .log-toolbar .log-jump {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ice);
+    padding-inline: 0.5em;
+  }
+}
 .workspace .log-toolbar > span {
   margin-inline-start: auto;
   color: var(--secondary);
@@ -5787,6 +5807,31 @@
   }
 }
 @container (min-width: 54rem) {
+  .workspace .run-split .run-path {
+    margin: 0.8em 0;
+    padding: 0;
+  }
+  .workspace .run-split .run-path li {
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 0.15em 0.7em;
+    padding-block-end: 0.85em;
+  }
+  .workspace .run-split .run-path strong {
+    text-align: end;
+  }
+  .workspace .run-split .run-path small {
+    grid-column: 1/-1;
+  }
+  .workspace .run-split aside .bench-delta {
+    margin: 0.65em 0;
+  }
+  .workspace .run-split aside .bench-delta div {
+    padding: 0.42em 0.8em;
+  }
+  .workspace .run-split aside p {
+    margin: 0.6em 0;
+  }
   .workspace .run-split {
     display: grid;
     grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr);
@@ -6153,6 +6198,13 @@
   text-align: left;
   font-size: 0.915em;
 }
+.workspace .usage-share {
+  display: block;
+  color: var(--secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9em;
+  margin-block-start: 0.25em;
+}
 .workspace .usage-line > :last-child {
   margin-inline-start: auto;
 }
@@ -6410,7 +6462,20 @@
   margin-block: 1em;
   padding-block-start: 1em;
 }
+.workspace .settings-all {
+  display: none;
+}
+.workspace .settings-categories {
+  min-width: 0;
+}
 @container (min-width:50rem) {
+  .workspace .settings-grid nav button[data-divider='true'] {
+    border-top: 1px solid var(--edge);
+    margin-top: 0.35em;
+    padding-top: 0.9em;
+    border-start-start-radius: 0;
+    border-start-end-radius: 0;
+  }
   .workspace .settings-grid {
     grid-template-columns: 14rem minmax(0, 1fr);
   }
@@ -6662,6 +6727,30 @@
   .workspace .bench-bar label {
     gap: 0.4em;
   }
+  .workspace .bench-bar .bench-switch {
+    flex: 1 1 10em;
+    padding: 0;
+    font-size: 1em;
+  }
+  .workspace .bench-bar .bench-switch select {
+    flex: 1;
+    min-width: min(7.7em, 100%);
+  }
+  .workspace .bench-bar .bench-arrange > summary {
+    padding-inline: 0.12em;
+  }
+  .workspace .bench-tool {
+    padding-block: 0.7em;
+  }
+  .workspace .bench-tool .record-line {
+    margin-block-end: 0.45em;
+  }
+  .workspace .bench-tool .bench-delta div {
+    padding: 0.55em 0.7em;
+  }
+  .workspace .bench-tool .bench-delta dt {
+    flex-basis: 5em;
+  }
   .workspace .bench-template summary {
     min-block-size: 2.5rem;
     align-content: center;
@@ -6675,7 +6764,7 @@
 }
 @container bench (width < 25em) {
   .workspace .bench-copy-label {
-    display: none;
+    font-weight: 550;
   }
   .workspace .bench-context label {
     flex-basis: 100%;
@@ -6697,6 +6786,12 @@
   .workspace :is(.storage-desk, .diagnostic-desk, .log-book) > .fact-format button {
     min-height: 2.5rem;
   }
+  .workspace .diagnostic-desk .health-detail {
+    display: none;
+  }
+  .workspace .diagnostic-desk .health-note p {
+    margin: 0 0 0.25em;
+  }
   .workspace .diagnostic-desk .health-note {
     display: block;
     margin: 0;
@@ -6705,17 +6800,54 @@
   }
 }
 @container (width < 50rem) {
+  .workspace .settings-categories {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.6em;
+    align-items: center;
+    padding-block: 0.45em;
+    border-block-end: 1px solid var(--edge);
+  }
   .workspace .settings-grid nav {
-    flex-wrap: nowrap;
-    min-width: 0;
+    grid-area: 1/1;
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: 100%;
     overflow-x: auto;
-    padding: 0.55em 0.25em;
-    scroll-padding-inline: 0.5em;
+    scroll-snap-type: x mandatory;
     scrollbar-width: thin;
+    padding: 0.2em 0;
+    gap: 0;
+    border: 0;
   }
   .workspace .settings-grid nav button {
-    flex: none;
     min-height: 2.5rem;
+    scroll-snap-align: start;
+    padding-inline: 0.6em;
+    text-align: center;
+  }
+  .workspace .settings-grid nav button:focus-visible {
+    outline-offset: -3px;
+  }
+  .workspace .settings-all {
+    display: block;
+    grid-area: 1/2;
+    color: var(--ice);
+    min-height: 2.5rem;
+    padding-inline: 0.65em;
+    border-inline-start: 1px solid var(--edge);
+    font-size: 0.9em;
+    font-weight: 560;
+  }
+  .workspace .settings-categories[data-expanded='true'] nav {
+    grid-area: 2/1/3/-1;
+    grid-auto-flow: row;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9em), 1fr));
+    gap: 0.35em;
+    scroll-snap-type: none;
+  }
+  .workspace .settings-categories[data-expanded='true'] nav button {
+    text-align: start;
   }
   .workspace .settings-grid nav button[aria-current='true'] {
     box-shadow: inset 0 -2px var(--accent);
@@ -6725,6 +6857,16 @@
   }
 }
 
+@container (28rem <= width < 42rem) {
+  .workspace .settings-grid nav {
+    grid-auto-columns: 50%;
+  }
+}
+@container (42rem <= width < 50rem) {
+  .workspace .settings-grid nav {
+    grid-auto-columns: 33.3333%;
+  }
+}
 .workspace .copy-symbol {
   display: inline-block;
   flex: none;
@@ -6839,8 +6981,35 @@
   .workspace .run-desk .run-tools .fact-format button {
     padding-inline: 0.25em;
   }
-  .workspace .diagnostic-desk > .fact-format,
+  .workspace .diagnostic-desk > .fact-format {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0 0.3em;
+  }
+  .workspace .diagnostic-desk > .fact-format button {
+    grid-column: span 2;
+    padding: 0.25em 0;
+    overflow-wrap: anywhere;
+  }
+  .workspace .diagnostic-desk > .fact-format button:nth-last-child(-n + 2) {
+    grid-column: span 3;
+  }
   .workspace .storage-desk > .fact-format {
     gap: 0 0.8em;
+  }
+  .workspace .log-book > .fact-format {
+    padding-block-start: 0;
+    justify-content: space-between;
+    gap: 0 0.35em;
+  }
+  .workspace .log-book > .fact-format button {
+    font-size: 0.84em;
+  }
+  .workspace .log-book .log-toolbar {
+    gap: 0.35em 0.55em;
+    padding-block: 0.5em;
+  }
+  .workspace .log-book .log-body {
+    margin-top: 0.4em;
   }
 }

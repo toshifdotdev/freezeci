@@ -686,7 +686,7 @@ function Copies({
               Cards
             </button>
             <button type="button" aria-pressed={split} onClick={() => show(current, true)}>
-              <Glyph name="rail" /> Inspect
+              <Glyph name="rail" /> Inspect {name(current)}
             </button>
           </div>
         )}
@@ -747,6 +747,7 @@ function Copies({
               >
                 <span className="copy-name">
                   <strong>
+                    <Glyph name={item.mode === 'full' ? 'environments' : 'storage'} />
                     <span className="sr-only">Inspect </span>
                     {name(item)}
                   </strong>

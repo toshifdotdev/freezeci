@@ -98,7 +98,15 @@ export async function startView(page: Page, surface: Surface) {
     await open('Workbench');
     await page.locator('.bench-context select').selectOption({ index: 1 });
     if (surface === 'database') {
-      await page.locator('.bench-bar > label select').selectOption('Database');
+      const stacked = page.viewportSize()!.width <= 768;
+      const arrange = page.locator('.bench-arrange > summary');
+      if (stacked) await arrange.press('Enter');
+      await page.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Database');
+      if (stacked) {
+        await arrange.press('Enter');
+        await page.keyboard.press('Control+Home');
+        await arrange.blur();
+      }
       await page.locator('.db-studio').waitFor();
     } else if (surface === 'logs' || surface === 'runner') {
       await page
@@ -138,9 +146,9 @@ export async function interact(page: Page, surface: Surface, primary: boolean) {
       case 'copies':
         return primary ? page.locator('.copy-row').first() : button('Cards');
       case 'workbench':
-        return primary ? button('Lock copy') : page.locator('.bench-arrange summary');
+        return primary ? button('Lock copy') : page.locator('.bench-arrange > summary');
       case 'database':
-        return primary ? button('Lock copy') : page.locator('.bench-arrange summary');
+        return primary ? button('Lock copy') : page.locator('.bench-arrange > summary');
       case 'logs':
         return button(primary ? 'Timeline' : 'Trace');
       case 'runner':

@@ -203,6 +203,7 @@ function Stream({
   const [anchor, hold] = useState<string[]>();
   const [finished, stop] = useState(false);
   const searchBox = useRef<HTMLInputElement>(null);
+  const eventHeading = useRef<HTMLHeadingElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const entries = collect(inputs, channel);
   const traces =
@@ -356,6 +357,11 @@ function Stream({
             />
           </label>
         </details>
+        {current && (
+          <button className="log-jump" type="button" onClick={() => eventHeading.current?.focus()}>
+            Event {matches.indexOf(current) + 1} details ↓
+          </button>
+        )}
         <span role="status">
           {matches.length} of {entries.length}
         </span>
@@ -469,7 +475,9 @@ function Stream({
           </div>
           <aside>
             <div className="db-title">
-              <h3>Event details</h3>
+              <h3 ref={eventHeading} tabIndex={-1}>
+                Event details
+              </h3>
               <span>
                 {matches.indexOf(current) + 1} / {matches.length}
               </span>
