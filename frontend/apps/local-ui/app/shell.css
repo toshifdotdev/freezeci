@@ -3153,7 +3153,6 @@
   display: none;
 }
 @media (max-width: 48rem) {
-  /* Keep the mark and session exit in the navigation row on small screens. */
   .paired .frame:has(.workspace .rail[data-disclosure='true']) .topline {
     display: none;
   }
