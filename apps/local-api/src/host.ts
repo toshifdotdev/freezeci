@@ -57,7 +57,20 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
   app.disable('query parser');
   app.enable('strict routing');
   app.enable('case sensitive routing');
-  const routing = new WeakMap<IncomingMessage, { name: Route; id: string }>();
+  const routing = new WeakMap<
+    IncomingMessage,
+    { name: Route; id: string; arrival: number; timingWindow: symbol | undefined }
+  >();
+  // Foreground diagnostics only. Retain one numeric sample and never a request identifier.
+  let timingWindow: symbol | undefined;
+  let last: number[] = [];
+  function record(key: symbol, total: number, activity: number, scope: number, projection: number) {
+    if (key !== timingWindow) return;
+    last = [
+      last[0]! + 1,
+      ...[total, activity, scope, projection].map((ms) => Math.ceil(ms * 1000)),
+    ];
+  }
   let origin = '',
     stopping = false;
   for (const [name, method, path] of endpoints) {
@@ -71,7 +84,19 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
         privacy(res, headers.request);
         const m = await message(req, name, headers);
         if (stopping || res.destroyed) deny(503, 'shutdown');
-        await handle(api, auth, build, res, name, choice.id, m);
+        const key = choice.timingWindow;
+        await handle(
+          api,
+          auth,
+          build,
+          res,
+          name,
+          choice.id,
+          m,
+          name === 'overview' && key
+            ? { arrival: choice.arrival, record: record.bind(null, key) }
+            : undefined,
+        );
       } catch (error) {
         problem(res, error);
       }
@@ -102,12 +127,13 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
       requireHostHeader: true,
     },
     (req, res) => {
+      const arrival = timingWindow ? performance.now() : 0;
       try {
         privacy(res);
         if (stopping || !origin) deny(503, 'shutdown');
         const choice = boundary(req, origin);
         if (!choice) return serve(assets, pairingPage(req.url!) ? '/' : req.url!, res);
-        routing.set(req, choice);
+        routing.set(req, { ...choice, arrival, timingWindow });
         app(req, res);
       } catch (error) {
         problem(res, error);
@@ -159,6 +185,8 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
   function close() {
     if (!result) {
       stopping = true;
+      timingWindow = undefined;
+      last = [];
       clearInterval(timer);
       auth.all();
       result = new Promise<void>((resolve, reject) => {
@@ -171,5 +199,19 @@ export async function start(api: Dashboard, assets: Assets, port: 0 | 4747) {
   server.on('error', () => {
     void close().catch(() => {});
   });
-  return { origin, issue: auth.issue, ids: auth.ids, revoke: auth.revoke, all: auth.all, close };
+  return {
+    origin,
+    issue: auth.issue,
+    ids: auth.ids,
+    revoke: auth.revoke,
+    all: auth.all,
+    close,
+    timing: (enable?: boolean) => {
+      if (enable !== undefined && !stopping) {
+        timingWindow = enable ? Symbol() : undefined;
+        last = enable ? [0, 0, 0, 0, 0] : [];
+      }
+      return last.slice();
+    },
+  };
 }

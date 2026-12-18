@@ -690,7 +690,17 @@ async function exerciseInstalled() {
     try {
       const { warmVisits } = await import('./m183-visits.ts');
       await expect(measured.page.locator('.recent .attempt-row').first()).toBeVisible();
-      await warmVisits(measured.page, profile);
+      measured.t.write('timing on');
+      await measured.t.take(/Overview timing v1 host 0 0 0 0 0\r?\n/);
+      await warmVisits(measured.page, profile, async () => {
+        measured.t.write('timing');
+        const row = await measured.t.take(
+          /Overview timing v1 host (\d{1,6}) (\d{1,8}) (\d{1,8}) (\d{1,8}) (\d{1,8})\r?\n/,
+        );
+        return row.slice(1).map(Number);
+      });
+      measured.t.write('timing off');
+      await measured.t.take(/Overview timing v1 host off\r?\n/);
       await button(measured.page, 'End session').click();
       await expect(measured.page.getByRole('status')).toHaveText('This tab was revoked.');
       assert(measured.finishMeasurement);

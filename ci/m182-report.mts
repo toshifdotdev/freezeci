@@ -135,10 +135,12 @@ for (const source of lines) {
     counters.push(line);
   if (
     label === 'live' &&
-    /^M183 visits (?:checkout|reservation) (?:(?:roundtrip|useful) 30 \d{1,5} \d{1,5}(?:\.5)? \d{1,5} \d{1,5} \d{1,2} \d{1,5}|incomplete \d{1,2})$/.test(
+    /^M183 visits (?:checkout|reservation) (?:(?:roundtrip|useful|server) 30 \d{1,5} \d{1,5}(?:\.5)? \d{1,5} \d{1,5} \d{1,2} \d{1,5}|incomplete \d{1,2})$/.test(
       line,
     )
   )
+    counters.push(line);
+  if (label === 'live' && /^M183 spans (?:checkout|reservation) p95-us(?: \d{1,8}){3}$/.test(line))
     counters.push(line);
   if (line.startsWith('M183 active ') && label !== 'live') continue;
   if (line.startsWith('M183 history ') && label !== 'live') continue;
@@ -398,7 +400,8 @@ try {
               .map(Number);
             assert(counts.every((v) => v > 0) && counts[2]! <= 350 * 1024);
           }
-          for (const task of ['roundtrip', 'useful']) {
+          once(new RegExp('^M183 spans ' + project + ' p95-us '));
+          for (const task of ['roundtrip', 'useful', 'server']) {
             const prefix = 'M183 visits ' + project + ' ' + task + ' ';
             const rows = counters.filter((line) => line.startsWith(prefix));
             assert.equal(rows.length, 1);
@@ -421,7 +424,7 @@ try {
                 bytes > 0 &&
                 bytes <= 32768,
             );
-            if (task === 'roundtrip') assert(p95 <= 250 && (misses === 0 || misses === 1));
+            if (task !== 'useful') assert(p95 <= 250 && (misses === 0 || misses === 1));
             else assert(misses === 0 && high <= 2000);
           }
           once(new RegExp('^M183 history ' + project + ' 1 1 1 restore denied$'));

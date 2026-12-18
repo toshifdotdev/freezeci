@@ -631,7 +631,19 @@ it('E0 scopes overview and keeps presentation validation and saving separate acr
   expect((await get('operations')).status).toBe(400);
   const projects = dto.Projects.parse(JSON.parse((await get('projects')).raw));
   expect(projects).toMatchObject({ epoch: first.epoch, scope: first.target, project: 'checkout' });
+  expect(server.timing()).toEqual([]);
+  expect(server.timing(true)).toEqual([0, 0, 0, 0, 0]);
   const overview = await get('overview');
+  const sample = server.timing();
+  expect(sample).toHaveLength(5);
+  expect(sample[0]).toBe(1);
+  expect(sample.every((n) => Number.isSafeInteger(n) && n >= 0)).toBe(true);
+  expect(sample[1]).toBeGreaterThan(0);
+  expect(sample.slice(2).reduce((a, b) => a + b, 0)).toBeLessThanOrEqual(sample[1]! + 2);
+  expect((await get('overview', second.target)).status).toBe(404);
+  expect(server.timing()).toEqual(sample);
+  expect(server.timing(false)).toEqual([]);
+  expect(server.timing()).toEqual([]);
   expect(Buffer.byteLength(overview.raw)).toBeLessThanOrEqual(32768);
   expect(dto.Overview.parse(JSON.parse(overview.raw))).toMatchObject({
     disk: { status: 'unknown' },

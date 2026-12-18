@@ -494,6 +494,10 @@ export async function ui(args: readonly string[], review?: ReviewCommand) {
           active.revoke(line.slice(7));
           return print('Session revoked.');
         }
+        if (!decide && (line === 'timing' || line === 'timing on' || line === 'timing off')) {
+          const sample = active.timing(line === 'timing' ? undefined : line === 'timing on');
+          return print('Overview timing v1 host ' + (sample.length ? sample.join(' ') : 'off'));
+        }
         if (line === 'memory') {
           const m = process.memoryUsage();
           return print(
@@ -540,7 +544,7 @@ export async function ui(args: readonly string[], review?: ReviewCommand) {
           active.all();
           return stop();
         }
-        print('Commands · pair, sessions, revoke ID, revoke all, memory, stop');
+        print('Commands · pair, sessions, revoke ID, revoke all, memory, timing [on|off], stop');
       } catch {
         shutdown();
       }
@@ -638,7 +642,7 @@ export async function ui(args: readonly string[], review?: ReviewCommand) {
       );
     print('Local address ' + host.origin);
     print(
-      'Use a fresh extension-free browser. Commands · pair, sessions, revoke ID, revoke all, memory, stop',
+      'Use a fresh extension-free browser. Commands · pair, sessions, revoke ID, revoke all, memory, timing [on|off], stop',
     );
     code();
     if (!stopping && foreground() && selection.open)

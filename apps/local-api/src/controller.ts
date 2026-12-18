@@ -133,6 +133,10 @@ export async function handle(
   name: Route,
   id: string,
   m: Message,
+  timing?: {
+    arrival: number;
+    record: (total: number, activity: number, scope: number, projection: number) => void;
+  },
 ) {
   if (name === 'version')
     return send(res, 'Version', {
@@ -200,10 +204,13 @@ export async function handle(
       return send(res, 'Candidate', { ...info, scope: t.target, epoch, checkedAt });
     }
     if (name === 'projects' || name === 'overview') {
+      const started = timing ? performance.now() : 0;
       const list = name === 'overview' ? await api.list() : null;
+      const listed = timing ? performance.now() : 0;
       const state = await snapshot(api, auth, name === 'overview');
       if (t.epoch !== epoch || res.destroyed) deny(409, 'epoch');
       const checkedAt = auth.fence(t, state);
+      const checked = timing ? performance.now() : 0;
       const summary = {
         scope: t.target,
         epoch,
@@ -212,6 +219,19 @@ export async function handle(
         project: state.project,
       };
       if (!list) return send(res, 'Projects', summary);
+      if (timing) {
+        res.once('finish', () => {
+          const finished = performance.now();
+          if (res.statusCode === 200) {
+            timing.record(
+              finished - timing.arrival,
+              listed - started,
+              checked - listed,
+              finished - checked,
+            );
+          }
+        });
+      }
       const facts = state.history && state.observation;
       const available = facts ? facts.availableMiB : null;
       return send(res, 'Overview', {

@@ -18,6 +18,7 @@ export interface Host {
   origin: string;
   issue: () => string;
   ids: () => string[];
+  timing: (enable?: boolean) => number[];
   revoke: (id: string) => void;
   all: () => void;
   close: () => Promise<void>;

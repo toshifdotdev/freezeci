@@ -73,6 +73,7 @@ const setup = () => {
     issue: vi.fn(() => 'synthetic'),
     revoke: vi.fn(),
     ids: vi.fn(() => [tab]),
+    timing: vi.fn(() => [3, 5500, 3000, 1500, 500]),
     all: vi.fn(),
     close: vi.fn(async () => {}),
   };
@@ -324,10 +325,15 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
     send('approve 000000000000');
     send('sessions');
     send('memory');
+    send('timing');
+    expect(host.timing).not.toHaveBeenCalled();
     expect(lines.join('')).toContain('Check the exact decision reference.');
     expect(lines.join('')).toContain('Sessions ' + tab);
     send('deny ' + reference);
     expect(await first).toBe(false);
+    send('timing');
+    expect(host.timing).toHaveBeenCalledOnce();
+    expect(lines.at(-1)).toContain('Overview timing v1 host 3 5500 3000 1500 500');
     send('approve ' + reference);
     expect(lines.at(-1)).toContain('Commands');
     const next = ask('cancel');
