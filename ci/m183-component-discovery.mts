@@ -4,6 +4,73 @@ import { expect, type Page } from '@playwright/test';
 import type { Surface } from './m183-product-plan.mts';
 import { browseHistory, revisitInvestigation } from './m183-component-history.mts';
 
+async function inspectSources(page: Page, primary: boolean) {
+  const inspector = page.locator('.inspector');
+  const button = (name: string) => inspector.getByRole('button', { name, exact: true });
+  const heading = inspector.locator('.reader h2');
+  const fields = inspector.locator('.field-values');
+  const previous = button('← Previous');
+  const focus = button('Focus reader');
+  await focus.press('Enter');
+  await expect(heading).toBeFocused();
+  await previous.press('Enter');
+  await expect(heading).toHaveText('Application image');
+  await expect(fields).toContainText('Full restore');
+  await previous.press('Enter');
+  await expect(heading).toHaveText('Database snapshot');
+  await expect(heading).toBeFocused();
+  await expect(previous).toBeDisabled();
+  await expect(fields).toContainText('Both restore modes');
+  await expect(fields.getByRole('button', { name: /^Recorded Bytes/ }).locator('code')).toHaveText(
+    '7400',
+  );
+  if (primary) {
+    await expect(inspector.locator('.source-properties')).toContainText('Size checked only');
+  } else {
+    await button('Properties').press('Enter');
+    await expect(inspector.locator('.source-properties')).toContainText('Size checked only');
+    await button('Fields').press('Enter');
+  }
+  await page.keyboard.press('Escape');
+  await expect(focus).toBeFocused();
+  const tree = inspector.getByRole('navigation', { name: 'Evidence sources' });
+  const database = tree.getByRole('button', { name: /^Database snapshot/ });
+  if (primary) {
+    const split = inspector.getByRole('separator', { name: 'Components width' });
+    await split.press('End');
+    await split.press('ArrowRight');
+    await expect(split).toHaveAttribute('aria-valuenow', '45');
+    await split.press('Home');
+    await expect(split).toHaveAttribute('aria-valuenow', '25');
+    await button('Reset split').press('Enter');
+    await expect(split).toHaveAttribute('aria-valuenow', '35');
+  } else {
+    await focus.press('Escape');
+    await expect(database).toBeFocused();
+    await expect(heading).toHaveCount(0);
+  }
+  await database.press('End');
+  const trace = tree.getByRole('button', { name: /^Browser trace/ });
+  await expect(trace).toBeFocused();
+  await trace.press('Enter');
+  await expect(fields).toContainText('Excluded by policy');
+  await expect(fields).not.toContainText('Database snapshot');
+  await button('Bookmark component').press('Enter');
+  await button('View manifest summary →').press('Enter');
+  await expect(heading).toHaveText('Manifest summary');
+  await expect(fields).toContainText('complete');
+  await expect(button('Remove bookmark')).toHaveCount(0);
+  await button('Compare attempts →').press('Enter');
+  await expect(page.getByRole('table', { name: 'Recorded outcomes' })).toBeVisible();
+  const marks = page.locator('.source-marks');
+  await marks.locator('summary').press('Enter');
+  await marks.getByRole('button', { name: 'Browser trace · Component 3' }).press('Enter');
+  await expect(heading).toHaveText('Browser trace');
+  await expect(fields).toContainText('Excluded by policy');
+  await button('Remove bookmark').press('Enter');
+  await expect(marks).toHaveCount(0);
+}
+
 export async function exerciseDiscovery(page: Page, surface: Surface, primary: boolean) {
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   const request = button('Request terminal approval');
@@ -114,6 +181,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await current.click();
       await expect(current).toHaveCount(0);
       await expect(inspector.locator('.reader-limit')).toContainText('not retained');
+      await inspectSources(page, primary);
       break;
     }
     case 'restore': {
@@ -150,6 +218,47 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('Keep editing').click();
       await button('Builder').click();
       await expect(days).toHaveValue('3');
+      const studio = page.locator('.policy-studio');
+      const aside = studio.locator('aside');
+      await nav.getByRole('button', { name: 'Privacy' }).click();
+      await expect(studio.getByLabel('Request trace eligibility')).toBeDisabled();
+      await nav.getByRole('button', { name: 'Capture' }).click();
+      await studio.getByLabel('Request CI capture for unexpected failures').uncheck();
+      await expect(aside).toContainText('Unsaved changes');
+      await expect(aside).not.toContainText('Host validated');
+      if (primary) {
+        await nav.getByRole('button', { name: 'Advanced' }).click();
+        const ms = studio.getByRole('spinbutton', { name: /Export timeout/ });
+        await ms.fill('');
+        await expect(ms).toHaveAttribute('aria-invalid', 'true');
+        await expect(button('Review changes')).toBeDisabled();
+        await button('YAML').press('Enter');
+        await expect(studio.locator('pre')).toHaveCount(0);
+        await expect(studio).toContainText('Complete the alias and numeric limits');
+        await button('Builder').click();
+        await ms.fill('9000');
+      } else {
+        await nav.getByRole('button', { name: 'Testing' }).click();
+        await studio.getByLabel('Include passing retry comparisons').uncheck();
+      }
+      await button('YAML').press('Enter');
+      await expect(studio.locator('pre')).toContainText('ci: disabled');
+      await expect(studio.locator('pre')).toContainText(
+        primary ? 'exportMs: 9000' : 'retryComparison: false',
+      );
+      await button('Review changes').click();
+      const diff = studio.locator('.policy-diff');
+      await expect(aside).toContainText('Host validated');
+      if (primary) {
+        await expect(diff.locator('pre')).toContainText('--no-ci --no-trace --days 3');
+        await expect(diff.locator('pre')).toContainText('--export-ms 9000');
+        await expect(diff.locator('pre')).not.toContainText('--apply');
+      } else {
+        await expect(diff).toContainText('Manual patch only');
+        await expect(diff).toContainText('freezeci config validate --root .');
+        await expect(diff.locator('pre')).toHaveCount(0);
+      }
+
       await button('← Discovery').click();
       await button('Discard draft').click();
       await expect(page.locator('.policy-studio')).toHaveCount(0);

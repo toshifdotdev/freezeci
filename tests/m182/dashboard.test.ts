@@ -28,6 +28,7 @@ async function harness(
   history: boolean | 'project' = false,
   facts = false,
   reports = false,
+  activityReads = false,
 ) {
   const op = randomUUID();
   const request = {
@@ -108,6 +109,9 @@ async function harness(
                   organize: true,
                   storageSummary: true,
                   reviewCheckpoints: true,
+                  ...(activityReads
+                    ? ({ reviewApplication: true, reviewLogs: true, reviewRuns: true } as const)
+                    : {}),
                 } as const)
               : {}),
           }
@@ -868,3 +872,239 @@ it('keeps the signed support selection in terminal custody and invalidates old o
     await h.api.close();
   }
 });
+
+it('rejects a request with a stale review context before native preparation', async () => {
+  const h = await harness(undefined, 'project');
+  const selected = { copy: randomUUID(), generation: 1, revision: 0 };
+  const archive = { id: randomUUID(), other: randomUUID() };
+  const preview = h.api.preview;
+  try {
+    const denied = [
+      () => preview(h.gate, 'app logs', null, 0, undefined, selected),
+      () => preview(h.gate, 'app replace', null, 0, undefined, selected, undefined, randomUUID()),
+      () => preview(h.gate, 'env stop', null, 0, undefined, selected),
+      () =>
+        preview(h.gate, 'checkpoint compare', null, 0, undefined, undefined, {
+          ...archive,
+          selection: { table: 'orders', changesOnly: true, page: 1 },
+        }),
+      () => preview(h.gate, 'checkpoint create', null, 0, undefined, selected),
+      () => preview(h.gate, 'pin', null, 0, undefined, undefined, archive),
+      () => preview(h.gate, 'db edit', null, 0, undefined, selected),
+      () =>
+        preview(
+          h.gate,
+          'db reconcile',
+          null,
+          0,
+          undefined,
+          selected,
+          undefined,
+          undefined,
+          undefined,
+          { kind: 'insert', key: 3, value: 50 },
+        ),
+      () => preview(h.gate, 'pin', null, 0, undefined, undefined, undefined, randomUUID()),
+      () => preview(h.gate, 'finding list', null, 0, undefined, selected),
+      () => preview(h.gate, 'rerun', null, 0, undefined, selected),
+    ];
+    for (const attempt of denied) await expect(attempt()).rejects.toMatchObject({ status: 404 });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.start).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+});
+
+it('isolates the three disclosure channels and resolves a finding only from consumed history', async () => {
+  // Use independent synthetic ports so the real cancellation windows can overlap.
+  const logs = await harness(undefined, 'project', false, false, true);
+  const pair = await harness(undefined, 'project', false, false, true);
+  const runs = await harness(undefined, 'project', false, false, true);
+  const selected = { copy: randomUUID(), generation: 1, revision: 0 };
+  const handle = randomUUID();
+  const identity = {
+    target: 'a'.repeat(64),
+    epoch: 'b'.repeat(64),
+    handle,
+    generation: 1,
+    revision: 0,
+  };
+  const events = {
+    at: 11,
+    generation: 1,
+    revision: 0,
+    events: [{ stage: 'database', state: 'pass' as const, ms: 45 }],
+  };
+  const comparison = {
+    tables: (['orders', 'payments', 'deliveries'] as const).map((table) => ({
+      table,
+      left: 1,
+      right: 1,
+      added: 0,
+      removed: 0,
+      modified: table === 'orders' ? 1 : 0,
+    })),
+    detail: null,
+  };
+  const ids = [randomUUID(), randomUUID()];
+  const historySeal = 'a'.repeat(64);
+  const run = {
+    at: 23,
+    generation: 1,
+    revision: 0,
+    from: 'captured',
+    changed: false,
+    dirty: false,
+    source: 1,
+    profile: 1,
+    build: 1,
+    seed: 1,
+    browser: true,
+    classification: 'matching-failure',
+    status: 'failed',
+    exit: { kind: 'exit', code: 1 },
+    version: 1,
+    baseline: 'main-text',
+    observed: 'main-text',
+  } as const;
+  const publicHistory = {
+    runs: [run, { ...run, at: 24 }],
+    more: false,
+    findings: [],
+    otherFindings: false,
+    contrast: null,
+  };
+  const history = { ...publicHistory, ids, historySeal };
+  const question = {
+    ...identity,
+    action: 'finding record',
+    history: runs.request.operation,
+    run: 1,
+    other: 2,
+    hypothesis: 'unresolved',
+    review: 'open',
+  } as const;
+  const record = (
+    patch: {
+      history?: string;
+      handle?: string;
+      run?: number;
+      other?: number;
+      generation?: number;
+      revision?: number;
+    } = {},
+  ) =>
+    runs.api.preview(
+      runs.gate,
+      'finding record',
+      null,
+      0,
+      undefined,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ...question, ...patch },
+    );
+  logs.start.mockImplementationOnce(async (check, _signal, _facts, _pair, give) => {
+    check();
+    give!(events);
+  });
+  pair.start.mockImplementationOnce(async (check, _signal, _facts, give) => {
+    check();
+    give!(comparison);
+  });
+  runs.start.mockImplementationOnce(async (check, _signal, _facts, _pair, _logs, _page, give) => {
+    check();
+    give!(history);
+  });
+  const all = [logs, pair, runs];
+  const unavailable = expect.objectContaining({ status: 404 });
+  try {
+    await logs.api.preview(logs.gate, 'app logs', null, 0, undefined, selected);
+    await pair.api.preview(pair.gate, 'checkpoint compare', null, 0, undefined, undefined, {
+      id: randomUUID(),
+      other: randomUUID(),
+    });
+    await runs.api.preview(
+      runs.gate,
+      'finding list',
+      null,
+      0,
+      undefined,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { ...identity, action: 'finding list' },
+    );
+    await flush();
+    await Promise.all(all.map((h) => h.submit()));
+    for (const h of all) expect(h.start).not.toHaveBeenCalled();
+    await vi.waitFor(
+      () => {
+        for (const h of all) expect(h.start).toHaveBeenCalledOnce();
+      },
+      { timeout: 14500, interval: 100 },
+    );
+    for (const [h, read] of [
+      [logs, logs.api.takeEvents],
+      [pair, pair.api.takeComparison],
+      [runs, runs.api.takeHistory],
+    ] as const) {
+      expect(() => read({ ...h.gate, session: randomUUID() }, h.request.operation)).toThrow(
+        unavailable,
+      );
+      expect(() => read(h.gate, randomUUID())).toThrow(unavailable);
+    }
+    await expect(record()).rejects.toMatchObject({ status: 409 });
+    expect(logs.api.takeEvents(logs.gate, logs.request.operation)).toEqual(events);
+    expect(pair.api.takeComparison(pair.gate, pair.request.operation)).toEqual(comparison);
+    expect(runs.api.takeHistory(runs.gate, runs.request.operation)).toEqual({
+      ...publicHistory,
+      handle,
+      generation: 1,
+      revision: 0,
+    });
+    expect(() => logs.api.takeEvents(logs.gate, logs.request.operation)).toThrow(unavailable);
+    expect(() => pair.api.takeComparison(pair.gate, pair.request.operation)).toThrow(unavailable);
+    expect(() => runs.api.takeHistory(runs.gate, runs.request.operation)).toThrow(unavailable);
+    for (const change of [
+      { history: randomUUID() },
+      { handle: randomUUID() },
+      { run: 3 },
+      { other: 3 },
+      { other: 1 },
+    ])
+      await expect(record(change)).rejects.toMatchObject({ status: 409 });
+    for (const change of [{ generation: 2 }, { revision: 1 }])
+      await expect(record(change)).rejects.toMatchObject({ status: 404 });
+    expect(runs.port.prepare).toHaveBeenCalledOnce();
+    // Inspect the native input and stop before a second approval can be requested.
+    vi.mocked(runs.port.prepare).mockRejectedValueOnce(new StorageError('conflict'));
+    await expect(record()).rejects.toMatchObject({ status: 409 });
+    expect(runs.port.prepare).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        action: 'finding record',
+        environment: selected,
+        lead: {
+          experiment: ids[0],
+          counterevidence: ids[1],
+          historySeal,
+          hypothesis: 'unresolved',
+          review: 'open',
+        },
+      }),
+    );
+    await expect(record()).rejects.toMatchObject({ status: 409 });
+    expect(runs.port.prepare).toHaveBeenCalledTimes(2);
+    expect(runs.claim).toHaveBeenCalledOnce();
+  } finally {
+    for (const h of all) h.control.abort();
+    await Promise.all(all.map((h) => h.api.close()));
+  }
+}, 20000);

@@ -746,6 +746,7 @@ export function channel(signal: AbortSignal) {
         result.scope === scope &&
           result.epoch === epoch &&
           result.disk.checkedAt === result.checkedAt &&
+          result.activity.checkedAt === result.checkedAt &&
           (!result.copies ||
             (result.copies.checkedAt === result.checkedAt &&
               result.copies.lastRunning + result.copies.attention <= result.copies.retained)) &&

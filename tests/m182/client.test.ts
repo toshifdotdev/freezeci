@@ -1255,3 +1255,205 @@ it('only credits reclaimable exclusive bytes for observed, eligible, unreference
     wrong.map((patch) => ({ ...eligible, ...patch })),
   );
 });
+
+it('refuses mixed observation clocks and stale diagnostic reports', async () => {
+  const t = setup();
+  await t.api.pair(code);
+  const { target } = cap;
+  const common = pairedProject();
+  const missing = {
+    checkedAt: 50,
+    source: 'none',
+    status: 'unknown',
+    reason: 'not-inspected',
+  } as const;
+  const overview: Wire['Overview'] = {
+    ...common,
+    health: 'ready',
+    reason: 'ready',
+    copies: { source: 'receipts', checkedAt: 50, retained: 3, lastRunning: 2, attention: 1 },
+    activity: { source: 'receipts', checkedAt: 50, observed: 5, more: false },
+    disk: { source: 'filesystem', status: 'observed', checkedAt: 50, availableMiB: 5000 },
+  };
+  t.send({ ...overview, disk: { ...missing, reason: 'unavailable' } });
+  expect(await t.api.overview(target)).toMatchObject({ disk: { reason: 'unavailable' } });
+  for (const patch of [
+    { activity: { ...overview.activity, checkedAt: 49 } },
+    { copies: { ...overview.copies, checkedAt: 49 } },
+    { disk: missing },
+    { epoch: key(10) },
+  ]) {
+    t.send({ ...overview, ...patch });
+    await refused(t.api.overview(target));
+  }
+  const operations = { unknown: 1, active: 0, failed: 0 };
+  const stats: Wire['Diagnostics'] = {
+    ...common,
+    ...operations,
+    reason: 'ready',
+    availableMiB: 5000,
+    attention: 1,
+    access: { sessions: 1, idleUntil: 100, expires: 200, workingCopies: true },
+  };
+  for (const patch of [{ epoch: key(10) }, { scope: key(11) }]) {
+    t.send({ ...stats, ...patch });
+    await refused(t.api.diagnostics(target, t.life.signal));
+  }
+  t.send(stats);
+  expect(await t.api.diagnostics(target, t.life.signal)).toEqual(stats);
+  expect(t.writes).toEqual([]);
+});
+
+it('prevents unselected diagnostic fields and cross-session report previews', async () => {
+  const t = setup();
+  const selection = { health: true, operations: false, resources: false, copies: false };
+  const fields = {
+    health: 'ready',
+    operations: null,
+    availableMiB: null,
+    copiesNeedingAttention: null,
+  } as const;
+  const report: Wire['DiagnosticReport'] = { ...pairedProject(), review: null, fields };
+  await checkedReplies(
+    t,
+    () => t.api.report(cap.target, selection, t.life.signal),
+    [report],
+    [
+      { ...report, scope: key(10) },
+      { ...report, epoch: key(11) },
+      ...[
+        { health: null },
+        { operations: { unknown: 0, active: 0, failed: 0 } },
+        { availableMiB: 0 },
+        { copiesNeedingAttention: 0 },
+      ].map((patch) => ({ ...report, fields: { ...fields, ...patch } })),
+    ],
+  );
+  const all = { health: true, operations: true, resources: true, copies: true };
+  const full = {
+    ...report,
+    fields: {
+      health: 'ready',
+      operations: { unknown: 1, active: 0, failed: 2 },
+      availableMiB: 0,
+      copiesNeedingAttention: 0,
+    },
+  };
+  t.send(full);
+  expect(await t.api.report(cap.target, all, t.life.signal)).toEqual(full);
+});
+
+it('rejects a substituted project, discovery source or draft reflected by configuration preview', async () => {
+  const t = setup();
+  const { scope, epoch, checkedAt } = pairedProject();
+  const handle = randomUUID();
+  const candidate: Wire['Candidate'] = {
+    scope,
+    epoch,
+    checkedAt,
+    handle,
+    source: 'checkout',
+    name: 'checkout',
+    playwright: true,
+    postgres: true,
+    supported: true,
+    application: 'store',
+    database: 'orders',
+    config: 'sample',
+    policy: null,
+  };
+  const draft: Wire['Configuration'] = {
+    handle,
+    selector: null,
+    days: 7,
+    limit: 230000000,
+    timeout: 9000,
+    ci: 'unexpected-failures',
+    trace: 'excluded',
+    retry: true,
+  };
+  const review: Wire['ConfigurationReview'] = {
+    scope,
+    epoch,
+    checkedAt,
+    ...draft,
+    effect: 'patch',
+    policy: key(77),
+    boundary: 20000,
+  };
+  await checkedReplies(
+    t,
+    () => t.api.configuration(scope, draft, t.life.signal),
+    [review],
+    [
+      { epoch: key(11) },
+      { scope: key(12) },
+      { handle: randomUUID() },
+      { selector: 'other' },
+      { days: 9 },
+      { limit: 240000000 },
+      { timeout: 10000 },
+      { ci: 'disabled' },
+      { trace: 'approved' },
+      { retry: false },
+    ].map((patch) => ({ ...review, ...patch })),
+  );
+  for (const patch of [{ epoch: key(11) }, { scope: key(12) }, { handle: randomUUID() }]) {
+    t.send({ ...candidate, ...patch });
+    await refused(t.api.discover(scope, { handle }));
+  }
+  t.send(candidate);
+  expect(await t.api.discover(scope, { handle })).toEqual(candidate);
+  expect(await t.api.discover(scope, { source: 'checkout' })).toEqual(candidate);
+  await refused(t.api.discover(scope, { source: 'reservation' }));
+  expect(t.requests.slice(-3)).toEqual([
+    'GET /local/v1/projects/' + handle + '/config',
+    'POST /local/v1/projects/discovery',
+    'POST /local/v1/projects/discovery',
+  ]);
+});
+
+it('separates single projected facts from database pages and rejects crossed profiles and receipts', async () => {
+  const t = setup();
+  const operation = randomUUID();
+  const common = { ...pairedProject(), operation, generation: 1, revision: 0 };
+  const orders = { table: 'orders', at: 40, status: 'pending', amountCents: 2400 } as const;
+  const inventory = { table: 'inventory', at: 40, sku: 15, available: 7 } as const;
+  const fact: Wire['FactResult'] = { ...common, row: orders, project: 'checkout' };
+  const stock = { ...common, project: 'reservation', row: inventory };
+  const page: Wire['DatabasePage'] = {
+    ...common,
+    handle: randomUUID(),
+    project: 'checkout',
+    review: null,
+    at: 44,
+    query: {
+      table: 'orders',
+      filter: null,
+      fields: ['status', 'amount_cents'],
+      direction: 'asc',
+      limit: 2,
+    },
+    rows: [['pending', '2400']],
+    offset: 0,
+    total: 1,
+  };
+  await checkedReplies(
+    t,
+    () => t.api.facts(cap.target, operation, t.life.signal),
+    [fact, stock, page],
+    [
+      { ...fact, scope: key(12) },
+      { ...fact, epoch: key(13) },
+      { ...fact, operation: randomUUID() },
+      { ...fact, row: inventory },
+      { ...stock, row: orders },
+      { ...page, project: 'reservation' },
+      { ...page, review: 'a'.repeat(12) },
+      { ...page, rows: [['pending']] },
+      { ...page, rows: [['pending', '02400']] },
+      { ...page, query: { ...page.query, filter: { field: 'status', equals: 'confirmed' } } },
+      { ...page, total: 0 },
+    ],
+  );
+});

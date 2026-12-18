@@ -196,6 +196,52 @@ async function logs(page: Page, primary: boolean) {
   }
 }
 
+// The opt-in number shortcuts must leave form controls alone, move real focus
+// when invoked from a panel and preserve the two distinct panes after swapping.
+async function keyboardLayout(page: Page) {
+  const bench = page.locator('.workbench');
+  const preset = bench.getByRole('combobox', { name: 'Layout', exact: true });
+  await preset.selectOption('Test Runner');
+  const runner = bench.getByRole('region', { name: 'Rerun summary', exact: true });
+  await expect(runner).toContainText('Original case');
+  await runner.press('Alt+Shift+Digit2');
+  await expect(runner).toBeFocused();
+  const template = bench.locator('.bench-saved');
+  await template.locator('summary').press('Enter');
+  const keys = template.getByRole('checkbox');
+  await expect(keys).not.toBeChecked();
+  await keys.check();
+  await template.locator('summary').press('Enter');
+  await preset.press('Alt+Shift+Digit2');
+  await expect(preset).toHaveValue('Test Runner');
+  await runner.press('Alt+Shift+Digit2');
+  const saved = bench.getByRole('region', { name: 'Saved state', exact: true });
+  await expect(saved).toBeFocused();
+  await expect(saved).toContainText('Signed by');
+  await expect(preset).toHaveValue('Custom');
+  await button(bench, 'Swap panels').press('Enter');
+  await expect(bench.locator('.bench-slot').last().locator('.bench-tool')).toHaveAttribute(
+    'aria-label',
+    'Saved state',
+  );
+  await button(bench, 'Focus panel').press('Enter');
+  await expect(bench.locator('.bench-tool')).toHaveCount(1);
+  await expect(saved).toBeVisible();
+  await button(bench, 'Show split').press('Enter');
+  await expect(bench.locator('.bench-tool')).toHaveCount(2);
+  await button(bench, 'Panels').press('Enter');
+  const picker = bench.locator('.bench-switch select');
+  await expect(picker).toHaveValue('saved');
+  await picker.selectOption('failure');
+  await expect(picker).toHaveValue('failure');
+  await expect(bench.locator('.bench-tool')).toHaveCount(2);
+  await button(bench, 'Panels').press('Enter');
+  await expect(bench.locator('.bench-picker button[aria-pressed=true]')).toHaveAttribute(
+    'aria-keyshortcuts',
+    'Alt+Shift+1',
+  );
+}
+
 export async function exerciseRecovery(page: Page, surface: Surface, primary: boolean) {
   const route = page.url();
   if (surface === 'restore') await restore(page, primary);
@@ -203,6 +249,7 @@ export async function exerciseRecovery(page: Page, surface: Surface, primary: bo
   else if (surface === 'storage') await storage(page, primary);
   else if (surface === 'diagnostic' && primary) await diagnostics(page);
   else if (surface === 'database' && !primary) await database(page);
+  else if (surface === 'workbench' && primary) await keyboardLayout(page);
   else if (surface === 'logs') await logs(page, primary);
   else return;
   await expect(page).toHaveURL(route);

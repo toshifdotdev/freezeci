@@ -1317,3 +1317,250 @@ it('scopes discovery to a paired setup tab and never accepts a browser path', as
     (await call(key.message(prefix + 'overview', { tab, scope: current.target }))).status,
   ).toBe(404);
 });
+
+it('binds prepared builds, selected generations and checkpoint pairs to current tab handles', async () => {
+  const { pair, key, fixture, call, server, origin, challenge } = await host();
+  const state = await fixture.api.check();
+  fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
+  const capture = randomUUID(),
+    copy = randomUUID(),
+    buildId = randomUUID(),
+    first = randomUUID(),
+    second = randomUUID();
+  let revision = 0;
+  fixture.api.environments = async () => ({
+    capture,
+    checkpoints: true,
+    more: false,
+    items: [
+      {
+        copy,
+        number: 1,
+        generation: 1,
+        revision,
+        mode: 'full',
+        phase: 'running',
+        recovery: 'none',
+        lastActive: 1,
+        verified: true,
+        modified: false,
+        verifiedAt: 1,
+        diskBytes: 4096,
+        edits: 0,
+        replacement: false,
+        editDatabase: true,
+        lastEdit: null,
+        reviewDatabase: true,
+        reviewFacts: true,
+        origin: 'original',
+        fromGeneration: null,
+        lastAction: 'restore',
+        outcome: 'complete',
+        verification: { passed: 3, failed: 0, skipped: 1 },
+        reviewRuns: true,
+        reviewLogs: true,
+        reviewApplication: true,
+        prepared: buildId,
+        controls: ['env stop'],
+        idleMinutes: 0,
+      },
+    ],
+  });
+  fixture.api.checkpoints = async () => ({
+    compareRows: true,
+    more: false,
+    items: [first, second].map((id, i) => ({
+      id,
+      number: i + 1,
+      label: i ? 'after' : 'before',
+      generation: 1,
+      revision: i,
+      created: i + 1,
+      bytes: 4096,
+      mode: 'full' as const,
+      replacement: false,
+      parent: null,
+      ancestor: false,
+      dependents: 0,
+    })),
+  });
+  const tab = await pair();
+  const other = signer(origin, challenge);
+  const peer = dto.Session.parse(JSON.parse((await call(other.exchange(server.issue()).m)).raw));
+  const grant = async (session = tab, sign = key) =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(sign.message(prefix + 'capabilities', { tab: session }))).raw),
+    );
+  const get = async (route: string) => {
+    const result = await call(key.message(prefix + route, { tab, scope: (await grant()).target }));
+    expect(result.status).toBe(200);
+    for (const id of [capture, copy, buildId, first, second]) expect(result.raw).not.toContain(id);
+    return JSON.parse(result.raw);
+  };
+  const preview = vi.spyOn(fixture.api, 'preview');
+  const plan = async (intent: object, session = tab, sign = key) => {
+    const { target, epoch, nonces } = await grant(session, sign);
+    return call(
+      sign.message(prefix + 'plans', {
+        tab: session,
+        method: 'POST',
+        nonce: nonces[0]!,
+        content: JSON.stringify({ target, epoch, ...intent }),
+      }),
+    );
+  };
+  const environment = async () => dto.Environments.parse(await get('environments')).items[0]!;
+  const archived = async () =>
+    dto.Checkpoints.parse(await get('checkpoints')).items.map((r) => r.handle);
+  const { handle, prepared } = await environment();
+  expect(prepared).toBeTruthy();
+  expect(await environment()).toMatchObject({ handle, prepared });
+  const handles = await archived();
+  expect(await archived()).toEqual(handles);
+  const target = { handle, generation: 1, revision: 0 };
+  const replacement = { ...target, action: 'app replace', build: prepared };
+  const selection = { table: 'orders', page: 1, changesOnly: true };
+  const compare = {
+    action: 'checkpoint compare',
+    checkpoint: handles[0],
+    other: handles[1],
+    selection,
+  };
+  for (const intent of [replacement, compare])
+    expect((await plan(intent, peer, other)).status).toBe(404);
+  for (const invalid of [
+    { ...replacement, build: randomUUID() },
+    { ...replacement, revision: 1 },
+    { ...replacement, generation: 2 },
+    { ...compare, checkpoint: randomUUID() },
+    { ...compare, other: randomUUID() },
+    { ...compare, other: handles[0] },
+  ]) {
+    const denied = await plan(invalid);
+    expect(denied.status).toBe(404);
+    expect(denied.raw).not.toContain(copy);
+  }
+  expect(preview).not.toHaveBeenCalled();
+  const accept = async (intent: object) => {
+    const response = await plan(intent);
+    expect(response.status).toBe(200);
+    const review = dto.Plan.parse(JSON.parse(response.raw));
+    expect(review.decision).toBe('waiting');
+    return preview.mock.calls.at(-1)!;
+  };
+  expect((await accept(replacement)).slice(5, 8)).toEqual([
+    { copy, generation: 1, revision: 0 },
+    undefined,
+    buildId,
+  ]);
+  expect((await accept(compare))[6]).toEqual({ id: first, other: second, selection });
+  expect(
+    (await accept({ ...target, action: 'env reset', loss: 'safety', checkpoint: handles[0] }))[6],
+  ).toEqual({ id: first, loss: 'safety' });
+  const query = { table: 'orders', fields: ['status'], direction: 'asc', limit: 1, filter: null };
+  expect((await accept({ ...target, action: 'db query', query, pageFrom: null }))[8]).toEqual({
+    handle,
+    query,
+    pageFrom: null,
+  });
+  const edit = { kind: 'update', before: 2400, after: 2401 };
+  expect((await accept({ ...target, action: 'db edit', edit }))[9]).toEqual(edit);
+  expect((await accept({ ...target, action: 'rerun', from: 'clean' }))[10]).toMatchObject({
+    ...target,
+    action: 'rerun',
+    from: 'clean',
+  });
+  revision++;
+  const updated = await environment();
+  expect(updated.handle).not.toBe(handle);
+  expect(updated.prepared).not.toBe(prepared);
+  expect((await plan(replacement)).status).toBe(404);
+  expect((await plan({ ...replacement, handle: updated.handle, revision })).status).toBe(404);
+  expect(preview).toHaveBeenCalledTimes(6);
+  expect(fixture.requests).toEqual([]);
+});
+
+it('requires a renewed view and a matching completed operation for each disclosure', async () => {
+  const { pair, key, fixture, call } = await host();
+  const state = await fixture.api.check();
+  fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
+  const tab = await pair();
+  const grant = async (views = '') =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab, views }))).raw),
+    );
+  const read = async (name: string, operation: string, views = operation) => {
+    const cap = await grant(views);
+    return call(
+      key.message(prefix + name, {
+        tab,
+        method: 'POST',
+        scope: cap.target,
+        nonce: cap.nonces[0]!,
+        content: JSON.stringify({ operation }),
+      }),
+    );
+  };
+  const facts = vi
+    .spyOn(fixture.api, 'takeFacts')
+    .mockReturnValue({
+      generation: 1,
+      revision: 0,
+      row: { table: 'orders', at: 15, status: 'pending', amountCents: 2400 },
+    });
+  const events = vi
+    .spyOn(fixture.api, 'takeEvents')
+    .mockReturnValue({
+      generation: 1,
+      revision: 0,
+      events: [{ stage: 'database', state: 'pass', ms: 12 }],
+      at: 12,
+    });
+  const comparison = vi
+    .spyOn(fixture.api, 'takeComparison')
+    .mockReturnValue({
+      detail: null,
+      tables: (['orders', 'payments', 'deliveries'] as const).map((table) => ({
+        table,
+        added: 0,
+        removed: 0,
+        left: 1,
+        right: 1,
+        modified: 0,
+      })),
+    });
+  const sample = row();
+  const id = sample.operation;
+  fixture.records.set(id, { ...sample, action: 'facts' });
+  expect((await read('queries', id, '')).status).toBe(404);
+  for (const route of ['channels/read', 'comparisons', 'findings/read'])
+    expect((await read(route, id)).status).toBe(404);
+  expect(events).not.toHaveBeenCalled();
+  expect(comparison).not.toHaveBeenCalled();
+  fixture.records.set(id, { ...sample, action: 'facts', state: 'started', receipt: null });
+  expect((await read('queries', id)).status).toBe(404);
+  fixture.records.set(id, {
+    ...sample,
+    action: 'facts',
+    receipt: { ...sample.receipt!, id: randomUUID() },
+  });
+  expect((await read('queries', id)).status).toBe(404);
+  expect(facts).not.toHaveBeenCalled();
+  fixture.records.set(id, { ...sample, action: 'facts' });
+  expect(dto.QueryResult.parse(JSON.parse((await read('queries', id)).raw))).toMatchObject({
+    operation: id,
+    source: 'paired',
+    row: { amountCents: 2400 },
+  });
+  fixture.records.set(id, { ...sample, action: 'app logs' });
+  expect(dto.ServiceEvents.parse(JSON.parse((await read('channels/read', id)).raw))).toMatchObject({
+    operation: id,
+    events: [{ stage: 'database', ms: 12 }],
+  });
+  fixture.records.set(id, { ...sample, action: 'checkpoint compare' });
+  expect(dto.ComparisonResult.parse(JSON.parse((await read('comparisons', id)).raw))).toMatchObject(
+    { operation: id, detail: null },
+  );
+  for (const take of [events, facts, comparison]) expect(take).toHaveBeenCalledOnce();
+  expect(fixture.requests).toEqual([]);
+});

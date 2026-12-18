@@ -1,5 +1,5 @@
 // Extend the instrumented synthetic scenes after their first gesture. The
-// two receipt readers consume existing fixture results. No plan is submitted.
+// receipt readers consume existing fixture results. No plan is submitted.
 import { expect, type Locator, type Page } from '@playwright/test';
 import type { Surface } from './m183-product-plan.mts';
 
@@ -186,8 +186,54 @@ async function database(page: Page, primary: boolean) {
   await button(receipt, 'Clear page').click();
   await expect(receipt).toContainText('Record cleared');
   await expect(receipt.locator('.db-page')).toHaveCount(0);
+  await readReceipts(page);
   await button(page, 'Open Database').press('Enter');
   await expect(copyPicker(page)).toHaveValue('');
+}
+
+// The approved records on this tab each have a separate one-use response.
+// Moving the selection must unmount the prior record, including its JSON.
+async function readReceipts(page: Page) {
+  await button(page, 'Show operation list').click();
+  const list = page.locator('.activity');
+  const service = list.getByRole('button', { name: /Service check events/ });
+  await service.click();
+  await expect(service).toHaveAttribute('aria-current', 'true');
+  const events = page.getByRole('region', { name: 'Approved service checks' });
+  await button(events, 'View service checks').click();
+  await expect(events.locator('dt')).toHaveCount(7);
+  await expect(events.locator('dd').nth(1)).toHaveText('pass · 812 ms');
+  await button(events, 'Clear checks').press('Enter');
+  await expect(events.locator('dl')).toHaveCount(0);
+  await expect(events).toContainText('Record cleared');
+  const next = button(page, 'Next operation');
+  await next.click();
+  const compared = page.getByRole('region', { name: 'Approved comparison' });
+  await button(compared, 'View approved comparison').click();
+  const grid = compared.getByRole('region', { name: 'Record comparison' });
+  await expect(grid).toContainText('1 of 2 fields differ');
+  await expect(grid.getByRole('cell')).toHaveText(['2400', '2402']);
+  await expect(button(grid, 'Previous')).toBeDisabled();
+  await expect(button(grid, 'Next')).toBeDisabled();
+  await grid.getByLabel('Show unchanged fields').check();
+  await expect(grid.getByRole('cell')).toHaveText(['pending', 'pending', '2400', '2402']);
+  await next.click();
+  await expect(compared).toHaveCount(0);
+  const fact = page.getByRole('region', { name: 'Approved database record' });
+  await button(fact, 'View approved record').click();
+  await expect(fact.locator('dd')).toHaveText(['pending', '2400']);
+  await button(fact, 'JSON').press('Enter');
+  expect(JSON.parse(await fact.locator('pre').innerText())).toEqual({
+    status: 'pending',
+    amount_cents: 2400,
+  });
+  await button(fact, 'JSON').press('Escape');
+  await expect(fact).toContainText('Record cleared');
+  await expect(fact.locator('pre, dl')).toHaveCount(0);
+  await button(page, 'Previous operation').click();
+  await button(compared, 'View approved comparison').click();
+  await expect(compared).toContainText('No result available in this tab');
+  await expect(grid).toHaveCount(0);
 }
 
 async function logs(page: Page, primary: boolean) {

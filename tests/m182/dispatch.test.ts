@@ -2539,3 +2539,67 @@ it('offers only one eligible cell without keys, filters or adjacent fields', () 
   expect(exportField({ ...query, limit: 2 }, [['pending']])).toBeNull();
   expect(exportField({ ...query, fields: ['status', 'amount_cents'] }, [['pending']])).toBeNull();
 });
+
+it('rejects crossed intent fields and loses access when a list is revoked during projection', async () => {
+  const { store, pick, pin, audit, before } = await create();
+  const port = await openDispatch(
+    store,
+    {
+      ...pick,
+      workingCopies: true,
+      history: true,
+      manageCopies: true,
+      reviewCheckpoints: true,
+      reviewFacts: true,
+      reviewApplication: true,
+      reviewDatabase: true,
+      reviewRuns: true,
+    },
+    outcome,
+  );
+  const environment = { copy: randomUUID(), generation: 1, revision: 0 };
+  const scoped = { ...pin, environment };
+  const checkpoint = { id: randomUUID() };
+  const intents: Parameters<typeof port.prepare>[0][] = [
+    { ...pin, session: 'invalid' },
+    { ...pin, environment },
+    { ...pin, checkpoint },
+    { ...pin, from: 'captured' },
+    { ...pin, build: randomUUID() },
+    { ...scoped, action: 'app replace' },
+    { ...scoped, action: 'app inspect', build: randomUUID() },
+    { ...scoped, action: 'db query' },
+    { ...scoped, action: 'finding record' },
+    { ...scoped, action: 'rerun' },
+    {
+      ...pin,
+      action: 'checkpoint verify',
+      checkpoint: { ...checkpoint, selection: { table: 'orders', page: 1, changesOnly: true } },
+    },
+  ];
+  const invalid = [
+    { ...environment, copy: 'invalid' },
+    { ...environment, revision: -1 },
+    { ...environment, generation: 0 },
+    { ...environment, generation: 1.5 },
+    { ...environment, extra: 0 },
+  ];
+  for (const item of invalid) {
+    intents.push({ ...pin, action: 'facts', facts: item });
+  }
+  try {
+    const state = await port.check();
+    for (const action of intents)
+      await expect(port.prepare(action)).rejects.toMatchObject({ reason: 'denied' });
+    for (const list of [port.checkpoints!, port.environments!]) {
+      const valid = vi.fn(() => false).mockReturnValueOnce(true);
+      await expect(list(state.revision, valid)).rejects.toMatchObject({ reason: 'revoked' });
+      expect(valid).toHaveBeenCalledTimes(2);
+    }
+    expect(await port.check()).toEqual(state);
+    expect(await port.list()).toEqual([]);
+    expect(await audit()).toEqual(before);
+  } finally {
+    port.history?.close();
+  }
+});
