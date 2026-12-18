@@ -65,9 +65,18 @@ function Phase({ item }: { item: Copy }) {
   const warning = item.recovery !== 'none' || item.replacement || item.phase === 'attention';
   return (
     <span className="copy-phase" data-warning={warning}>
-      <Glyph name={warning ? 'warning' : 'receipt'} />
-      <span className="sr-only">Recorded phase </span>
-      {phases[item.phase]}
+      {warning ? (
+        <Glyph name="warning" />
+      ) : (
+        <span className="copy-symbol" aria-hidden="true" data-phase={item.phase} />
+      )}
+      <span>
+        <span className="sr-only">Recorded phase </span>
+        <span className="copy-recorded" aria-hidden="true">
+          Recorded ·{' '}
+        </span>
+        {phases[item.phase]}
+      </span>
       {warning && <span className="sr-only">Review required</span>}
     </span>
   );
@@ -757,7 +766,11 @@ function Copies({
                 )}
                 <span data-warning={item.modified}>{item.modified ? 'Modified' : 'Unchanged'}</span>
                 <span className="copy-age">
-                  {item.verified && <span className="copy-label">Verification </span>}
+                  {item.verified && (
+                    <span className={cards && !split ? 'copy-verified' : 'copy-label'}>
+                      Verified{' '}
+                    </span>
+                  )}
                   {age(item, checkedAt)}
                 </span>
                 <span className="copy-disk">

@@ -12,7 +12,7 @@ type Target =
 const sections = [
   [
     'General',
-    'Session and startup',
+    'Quick links',
     'Pair each tab separately. The terminal selects the project and capture. Ending the session clears this tab’s access.',
   ],
   [
@@ -131,10 +131,31 @@ export function Settings({
   const entry = results.find(([title]) => title === selected) ?? results[0];
   const link = entry && links[entry[0]];
   const heading = useRef<HTMLHeadingElement>(null);
+  const navigation = useRef<HTMLElement>(null);
+  const jumpToHeading = useRef(false);
+  const current = entry?.[0];
+  useLayoutEffect(() => {
+    const list = navigation.current;
+    const item = list?.querySelector<HTMLElement>('[aria-current="true"]');
+    if (list && item && list.scrollWidth > list.clientWidth) {
+      const bounds = list.getBoundingClientRect(),
+        active = item.getBoundingClientRect();
+      if (active.left < bounds.left) list.scrollLeft += active.left - bounds.left - 6;
+      else if (active.right > bounds.right) list.scrollLeft += active.right - bounds.right + 6;
+    }
+    if (jumpToHeading.current) {
+      jumpToHeading.current = false;
+      heading.current?.focus();
+    }
+  }, [current, term, selected]);
   const select = (topic: Topic) => {
+    if (!term && topic === selected) {
+      heading.current?.focus();
+      return;
+    }
+    jumpToHeading.current = true;
     choose(topic);
     type('');
-    heading.current?.focus();
   };
   return (
     <section className="settings-index">
@@ -152,7 +173,7 @@ export function Settings({
         </label>
       </div>
       <div className="settings-grid">
-        <nav aria-label="Settings sections">
+        <nav ref={navigation} aria-label="Settings sections">
           {results.map(([title]) => (
             <button
               type="button"
@@ -438,13 +459,15 @@ function Security({ api }: { api: Session }) {
         <code>sessions</code> in the paired terminal, then <code>revoke all</code> to disconnect
         every tab. Use <code>stop</code> to close the service.
       </p>
-      <p>
-        Disconnecting cannot recall disclosed data or undo operations that already started. Check
-        receipts after pairing again.
-      </p>
-      <button className="jump" type="button" onClick={() => void api.close()}>
-        Disconnect this tab
-      </button>
+      <div className="end-tab">
+        <p id="disconnect-note">
+          Disconnecting ends access in this tab. It cannot recall disclosed data or undo operations
+          that already started. Check receipts after pairing again.
+        </p>
+        <button type="button" aria-describedby="disconnect-note" onClick={() => void api.close()}>
+          Disconnect this tab
+        </button>
+      </div>
     </>
   );
 }

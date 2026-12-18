@@ -203,6 +203,25 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
   const rows = entries(u);
   const [selected, select] = useState(0);
   const row = rows[selected]!;
+  const categories = (
+    <div className="usage-categories" role="group" aria-label="Storage categories">
+      {rows.map(([title, value], index) => (
+        <button
+          type="button"
+          key={title}
+          data-slot={index}
+          className="usage-line"
+          aria-pressed={selected === index}
+          onClick={() => select(index)}
+        >
+          <span aria-hidden="true">{map ? index + 1 : null}</span>
+          {title}
+          {index === selected && <span aria-hidden="true">✓</span>}
+          <strong>{bytes(value)}</strong>
+        </button>
+      ))}
+    </div>
+  );
   const boxes: { x: number; y: number; width: number; height: number; id: number }[] = [];
   let x = 0,
     y = 0,
@@ -227,15 +246,23 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
     remaining -= size;
   }
   return (
-    <div className="storage-pair">
+    <div className="storage-pair" data-map={map}>
       <div>
-        <h2>{bytes(u.physical)} stored</h2>
+        <h2>
+          {map ? 'Space map · ' : null}
+          {bytes(u.physical)} stored
+        </h2>
         {map && u.physical > 0 && (
           <svg className="space-map" viewBox="0 0 640 330" aria-hidden="true">
             {boxes.map((b) => (
-              <g key={b.id} data-slot={b.id} data-active={selected === b.id}>
+              <g
+                key={b.id}
+                data-slot={b.id}
+                data-active={selected === b.id}
+                data-room={b.width >= 460 && b.height >= 122}
+              >
                 <rect x={b.x} y={b.y} width={b.width} height={b.height} />
-                {b.width >= 190 && b.height >= 76 && (
+                {b.width >= 215 && b.height >= 76 ? (
                   <>
                     <text x={b.x + 14} y={b.y + b.height - 44}>
                       {rows[b.id]![0]}
@@ -244,7 +271,16 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
                       {bytes(rows[b.id]![1])}
                     </text>
                   </>
-                )}
+                ) : b.width >= 32 && b.height >= 32 ? (
+                  <text
+                    x={b.x + b.width / 2}
+                    y={b.y + b.height / 2}
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                  >
+                    {b.id + 1}
+                  </text>
+                ) : null}
               </g>
             ))}
           </svg>
@@ -253,23 +289,9 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
           Physical storage by category. Select a row to inspect its share. Reservations and Docker
           volumes are excluded.
         </p>
-        <div role="group" aria-label="Storage categories">
-          {rows.map(([title, value], index) => (
-            <button
-              type="button"
-              key={title}
-              data-slot={index}
-              className="usage-line"
-              aria-pressed={selected === index}
-              onClick={() => select(index)}
-            >
-              <span aria-hidden="true" />
-              {title}
-              <strong>{bytes(value)}</strong>
-            </button>
-          ))}
-        </div>
+        {!map && categories}
       </div>
+      {map && categories}
       <aside aria-live="polite">
         <h2>{row[0]}</h2>
         <p className="usage-figure">{row[1].toLocaleString('en')} B</p>
@@ -277,6 +299,7 @@ function Breakdown({ u, map }: { u: Usage; map: boolean }) {
           {u.physical ? ((100 * row[1]) / u.physical).toFixed(2) + '% of stored bytes. ' : ''}
           {row[2]}
         </p>
+        <h3>Whole library</h3>
         <dl className="bench-delta">
           {(
             [
@@ -660,7 +683,10 @@ export function Storage({
               </button>
             ))}
           </div>
-          <p>Whole library · {observed(data.checkedAt)} · Manual cleanup only</p>
+          <p>
+            Whole library · {observed(data.checkedAt)} · Refresh reads the local host. Cleanup is
+            manual.
+          </p>
           {tab === 'Overview' && (
             <>
               <div className="record-line">

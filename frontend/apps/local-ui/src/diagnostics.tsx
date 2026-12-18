@@ -12,6 +12,10 @@ const choices = {
   copies: 'Working-copy counts',
 };
 const tabs = ['Health', 'Compatibility', 'Recovery', 'Report', 'Check history'] as const;
+function utc(value: number) {
+  const iso = new Date(value).toISOString();
+  return <time dateTime={iso}>{iso.slice(0, 19).replace('T', ' ')} UTC</time>;
+}
 function checks(row: Page) {
   const list = [
     {
@@ -276,7 +280,7 @@ export function Diagnostics({
         !error && <p role="status">Reading recent receipts…</p>
       ) : (
         <>
-          <p>Local only · {new Date(data.checkedAt).toISOString()} · No workload started</p>
+          <p>Local only · {utc(data.checkedAt)} · No workload started</p>
           {tab === 'Health' && active ? (
             <div className="storage-pair">
               <div>
@@ -297,21 +301,29 @@ export function Diagnostics({
                   </p>
                 </details>
                 {items.map((row) => (
-                  <button
-                    className="run-row"
-                    type="button"
-                    key={row.title}
-                    aria-pressed={active === row}
-                    onClick={() => choose(row.title)}
-                  >
-                    <span>
-                      <Glyph
-                        name={row.rank === 0 ? 'warning' : row.rank === 3 ? 'check' : 'info'}
-                      />{' '}
-                      {row.title}
-                    </span>
-                    <strong>{row.result}</strong>
-                  </button>
+                  <div className="health-entry" key={row.title}>
+                    <button
+                      className="run-row"
+                      type="button"
+                      aria-pressed={active === row}
+                      onClick={() => choose(row.title)}
+                    >
+                      <span>
+                        <Glyph
+                          name={row.rank === 0 ? 'warning' : row.rank === 3 ? 'check' : 'info'}
+                        />{' '}
+                        {row.title}
+                      </span>
+                      <strong>{row.result}</strong>
+                    </button>
+                    {active === row && (
+                      <p className="health-note">
+                        {row.title === 'Docker and browser'
+                          ? 'Quick checks skip Docker and Chromium. Use a restore or application plan for preflight.'
+                          : 'See the check details and next action below.'}
+                      </p>
+                    )}
+                  </div>
                 ))}
                 <p>
                   Only existing local records and enabled machine observations are included. Use
@@ -336,11 +348,13 @@ export function Diagnostics({
           ) : tab === 'Check history' ? (
             <>
               <h2>Checks in this view</h2>
+              <p>Evidence library only. Quick checks do not probe Docker or the browser.</p>
               {history.map((row, i) => (
                 <div className="run-row" key={i}>
-                  <time>{new Date(row.checkedAt).toISOString()}</time>
-                  <strong>{row.reason}</strong>
-                  <span>{row.unknown} unresolved</span>
+                  {utc(row.checkedAt)}
+                  <span>
+                    <strong>Library · {row.reason}</strong> · {row.unknown} unresolved
+                  </span>
                 </div>
               ))}
               {!history.length && <p>Check history cleared. Durable receipts are unchanged.</p>}

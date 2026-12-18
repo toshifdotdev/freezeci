@@ -6620,3 +6620,246 @@
 .workspace .bench-layout[data-editing='true'] .bench-area {
   overflow: auto;
 }
+
+/* Keep the active tool above secondary controls on narrow screens. */
+.workspace .health-note {
+  display: none;
+}
+.workspace .log-toolbar input[type='search']::placeholder {
+  color: var(--quiet);
+  opacity: 1;
+}
+.workspace .settings-index input[type='search'] {
+  border-color: var(--quiet);
+}
+@container environments (width < 32em) {
+  .workspace .environments .copy-views {
+    width: 100%;
+  }
+  .workspace .environments .copy-views button {
+    gap: 0.35em;
+    padding-inline: 0.4em;
+  }
+}
+@container environments (width < 20em) {
+  .workspace .environments .copy-views button svg {
+    display: none;
+  }
+}
+@container copies (min-width: 47em) {
+  .workspace
+    .environments
+    .copy-layout[data-split='false']
+    .copy-list[data-cards='false']
+    .copy-recorded {
+    display: none;
+  }
+}
+@container bench (width < 46em) {
+  .workspace .bench-context {
+    gap: 0.35em 0.7em;
+    padding-block: 0.4em;
+  }
+  .workspace .bench-context span + span {
+    padding-inline-start: 0.7em;
+  }
+  .workspace .bench-context label {
+    gap: 0.35em;
+  }
+  .workspace .bench-sections {
+    gap: 0.2em 0.7em;
+    justify-content: space-between;
+  }
+  .workspace .bench-sections button {
+    padding-inline: 0;
+    min-height: 2.5rem;
+  }
+  .workspace .bench-bar {
+    gap: 0.15em 0.7em;
+    padding-block: 0.35em;
+  }
+  .workspace .bench-bar label {
+    gap: 0.4em;
+  }
+  .workspace .bench-template summary {
+    min-block-size: 2.5rem;
+    align-content: center;
+  }
+  .workspace .bench-switch {
+    font-size: 0.9em;
+  }
+  .workspace .run-tools .fact-format button {
+    padding-inline: 0.45em;
+  }
+}
+@container bench (width < 25em) {
+  .workspace .bench-copy-label {
+    display: none;
+  }
+  .workspace .bench-context label {
+    flex-basis: 100%;
+  }
+  .workspace .bench-context select {
+    width: 100%;
+  }
+  .workspace .bench-sections {
+    gap: 0 0.35em;
+  }
+  .workspace .bench-sections button {
+    font-size: 0.84em;
+  }
+}
+@container (width < 49rem) {
+  .workspace :is(.storage-desk, .diagnostic-desk, .log-book) > .fact-format {
+    gap: 0.125em 0.85em;
+  }
+  .workspace :is(.storage-desk, .diagnostic-desk, .log-book) > .fact-format button {
+    min-height: 2.5rem;
+  }
+  .workspace .diagnostic-desk .health-note {
+    display: block;
+    margin: 0;
+    padding: 0.6em 0.9em;
+    background: var(--surface);
+  }
+}
+@container (width < 50rem) {
+  .workspace .settings-grid nav {
+    flex-wrap: nowrap;
+    min-width: 0;
+    overflow-x: auto;
+    padding: 0.55em 0.25em;
+    scroll-padding-inline: 0.5em;
+    scrollbar-width: thin;
+  }
+  .workspace .settings-grid nav button {
+    flex: none;
+    min-height: 2.5rem;
+  }
+  .workspace .settings-grid nav button[aria-current='true'] {
+    box-shadow: inset 0 -2px var(--accent);
+  }
+  .workspace .settings-grid h2:first-child {
+    margin-block-start: 0.25em;
+  }
+}
+
+.workspace .copy-symbol {
+  display: inline-block;
+  flex: none;
+  width: 0.72em;
+  height: 0.72em;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+}
+.workspace .copy-symbol[data-phase='stopped'] {
+  border-radius: 0.1em;
+  color: var(--secondary);
+}
+.workspace .copy-symbol[data-phase='running'] {
+  color: var(--ice);
+}
+.workspace .copy-verified {
+  font-weight: 550;
+}
+.workspace .environments .copy-list[data-cards='true'] .copy-age {
+  text-align: start;
+}
+.workspace .bench-arrange {
+  scroll-margin-block-start: 0.75rem;
+}
+.workspace .bench-arrange [role='group'] button[aria-pressed='true'] {
+  box-shadow: inset 0 -2px var(--accent);
+  color: var(--text);
+}
+.workspace .bench-arrange[open] {
+  flex-basis: 30rem;
+  min-inline-size: 0;
+}
+.workspace .log-book .trace-availability {
+  border-inline-start: 2px solid var(--ice);
+  padding: 0.35rem 0.75rem;
+}
+.workspace .trace-availability strong {
+  color: var(--text);
+}
+.workspace .end-tab {
+  border-block-start: 1px solid var(--edge);
+  margin-top: 1.25rem;
+  padding-block: 0.5em 1em;
+}
+.workspace .end-tab button {
+  border: 1px solid currentColor;
+  border-radius: 0.4em;
+  min-block-size: 2.75rem;
+  padding: 0.5em 1em;
+  font-weight: 570;
+  color: var(--error);
+}
+.workspace .end-tab button:hover {
+  background: color-mix(in srgb, var(--error) 9%, transparent);
+}
+.workspace .storage-desk [data-map='true'] .usage-line[data-slot] > span:first-child {
+  font: 600 0.85em var(--font-mono, monospace);
+  display: grid;
+  place-items: center;
+  color: #152239;
+  width: 1.6em;
+  height: 1.6em;
+  flex: none;
+}
+.workspace .storage-pair[data-map='true'] .usage-categories {
+  align-self: start;
+}
+.workspace .storage-pair[data-map='true'] .usage-line {
+  padding: 0.55em;
+  gap: 0.5em;
+  min-height: 2.85rem;
+}
+@container (width >= 49rem) {
+  .workspace .storage-pair[data-map='true'] {
+    grid-template-columns: minmax(0, 1.7fr) minmax(20rem, 1fr);
+  }
+  .workspace .storage-pair[data-map='true'] aside {
+    grid-column: 1/-1;
+    border-inline: 0;
+    padding-inline: 0;
+    border-block-start: 1px solid var(--edge);
+  }
+}
+@container (width < 35rem) {
+  .workspace .space-map [data-room='true'] text {
+    font-size: 32px;
+  }
+  .workspace .space-map [data-room='true'] text:first-of-type {
+    transform: translateY(-22px);
+  }
+  .workspace .storage-desk .storage-pair[data-map='true'] {
+    gap: 0.6em;
+  }
+  .workspace .storage-desk p {
+    margin-block: 0.6em 0.8em;
+  }
+  .workspace .storage-desk h2,
+  .workspace .diagnostic-desk h2 {
+    margin-block: 0.75em 0.5em;
+  }
+}
+@container (width < 25rem) {
+  .workspace .run-desk .run-tools {
+    padding-block: 0.4em;
+    gap: 0.4em;
+  }
+  .workspace .run-desk .run-tools .fact-format {
+    max-width: 100%;
+    justify-content: space-around;
+    flex-grow: 1;
+  }
+  .workspace .run-desk .run-tools .fact-format button {
+    padding-inline: 0.25em;
+  }
+  .workspace .diagnostic-desk > .fact-format,
+  .workspace .storage-desk > .fact-format {
+    gap: 0 0.8em;
+  }
+}

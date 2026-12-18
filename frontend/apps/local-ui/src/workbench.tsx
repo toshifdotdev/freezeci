@@ -33,7 +33,7 @@ const tools = {
   app: 'Application',
   database: 'Database',
   changes: 'Changes',
-  runner: 'Test runner',
+  runner: 'Rerun summary',
 };
 type Tool = keyof typeof tools;
 type Pair = [Tool, Tool];
@@ -565,6 +565,7 @@ function Layout({
   const [narrow, stack] = useState(true);
   const [revision, reset] = useState(0);
   const boundary = useRef<HTMLDivElement>(null);
+  const measuredShare = useRef<number | undefined>(undefined);
   const panels = preset === 'Custom' ? custom : presets[preset];
   const [first, second] = panels;
   const context = { copy, data, blocked, go, request, protectEditor, visit };
@@ -615,7 +616,10 @@ function Layout({
     if (!element || !window.ResizeObserver || editingCopy) return;
     const observer = new ResizeObserver((entries) => {
       const width = entries[0]?.contentRect.width;
-      if (width !== undefined) stack(width < parseFloat(getComputedStyle(element).fontSize) * 56);
+      if (width === undefined) return;
+      const compact = width < parseFloat(getComputedStyle(element).fontSize) * 56;
+      if (compact && measuredShare.current !== undefined) resize(measuredShare.current);
+      stack(compact);
     });
     observer.observe(element);
     return () => observer.disconnect();
@@ -628,6 +632,32 @@ function Layout({
     pick(tool);
   }
   const solo = narrow || single;
+  const [actualSplit, measureSplit] = useState<number>();
+  useLayoutEffect(() => {
+    const root = boundary.current;
+    if (!root || solo || !window.ResizeObserver) return;
+    const slot = root.querySelector('.bench-slot');
+    if (!slot) return;
+    const observer = new ResizeObserver(() => {
+      const widths = Array.from(
+        root.querySelectorAll('.bench-slot'),
+        (el) => el.getBoundingClientRect().width,
+      );
+      const a = widths[0],
+        b = widths[1];
+      if (a && b) {
+        const percent = Math.min(68, Math.max(32, Math.round((100 * a) / (a + b))));
+        measuredShare.current = percent;
+        measureSplit(percent);
+      }
+    });
+    observer.observe(slot);
+    return () => {
+      observer.disconnect();
+      measuredShare.current = undefined;
+    };
+  }, [solo, revision]);
+  const split = solo ? share : (actualSplit ?? share);
   function layout(next: Layout) {
     const path = next === 'Database' ? '/database/' : '/workbench/';
     if (location.pathname !== path) window.history.replaceState(null, '', path);
@@ -717,7 +747,17 @@ function Layout({
             </button>
           </>
         )}
-        <details className="bench-template bench-arrange">
+        <details
+          className="bench-template bench-arrange"
+          onToggle={(event) => {
+            const item = event.currentTarget;
+            if (item.open && narrow && item.querySelector('summary') === document.activeElement) {
+              const bounds = item.getBoundingClientRect();
+              if (bounds.bottom > window.innerHeight || bounds.top < 0)
+                item.scrollIntoView({ block: 'start', behavior: 'instant' });
+            }
+          }}
+        >
           <summary>Arrange panels</summary>
           {([0, 1] as const).map((side) => (
             <label key={side}>
@@ -735,12 +775,16 @@ function Layout({
               </select>
             </label>
           ))}
-          <p>Choosing the other panel swaps their positions.</p>
+          <p>
+            {solo ? 'Saved split' : 'Current split'} · {split} / {100 - split}. Choosing the other
+            panel swaps their positions.
+          </p>
           <div role="group" aria-label="Split proportions">
             {([35, 50, 65] as const).map((width) => (
               <button
                 key={width}
                 type="button"
+                aria-pressed={split === width}
                 disabled={editingCopy}
                 onClick={() => {
                   resize(width);
@@ -808,7 +852,7 @@ function Layout({
         </button>
       </div>
       <div className="bench-body" data-rail={rail && !narrow}>
-        {rail || narrow ? (
+        {rail && !narrow ? (
           <div className="bench-picker" role="group" aria-label="Select a panel">
             {(
               [
@@ -1043,11 +1087,17 @@ export function Workbench({
           <div className="bench-context">
             <span>{project}</span>
             {(logs || runner) && <span>{data.attempt.test}</span>}
-            <span>Attempt {data.attempt.retry + 1}</span>
-            <span>{data.attempt.pinned ? 'Pinned' : 'Not pinned'}</span>
+            <span>
+              Attempt {data.attempt.retry + 1} ·{' '}
+              <strong data-fail={data.attempt.status === 'failed'}>
+                {data.attempt.status === 'timedOut' ? 'timed out' : data.attempt.status}
+              </strong>
+            </span>
+            <span>{data.attempt.pinned ? 'Capture pinned' : 'Capture not pinned'}</span>
             <label>
-              Working copy{' '}
+              <span className="bench-copy-label">Working copy</span>
               <select
+                aria-label="Working copy"
                 disabled={pinned || editingCopy || blocked}
                 value={selected?.handle ?? ''}
                 onChange={(e) => {

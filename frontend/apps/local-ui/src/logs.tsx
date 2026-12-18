@@ -205,6 +205,8 @@ function Stream({
   const searchBox = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLDivElement>(null);
   const entries = collect(inputs, channel);
+  const traces =
+    channel === 'Trace' ? inputs.parts.items.filter((part) => part.role === 'trace') : [];
   const live = channel === 'Live' || channel === 'Operations';
   const ids = entries.map((e) => e.version);
   const unread = anchor ? ids.filter((id) => !anchor.includes(id)).length : 0;
@@ -294,6 +296,18 @@ function Stream({
         }
       }}
     >
+      {channel === 'Trace' && (
+        <p className="trace-availability">
+          <strong>
+            {traces.length === 0
+              ? 'No trace metadata recorded.'
+              : traces.every((part) => part.state === 'excluded' && part.reason === 'policy')
+                ? 'Playwright trace excluded by policy.'
+                : 'Trace availability from the manifest.'}
+          </strong>{' '}
+          These profiles have no approved trace player or sanitized browser steps.
+        </p>
+      )}
       <div className="log-toolbar">
         <input
           ref={searchBox}
@@ -381,12 +395,6 @@ function Stream({
           ) : (
             ' A running full copy and separate terminal permission are required for check details.'
           )}
-        </p>
-      )}
-      {channel === 'Trace' && (
-        <p>
-          Only signed trace availability is shown. These profiles have no approved trace player or
-          sanitized browser steps.
         </p>
       )}
       {channel === 'Captured' && (

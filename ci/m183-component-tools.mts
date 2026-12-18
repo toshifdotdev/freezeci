@@ -31,6 +31,8 @@ async function copies(page: Page, primary: boolean) {
     await expect(detail).toContainText('Reading requires a running, verified copy');
     await expect(button(detail, 'Review database read')).toHaveCount(0);
   } else {
+    await expect(cards.locator('.copy-recorded').first()).toBeVisible();
+    await expect(cards.locator('.copy-verified')).toHaveText('Verified');
     await cards.getByRole('button', { name: /Copy 03/ }).press('Enter');
     const manage = detail.getByRole('region', { name: 'Manage working copy' });
     const remove = manage.getByRole('button', { name: /^Remove/ });
@@ -48,6 +50,26 @@ async function workbench(page: Page, primary: boolean) {
   const bench = page.locator('.workbench');
   if (primary) {
     await expect(copyPicker(page)).toBeDisabled();
+    const divider = bench.getByRole('separator', { name: 'Resize workbench panels' });
+    const source = bench.locator('.bench-slot').first();
+    const width = () => source.evaluate((node) => node.getBoundingClientRect().width);
+    const start = await width();
+    await divider.press('ArrowLeft');
+    await expect.poll(width).toBeLessThan(start - 8);
+    // Wait for the resize observer to record the applied split before stacking.
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve) =>
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+        ),
+    );
+    const adjusted = await width();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(bench.locator('.bench-switch')).toBeVisible();
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await expect(divider).toBeVisible();
+    // Ratio retention is rounded to a whole percentage point.
+    await expect.poll(async () => Math.abs((await width()) - adjusted)).toBeLessThan(8);
     await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Application');
     const app = bench.getByRole('region', { name: 'Application', exact: true });
     const replace = app.getByRole('button', { name: /^Replace build/ });
@@ -62,6 +84,10 @@ async function workbench(page: Page, primary: boolean) {
     await expect(replace).toHaveCount(0);
   } else {
     const arrange = bench.locator('.bench-arrange');
+    await expect(arrange.getByLabel('First panel')).toBeInViewport();
+    const half = button(arrange, '50 / 50');
+    await half.press('Space');
+    await expect(half).toHaveAttribute('aria-pressed', 'true');
     await arrange.getByLabel('First panel').selectOption('events');
     await arrange.locator('summary').press('Enter');
     const template = bench.locator('.bench-saved');
@@ -83,6 +109,7 @@ async function database(page: Page, primary: boolean) {
   const db = page.locator('.db-query');
   if (!primary) {
     await page.locator('.bench-arrange summary').press('Enter');
+    await expect(page.locator('.bench-switch select')).toHaveValue('database');
     const edit = button(db, 'Temporary edit');
     await edit.press('Enter');
     await expect(copyPicker(page)).toBeDisabled();
@@ -181,6 +208,9 @@ async function logs(page: Page, primary: boolean) {
     await expect(events.getByRole('button')).toHaveCount(1);
     await expect(details).toContainText('Export started');
   } else {
+    await expect(viewer.locator('.trace-availability strong')).toHaveText(
+      'Playwright trace excluded by policy.',
+    );
     await expect(details).toContainText('Reason · policy');
     await button(viewer, 'Live').press('Enter');
     await button(viewer, 'Pause follow').press('Enter');
@@ -216,6 +246,7 @@ async function runner(page: Page, primary: boolean) {
     await button(page, '← Resume Test runner').press('Enter');
     await expect(desk).toContainText('Original image · Generation 1 · Revision 0');
   } else {
+    await expect(desk).toContainText('open the receipt once');
     await expect(button(desk, 'Review history access')).toBeEnabled();
     await button(desk, 'Setup').press('Enter');
     await desk.getByRole('radio', { name: /Clean profile seed/ }).check();
@@ -253,6 +284,11 @@ async function storage(page: Page, primary: boolean) {
     await expect(detail).not.toContainText('review cleanup');
   } else {
     await desk.getByRole('button', { name: /^Database snapshots/ }).press('Enter');
+    await expect(desk.getByRole('button', { name: /^Database snapshots/ })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await expect(detail.getByRole('heading', { name: 'Whole library' })).toBeVisible();
     await expect(detail.locator('.usage-figure')).toHaveText('9,437,184 B');
     await button(desk, 'Limits and location').press('Enter');
     const preview = desk.locator('.usage-policy');
@@ -295,6 +331,7 @@ async function diagnostic(page: Page, primary: boolean) {
   } else {
     await button(desk, 'Refresh quick checks').press('Enter');
     await expect(desk.locator('.run-row')).toHaveCount(2);
+    await expect(desk.locator('.run-row').first()).toContainText('Library · ready');
     await button(desk, 'Clear check history').press('Enter');
     await expect(desk).toContainText('Check history cleared');
     await button(desk, 'Health').press('Enter');
@@ -309,6 +346,9 @@ async function settings(page: Page, primary: boolean) {
   const index = page.locator('.settings-index');
   const sections = index.getByRole('navigation', { name: 'Settings sections' });
   if (primary) {
+    await expect(button(index, 'Disconnect this tab')).toHaveAccessibleDescription(
+      /ends access in this tab/,
+    );
     await button(index, 'Check current access').press('Enter');
     await expect(index).toContainText('Selected capture');
     await expect(index).toContainText('1 of 4');
@@ -336,6 +376,8 @@ async function settings(page: Page, primary: boolean) {
     await search.fill('minimize decorative');
     await expect(sections.getByRole('button')).toHaveText(['Performance']);
     await button(sections, 'Performance').press('Enter');
+    await expect(button(sections, 'Performance')).toBeInViewport({ ratio: 0.95 });
+    await expect(index.getByRole('heading', { name: 'Performance', exact: true })).toBeFocused();
     await expect(search).toHaveValue('');
     await index.getByLabel('Minimize motion in this tab').check();
     await expect(page.locator('.workspace')).toHaveAttribute('data-motion', 'Reduced');

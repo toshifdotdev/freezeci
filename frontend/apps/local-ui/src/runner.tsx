@@ -234,12 +234,14 @@ export function Runner({
             Parent · Attempt {attempt.retry + 1} · {attempt.status} · {time(attempt.created)}
           </p>
           <p>
-            Review the latest 20 local test observations and their linked findings for this copy.
-            Open the approved history once from its receipt. Choose two runs to align their inputs
-            and outcomes.
+            Approve access in the terminal, then open the receipt once to see up to 20 runs and
+            their linked findings for this copy.{' '}
+            {tab === 'Compare'
+              ? 'Choose two runs to compare inputs and outcomes.'
+              : 'Opening history does not run tests.'}
           </p>
           <Button
-            className="quiet-action"
+            className="action"
             isDisabled={blocked || !!restriction}
             onPress={() => review('finding list')}
           >
