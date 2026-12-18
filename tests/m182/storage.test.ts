@@ -1412,6 +1412,110 @@ it('Q4 isolates signed row cursors across copies, generations, revisions and fil
     }),
   );
 });
+it('Q4 binds filtered payment pages to the reader, library, exact query and five-minute deadline', async () => {
+  await nativeStore(async (o) =>
+    access(o, false, async (s) => {
+      const p = projects.checkout,
+        w = { ...modelCapture(s, p), revision: 3 };
+      const rows = new Map([
+        [
+          'payments',
+          [
+            'purchase-private\tsucceeded\tevent-a',
+            'purchase-private\tfailed\tevent-b',
+            'purchase-private\tsucceeded\tevent-c',
+          ],
+        ],
+      ]);
+      const q = {
+        table: 'payments',
+        direction: 'asc',
+        filter: { field: 'status', equals: 'succeeded' },
+        limit: 1,
+      } as const;
+      for (const field of ['event_id', 'amount_cents'])
+        expect(() => browse(s, w, p, rows, { ...q, filter: { field, equals: 'event-a' } })).toThrow(
+          /^permissions$/,
+        );
+      expect(() =>
+        browse(s, w, p, rows, { table: 'inventory', direction: 'asc', limit: 1 }),
+      ).toThrow(/^permissions$/);
+
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const first = browse(s, w, p, rows, q);
+        const cursor = first.next!;
+        expect(cursor).toBeTruthy();
+        const resume = { ...q, cursor };
+        for (const change of [{ id: randomUUID() }, { principal: randomUUID() }])
+          expect(() => browse({ ...s, ...change }, w, p, rows, resume)).toThrow(/^conflict$/);
+        expect(() => browse(s, w, p, rows, { ...resume, direction: 'desc' })).toThrow(/^conflict$/);
+        expect(() =>
+          browse(s, w, p, rows, { ...resume, filter: { field: 'status', equals: 'failed' } }),
+        ).toThrow(/^conflict$/);
+        const [key, expires, proof] = cursor.split('.');
+        for (const invalid of [
+          [key, '', proof],
+          [key, expires, ''],
+        ])
+          expect(() => browse(s, w, p, rows, { ...q, cursor: invalid.join('.') })).toThrow(
+            /^conflict$/,
+          );
+        vi.setSystemTime(Date.now() + 299999);
+        const last = browse(s, w, p, rows, resume);
+        expect(first.total).toBe(2);
+        expect(last.next).toBeNull();
+        const values = { marker: '[masked]', status: 'succeeded', event_id: '[masked]' };
+        expect([...first.items, ...last.items].map((item) => item.values)).toEqual([
+          values,
+          values,
+        ]);
+        expect(first.items[0]!.record).not.toBe(last.items[0]!.record);
+        expect(JSON.stringify([first, last])).not.toMatch(/purchase-private|event-[abc]/);
+        vi.setSystemTime(Date.now() + 1);
+        expect(() => browse(s, w, p, rows, resume)).toThrow(/^conflict$/);
+      } finally {
+        vi.useRealTimers();
+      }
+    }),
+  );
+});
+it('Q4 aligns masked reservation keys before filtering and paging paired checkpoint rows', () => {
+  const same = Array.from({ length: 20 }, (_, i) => 'hold_same_' + i + '\t77\t1\theld');
+  const before = new Map([
+    ['reservations', ['hold_old\t77\t2\theld', 'hold_edit\t77\t3\theld', ...same]],
+    ['adjustments', ['1\thold_edit\t-3']],
+  ]);
+  const after = new Map([
+    ['reservations', [...same, 'hold_edit\t77\t4\theld', 'hold_new\t77\t5\theld']],
+    ['adjustments', ['1\thold_edit\t-4']],
+  ]);
+  const read = (changesOnly: boolean, page: number) =>
+    compare(projects.reservation, before, after, { table: 'reservations', changesOnly, page });
+  const summary = read(true, 1);
+  const reservations = summary.find((t) => t.table === 'reservations')!;
+  expect(reservations).toMatchObject({ left: 22, right: 22, added: 1, removed: 1, modified: 1 });
+  const row = (qty: string) => ({ reference: '[masked]', sku: '77', qty, status: 'held' });
+  expect(reservations.page?.total).toBe(3);
+  expect(reservations.page?.rows).toHaveLength(3);
+  expect(reservations.page?.rows).toEqual(
+    expect.arrayContaining([
+      { before: row('2'), after: null },
+      { before: row('3'), after: row('4') },
+      { before: null, after: row('5') },
+    ]),
+  );
+  const adjustments = summary.find((t) => t.table === 'adjustments')!;
+  expect(adjustments).not.toHaveProperty('page');
+  expect(adjustments.changes[0]!.after?.ref).toBe('[masked]');
+  expect(JSON.stringify(summary)).not.toContain('hold_');
+  const full = read(false, 2).find((t) => t.table === 'reservations')!;
+  expect(full.page?.total).toBe(23);
+  expect(full.page?.rows).toHaveLength(3);
+  expect(full.changes).toEqual(reservations.changes);
+  expect(() => read(true, 2)).toThrow(/^stale$/);
+  for (const page of [0, 1.5, 12]) expect(() => read(false, page)).toThrow(/^stale$/);
+});
 it('Q6 computes the next row digest without writing, rejects stale comparisons and scopes edits on both profiles', () => {
   for (const p of Object.values(projects)) {
     const sales = p.primary === 'orders';

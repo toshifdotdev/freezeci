@@ -2354,6 +2354,126 @@ it('keeps a journaled export error on hold and signs its exact disposition witho
   }
 });
 
+it('withholds project data when scope is absent, stale or withdrawn mid-read', async () => {
+  const { store, pick, before, audit, native } = await create();
+  const grants = {
+    history: true,
+    workingCopies: true,
+    reviewCheckpoints: true,
+    organize: true,
+  } as const;
+  const limited = await openDispatch(store, { ...pick, ...grants }, outcome);
+  const summaryOnly = await openDispatch(store, { ...pick, storageSummary: true }, outcome);
+  const allowed = await openDispatch(store, { ...pick, ...grants, storageSummary: true }, outcome);
+  try {
+    const yes = () => true;
+    for (const port of [native, limited, summaryOnly]) {
+      for (const read of [port.storage, port.dependencies]) {
+        await expect(read(before.head, yes)).rejects.toMatchObject({ reason: 'denied' });
+      }
+    }
+    const reads = [
+      allowed.storage,
+      allowed.dependencies,
+      allowed.saved,
+      allowed.environments!,
+      allowed.checkpoints!,
+    ];
+    for (const read of reads) {
+      await expect(read(sha('stale'), yes)).rejects.toMatchObject({ reason: 'conflict' });
+      await expect(read(before.head, () => false)).rejects.toMatchObject({ reason: 'conflict' });
+      let checks = 0;
+      await expect(read(before.head, () => ++checks === 1)).rejects.toMatchObject({
+        reason: 'revoked',
+      });
+      expect(checks).toBe(2);
+    }
+    expect(await allowed.storage(before.head, yes)).toMatchObject({
+      images: 0,
+      databases: 0,
+      logical: 0,
+      uniquePayload: 0,
+      pendingDeletion: 0,
+      staged: 0,
+      residualFiles: 0,
+    });
+    expect(await allowed.check(true)).not.toHaveProperty('observation');
+    expect(await allowed.list()).toEqual([]);
+    expect(await audit()).toEqual(before);
+  } finally {
+    limited.history!.close();
+    allowed.history!.close();
+  }
+});
+
+it('requires separate machine consent and includes only selected counters in a support preview', async () => {
+  const { store, pick, before, audit, pin } = await create();
+  const support = { file: 'summary.freezeci', recipient: 'age1' + 'q'.repeat(58) };
+  const settings = { ...pick, history: true, support } as const;
+  const limited = await openDispatch(store, settings, outcome);
+  const allowed = await openDispatch(store, { ...settings, machineSummary: true }, outcome);
+  const counters = {
+    health: false,
+    operations: false,
+    availableMiB: false,
+    copiesNeedingAttention: true,
+  };
+  const yes = () => true;
+  try {
+    await expect(limited.prepareSupport(before.head, yes, counters)).rejects.toMatchObject({
+      reason: 'denied',
+    });
+    await expect(allowed.prepareSupport(sha('stale'), yes, counters)).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+    let checks = 0;
+    await expect(
+      allowed.prepareSupport(before.head, () => ++checks === 1, counters),
+    ).rejects.toMatchObject({ reason: 'denied' });
+    expect(checks).toBe(2);
+    const attention = await allowed.prepareSupport(before.head, yes, counters);
+    expect(attention.fields).toEqual({
+      health: null,
+      operations: null,
+      availableMiB: null,
+      copiesNeedingAttention: 0,
+    });
+    const disk = await allowed.prepareSupport(before.head, yes, {
+      ...counters,
+      availableMiB: true,
+      copiesNeedingAttention: false,
+    });
+    expect(disk.fields).toEqual({
+      health: null,
+      operations: null,
+      availableMiB: expect.any(Number),
+      copiesNeedingAttention: null,
+    });
+    expect(disk.request).not.toBe(attention.request);
+    await access(store, false, async (s) => {
+      verifySupport(s, attention, attention.request);
+      verifySupport(s, disk, disk.request);
+      expect(() => verifySupport(s, { ...disk, fields: attention.fields }, disk.request)).toThrow();
+    });
+    const queued = await allowed.prepare(pin);
+    const approve = vi.fn();
+    await queued.claim(true, approve);
+    expect(approve).toHaveBeenCalledOnce();
+    try {
+      await expect(allowed.prepareSupport(before.head, yes, counters)).rejects.toMatchObject({
+        reason: 'conflict',
+      });
+    } finally {
+      await queued.withdraw();
+    }
+    expect((await allowed.check()).reason).toBe('ready');
+    expect(await audit()).toEqual(before);
+  } finally {
+    allowed.history!.close();
+    limited.history!.close();
+  }
+});
+
 it('signs only selected support counters for one local destination and refuses stale or substituted requests', async () => {
   const { store, pick, native, before, audit } = await create();
   const support = { file: 'check.freezeci', recipient: 'age1' + 'q'.repeat(58) };

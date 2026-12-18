@@ -6621,7 +6621,6 @@
   overflow: auto;
 }
 
-/* Keep the active tool above secondary controls on narrow screens. */
 .workspace .health-note {
   display: none;
 }

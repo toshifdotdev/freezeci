@@ -154,6 +154,7 @@ export async function refuseCopyActions(
     reviewCheckpoints: true,
     reviewRuns: true,
     reviewFacts: true,
+    storageSummary: true,
   } as const;
   const service = await openDispatch(store, scope, outcome);
   const session = randomUUID();
@@ -174,6 +175,22 @@ export async function refuseCopyActions(
     const opened = await service.environments!(initial.revision, () => true);
     assert.equal(opened.items.length, 1);
     assert.equal(opened.items[0]?.verified, true);
+    // Library usage spans the vault but the retention projection belongs
+    // to the selected attempt only. This fresh copy must show no reclaimable bytes.
+    const usage = await service.storage(initial.revision, () => true);
+    assert(usage.databases > 0 && usage.images > 0);
+    assert.equal(usage.logical, usage.uniquePayload + usage.deduplicationSavings);
+    assert.equal(usage.missingOrWrongLength, 0);
+    const detail = await service.dependencies(initial.revision, () => true);
+    assert.equal(detail.integrity, 'observed');
+    assert.equal(detail.active, 1);
+    assert.equal(detail.modified, 0);
+    assert.equal(detail.eligible, false);
+    assert.equal(detail.estimate, 0);
+    for (const role of ['database', 'image'])
+      assert(detail.parts.some((part) => part.role === role && part.bytes > 0 && part.present));
+    for (const part of detail.parts)
+      assert.deepEqual(Object.keys(part).sort(), ['bytes', 'present', 'role', 'shared']);
     const history = await service.list();
     // A paired retry must not inherit a failed attempt's copy, even when
     // the project, actor and copy generation are otherwise correct.
@@ -182,6 +199,9 @@ export async function refuseCopyActions(
     try {
       const check = await other.check();
       assert.deepEqual((await other.environments!(check.revision, () => true)).items, []);
+      const retryDetail = await other.dependencies(check.revision, () => true);
+      assert.equal(retryDetail.active, 0);
+      assert.equal(retryDetail.integrity, 'observed');
       const activity = await other.list();
       await assert.rejects(other.prepare(read), { reason: 'unavailable' });
       await assert.rejects(other.prepare(edit), { reason: 'unavailable' });
