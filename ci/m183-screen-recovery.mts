@@ -95,8 +95,76 @@ async function recoverWorkbench(page: Page) {
   await expect(picker).toHaveValue(copy);
 }
 
+async function checkpoint(page: Page, primary: boolean) {
+  const list = page.locator('.checkpoint-page');
+  const review = page.locator('.checkpoint-review');
+  const send = button(review, 'Request terminal approval');
+  const cancel = button(review, 'Back to checkpoints');
+  await button(list, 'Verify checkpoint').press('Enter');
+  await expect(review).toContainText('Verification receipt only');
+  await expect(send).toBeEnabled();
+  await cancel.press('Enter');
+  await button(list, primary ? 'Review branch' : 'Restore as new copy').press('Enter');
+  await expect(review).toContainText('New working copy · Generation 1');
+  await expect(review.getByRole('heading', { level: 2 })).toHaveText(
+    primary ? 'Branch from checkpoint' : 'Restore as new copy',
+  );
+  await cancel.press('Enter');
+  // Acknowledging the old deletion must not consent to a new request.
+  await button(list, 'Review deletion').press('Enter');
+  const consent = review.getByRole('checkbox');
+  await expect(consent).not.toBeChecked();
+  await expect(send).toBeDisabled();
+  await consent.check();
+  await expect(send).toBeEnabled();
+  await interrupt(page, primary ? 'freeze' : 'pagehide');
+  await expect(review).toHaveCount(0);
+  await expect(page.locator('#pair-code')).toHaveValue('');
+}
+
+async function editBoundary(db: Locator) {
+  const key = db.getByLabel('Debug key');
+  const before = db.getByLabel('Expected value');
+  const after = db.getByLabel('New value');
+  const consent = db.getByRole('checkbox');
+  await button(db, 'Add debug row').press('Enter');
+  await expect(before).toHaveCount(0);
+  await expect(after).toHaveValue('');
+  await key.fill('2');
+  await after.fill('0');
+  await expect(consent).toBeDisabled();
+  await key.fill('3');
+  await expect(db.locator('.edit-diff del')).toHaveText('Absent');
+  await consent.check();
+  await expect(button(db, 'Request insert approval')).toBeEnabled();
+  await key.fill('4');
+  await expect(consent).not.toBeChecked();
+  await consent.check();
+  await button(db, 'Delete debug row').press('Enter');
+  await expect(key).toHaveValue('');
+  await expect(before).toHaveValue('');
+  await expect(after).toHaveCount(0);
+  await expect(consent).not.toBeChecked();
+  await key.fill('99');
+  await before.fill('10001');
+  await expect(consent).toBeDisabled();
+  await before.fill('10000');
+  await expect(db.locator('.edit-diff ins')).toHaveText('Deleted');
+  await consent.check();
+  await expect(button(db, 'Request delete approval')).toBeEnabled();
+  await button(db, 'Update original').press('Enter');
+  await expect(key).toHaveCount(0);
+  await expect(before).toHaveValue('');
+  await expect(after).toHaveValue('');
+  await expect(consent).not.toBeChecked();
+  await expect(button(db, 'Request update approval')).toBeDisabled();
+}
+
 async function database(page: Page) {
   const db = page.locator('.db-query');
+  await button(db, 'Temporary edit').press('Enter');
+  await editBoundary(db);
+  await button(db, 'Discard draft and return to read').press('Enter');
   const filter = db.getByLabel('Filter field');
   await filter.selectOption('status');
   await db.getByLabel('Match exactly').fill('pending');
@@ -131,6 +199,7 @@ async function logs(page: Page, primary: boolean) {
 export async function exerciseRecovery(page: Page, surface: Surface, primary: boolean) {
   const route = page.url();
   if (surface === 'restore') await restore(page, primary);
+  else if (surface === 'checkpoint') await checkpoint(page, primary);
   else if (surface === 'storage') await storage(page, primary);
   else if (surface === 'diagnostic' && primary) await diagnostics(page);
   else if (surface === 'database' && !primary) await database(page);

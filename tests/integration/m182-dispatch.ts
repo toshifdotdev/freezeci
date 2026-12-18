@@ -297,3 +297,213 @@ export async function refuseCopyActions(
     service.history?.close();
   }
 }
+
+// These are independent synthetic decisions. Never turn a refused operation
+// into an approval or pass live values to the browser, CI log or another tab.
+export async function verifyApprovedReads(
+  home: string,
+  client: LocalClient,
+  project: 'checkout' | 'reservation',
+  capture: string,
+  copy: string,
+  run: string,
+) {
+  assert(process.argv[2] === '--workspace-native' && process.env.FREEZECI_M182_LIVE === 'true');
+  const before = unwrap(await client.environments.list());
+  const current = before.items[0];
+  assert(before.total === 1 && current?.copy === copy && current.verified && !current.modified);
+  const checkpoints = unwrap(await client.study.checkpoints());
+  const environment = { copy, generation: 1, revision: 0 };
+  const session = randomUUID();
+  const base = { session, subject: null, sequence: 0 };
+  const table = project === 'checkout' ? 'orders' : 'inventory';
+  const fields = project === 'checkout' ? ['status', 'amount_cents'] : ['sku', 'available'];
+  const query = { table, fields, direction: 'asc' as const, limit: 1, offset: 0, filter: null };
+  const service = await openDispatch(
+    { home, provider: 'secret-service' },
+    {
+      project,
+      capture,
+      history: true,
+      workingCopies: true,
+      reviewFacts: true,
+      reviewDatabase: true,
+      reviewApplication: true,
+      reviewLogs: true,
+      reviewRuns: true,
+    },
+    {
+      success(id, data, command) {
+        assert(command && ['db rows', 'db query', 'app logs', 'finding list'].includes(command));
+        assert('issue' in data && data.issue === null && 'payload' in data);
+        return success(command, id, data, 'complete');
+      },
+      failure(id, error, command) {
+        assert(command);
+        return failure(command, id, error, true);
+      },
+    },
+  );
+  try {
+    const ids = new Set<string>();
+    let expectedRow: string[] | undefined;
+    for (const action of ['facts', 'db query', 'app logs', 'finding list'] as const) {
+      const plan = await service.prepare(
+        action === 'facts'
+          ? { ...base, action, facts: environment }
+          : action === 'db query'
+            ? { ...base, action, database: query, environment }
+            : { ...base, action, environment },
+      );
+      const { request } = plan;
+      const proof = structuredClone(plan.challenge);
+      assert(!ids.has(request.operation));
+      ids.add(request.operation);
+      assert.equal(proof.effect, action);
+      assert.equal(proof.project, project);
+      assert.equal(proof.session, session);
+      assert.equal(proof.recipient, 'requesting-paired-tab');
+      assert.equal(proof.operation, request.operation);
+      assert.equal(proof.owner.target, capture);
+      assert.equal(proof.digest.slice(0, 12), request.reference);
+      assert(proof.native);
+      if (action === 'facts' || action === 'db query') {
+        const selected = action === 'facts' ? proof.facts : proof.database;
+        assert(
+          selected &&
+            selected.copy === copy &&
+            selected.generation === 1 &&
+            selected.revision === 0,
+        );
+        assert.equal(selected.table, table);
+        assert.equal(selected.limit, 1);
+        assert.deepEqual(selected.fields, fields);
+        if (action === 'db query') {
+          assert.equal(proof.database?.order, 'asc');
+          assert.equal(proof.database?.filter, null);
+          assert.equal(proof.database?.offset, 0);
+          assert.equal(proof.database?.continuation, null);
+        }
+      } else {
+        const context = action === 'app logs' ? proof.application : proof.run;
+        assert(context && context.destination === null);
+        const target = context.request;
+        assert(target.command === action && target.target === copy);
+        const source = context.source;
+        assert(
+          source &&
+            typeof source === 'object' &&
+            'copy' in source &&
+            source.copy === copy &&
+            'generation' in source &&
+            source.generation === 1 &&
+            'revision' in source &&
+            source.revision === 0 &&
+            'modified' in source &&
+            source.modified === false,
+        );
+        if (action === 'finding list') assert(proof.run?.historySeal);
+      }
+      let deliveries = 0;
+      const guard = () => {
+        assert.deepEqual(plan.challenge, proof);
+        assert(Date.now() < proof.expires);
+      };
+      const queued = await plan.claim(true, guard);
+      assert.equal(queued.state, 'queued');
+      await assert.rejects(service.lookup(request, randomUUID()), { reason: 'conflict' });
+      await plan.start(
+        guard,
+        undefined,
+        (facts) => {
+          assert.equal(action, 'facts');
+          assert(facts.table === table);
+          expectedRow =
+            facts.table === 'orders'
+              ? [facts.status, String(facts.amountCents)]
+              : [String(facts.sku), String(facts.available)];
+          deliveries++;
+        },
+        () => {
+          throw Error('unexpected comparison');
+        },
+        (result) => {
+          assert.equal(action, 'app logs');
+          assert(result.events.length > 0 && result.events.length <= 16);
+          assert(
+            result.generation === 1 && result.revision === 0 && result.at === current.verifiedAt,
+          );
+          const checks = current.checks.slice(-16);
+          assert.equal(result.events.length, checks.length);
+          result.events.forEach((event, i) => {
+            assert.deepEqual(Object.keys(event).sort(), ['ms', 'stage', 'state']);
+            const check = checks[i];
+            assert(
+              check &&
+                event.stage === check.name &&
+                event.state === check.status &&
+                event.ms === check.ms,
+            );
+          });
+          deliveries++;
+        },
+        (page) => {
+          assert.equal(action, 'db query');
+          assert(page.total === 1 && page.next === null && !page.offer && page.rows.length === 1);
+          assert(
+            expectedRow &&
+              page.rows[0]?.length === fields.length &&
+              expectedRow.every((v, i) => page.rows[0]?.[i] === v),
+          );
+          deliveries++;
+        },
+        (history) => {
+          assert.equal(action, 'finding list');
+          assert(proof.run?.historySeal && history.historySeal === proof.run.historySeal);
+          const index = history.ids.indexOf(run);
+          assert(index >= 0);
+          const result = history.runs[index];
+          assert(
+            result &&
+              result.from === 'captured' &&
+              result.classification ===
+                (project === 'checkout' ? 'matching-failure' : 'different-failure'),
+          );
+          assert.equal(history.findings.length, 0);
+          deliveries++;
+        },
+      );
+      assert.equal(deliveries, 1);
+      const final = await service.read(request.operation);
+      assert.equal(final.status.state, 'complete');
+      assert.equal(final.status.receipt?.exit, 0);
+      assert.deepEqual(await service.lookup(request, session), final.status);
+      await assert.rejects(service.lookup(request, randomUUID()), { reason: 'conflict' });
+      await assert.rejects(plan.claim(true, guard), { reason: 'conflict' });
+      const stored = unwrap(await client.operations.show(request.operation));
+      const redacted = (value: unknown) => JSON.stringify(value) === '{"redacted":true}';
+      assert(
+        stored.result?.ok &&
+          stored.result.requestId === request.operation &&
+          redacted(stored.result.data),
+      );
+      assert.equal(stored.events.filter((e) => e.terminal).length, 1);
+      for (const event of stored.events) {
+        assert(event.operation === request.operation);
+        if (event.terminal)
+          assert(
+            event.result?.ok &&
+              event.result.requestId === request.operation &&
+              redacted(event.result.data),
+          );
+        else assert(event.result === null);
+      }
+      assert.equal(deliveries, 1);
+    }
+    assert.deepEqual(unwrap(await client.environments.list()), before);
+    assert.deepEqual(unwrap(await client.study.checkpoints()), checkpoints);
+    assert.equal(unwrap(await client.investigations.verify(capture)).status, 'verified');
+  } finally {
+    service.history?.close();
+  }
+}

@@ -24,16 +24,25 @@ async function readArchive(size: number) {
   assert(!process.stdin.isTTY);
   const archive = Buffer.alloc(size);
   let used = 0;
-  const timer = setTimeout(() => process.stdin.destroy(new Error('timeout')), 30000);
+  // A progressing transfer can outlast a single idle interval. Keep a hard
+  // wall-clock bound as well, so a slow trickle cannot retain the archive.
+  const expire = () => {
+    console.error('M183 product input timed out');
+    process.stdin.destroy(new Error('timeout'));
+  };
+  const deadline = setTimeout(expire, 60000);
+  const idle = setTimeout(expire, 30000);
   try {
     for await (const chunk of process.stdin) {
       assert(Buffer.isBuffer(chunk) && chunk.length <= size - used);
       used += chunk.copy(archive, used);
+      if (chunk.length) idle.refresh();
     }
     assert.equal(used, size);
     return archive;
   } finally {
-    clearTimeout(timer);
+    clearTimeout(idle);
+    clearTimeout(deadline);
   }
 }
 

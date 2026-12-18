@@ -239,8 +239,9 @@ async function journey(project: 'checkout' | 'reservation') {
         assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
       }
       if (native) {
-        const { refuseCopyActions } = await import('./m182-dispatch.ts');
+        const { refuseCopyActions, verifyApprovedReads } = await import('./m182-dispatch.ts');
         await refuseCopyActions(home, client, project, target, copy.copy, retry.id);
+        await verifyApprovedReads(home, client, project, target, copy.copy, experiment.id);
         assert.deepEqual(unwrap(await client.investigations.overview(target)), original);
       }
       if (native && project === 'checkout') {
