@@ -11,7 +11,6 @@ import { RunReader } from './runner';
 import { QueryGrid, ComparisonGrid } from './database';
 import { Dashboard } from './dashboard';
 
-const themes = ['System', 'Carbon', 'Frost'] as const;
 const environmentActions = {
   rerun: 'Run isolated test',
   'finding list': 'Review run history',
@@ -1177,7 +1176,7 @@ function LockMark() {
 }
 
 export function Paired() {
-  const [palette, select] = useState<(typeof themes)[number]>('System');
+  const [ready, enablePairing] = useState(false);
   const [view, setView] = useState<View | null>(null);
   const [message, setMessage] = useState('');
   const [pairing, setPairing] = useState(false);
@@ -1217,6 +1216,8 @@ export function Paired() {
     window.addEventListener('hashchange', hide);
     window.addEventListener('offline', offline);
     workers?.addEventListener('controllerchange', hide);
+    // The exported page must not accept a code before the clearing handlers are active.
+    enablePairing(true);
     return () => {
       document.removeEventListener('visibilitychange', changed);
       document.removeEventListener('freeze', hide);
@@ -1238,7 +1239,7 @@ export function Paired() {
     if (view && panel.current) panel.current.hidden = !scope.current?.alive(view.epoch);
   });
   function connect() {
-    if (scope.current || pairing || !input.current) return;
+    if (!ready || scope.current || pairing || !input.current) return;
     const code = input.current.value;
     input.current.value = '';
     if (!trusted()) {
@@ -1263,7 +1264,6 @@ export function Paired() {
         clear();
         scope.current = null;
         setView(null);
-        select('System');
         setPairing(false);
         setMessage(reason);
       },
@@ -1273,7 +1273,7 @@ export function Paired() {
     void api.pair(code, location.pathname);
   }
   return (
-    <div className="compat paired" data-palette={palette} data-entry={!hasSession}>
+    <div className="compat paired" data-palette="System" data-entry={!hasSession}>
       <a
         className="skip"
         href="#main"
@@ -1314,24 +1314,6 @@ export function Paired() {
               </span>
             )}
           </div>
-          <fieldset>
-            <legend className="sr-only">Appearance</legend>
-            <span className="palette-label" aria-hidden="true">
-              Theme
-            </span>
-            {themes.map((name) => (
-              <label key={name}>
-                <input
-                  type="radio"
-                  className="sr-only"
-                  name="appearance"
-                  checked={palette === name}
-                  onChange={() => select(name)}
-                />
-                <span>{name}</span>
-              </label>
-            ))}
-          </fieldset>
         </header>
         <main id="main" tabIndex={-1} ref={main}>
           {view && api ? (
@@ -1392,7 +1374,7 @@ export function Paired() {
                     autoCorrect="off"
                     spellCheck={false}
                     maxLength={32}
-                    disabled={pairing}
+                    disabled={!ready || pairing}
                     aria-invalid={message === invalidCode}
                     aria-describedby="code-tip response"
                     onChange={() => {
@@ -1405,7 +1387,7 @@ export function Paired() {
                   <p role="status" id="response" aria-atomic="true">
                     {pairing ? 'Checking the code with your terminal…' : message}
                   </p>
-                  <Button className="action" isDisabled={pairing} onPress={connect}>
+                  <Button className="action" isDisabled={!ready || pairing} onPress={connect}>
                     {pairing ? 'Pairing…' : 'Pair tab'}
                   </Button>
                 </div>

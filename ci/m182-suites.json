@@ -1,5 +1,5 @@
 {
-  "added": 382,
+  "added": 395,
   "files": [
     "tests/boundary.test.ts",
     "tests/bridge.test.ts",
@@ -74,12 +74,12 @@
     "tests/m18/workflow.test.ts": 2,
     "tests/m182/bare.test.ts": 8,
     "tests/m182/capture-host.test.ts": 4,
-    "tests/m182/client.test.ts": 13,
+    "tests/m182/client.test.ts": 20,
     "tests/m182/contracts.test.ts": 60,
     "tests/m182/custody.test.ts": 8,
-    "tests/m182/dashboard.test.ts": 16,
+    "tests/m182/dashboard.test.ts": 18,
     "tests/m182/discovery.test.ts": 5,
-    "tests/m182/dispatch.test.ts": 38,
+    "tests/m182/dispatch.test.ts": 40,
     "tests/m182/events.test.ts": 9,
     "tests/m182/finalization.test.ts": 4,
     "tests/m182/foundation.test.ts": 10,
@@ -99,7 +99,7 @@
     "tests/m182/sessions.test.ts": 6,
     "tests/m182/snapshot.test.ts": 2,
     "tests/m182/source.test.ts": 3,
-    "tests/m182/storage.test.ts": 63,
+    "tests/m182/storage.test.ts": 65,
     "tests/m182/terminal.test.ts": 12,
     "tests/m182/welcome.test.ts": 2,
     "tests/m182/workflow.test.ts": 2

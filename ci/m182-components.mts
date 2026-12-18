@@ -234,8 +234,11 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await r.continue();
         });
         await page.goto(host.origin);
-        for (const v of ['Carbon', 'Frost', 'System'])
-          await page.getByText(v, { exact: true }).click();
+        await expect(page.locator('.topline')).toBeVisible();
+        await expect(page.locator('.topline :is(input,button,select,fieldset)')).toHaveCount(0);
+        if (!paired)
+          for (const v of ['Carbon', 'Frost', 'System'])
+            await page.getByText(v, { exact: true }).click();
         const button = (name: string) => page.getByRole('button', { name, exact: true });
         if (paired) {
           const input = page.getByLabel('Pairing code', { exact: true });
@@ -270,9 +273,9 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           const hint = (online: boolean) => 'Browser reports ' + (online ? 'online' : 'offline');
           await expect(local).toContainText(hint(actual));
           const main = page.locator('main');
-          const appearance = page.getByRole('radio', { name: 'Carbon' });
+          const skip = page.getByRole('link', { name: 'Skip to main' });
           for (const inside of [true, false]) {
-            await (inside ? button('Refresh activity') : appearance).focus();
+            await (inside ? button('Refresh activity') : skip).focus();
             const checked = page.waitForResponse(
               (r) => r.url() === host.origin + '/local/v1/capabilities' && r.status() === 200,
             );
@@ -285,7 +288,7 @@ export async function exercise(sources: Map<string, string>, counter: string) {
             assert.equal(masked, true);
             await checked;
             await expect(activity).toBeVisible();
-            await expect(inside ? main : appearance).toBeFocused();
+            await expect(inside ? main : skip).toBeFocused();
             await expect(local).toContainText(hint(false));
             await page.evaluate(() => {
               Object.defineProperty(navigator, 'onLine', { value: true, configurable: true });
@@ -509,7 +512,8 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           try {
             await expect.poll(() => !!release).toBe(true);
             await expect(editor).toBeHidden();
-            await page.locator('.topline').getByText('Frost', { exact: true }).click();
+            await page.emulateMedia({ colorScheme: 'dark' });
+            await expect(page.locator('.topline fieldset')).toHaveCount(0);
             await expect(editor).toBeHidden();
           } finally {
             release?.();

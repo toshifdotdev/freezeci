@@ -423,8 +423,21 @@ async function exercise(
         );
       assert.equal(await page.locator('html').getAttribute('data-fault'), null);
       const cold = await timing();
-      await page.locator('label').filter({ hasText: 'Carbon' }).click();
-      await expect(page.locator('.compat')).toHaveAttribute('data-palette', 'Carbon');
+      const theme = async (target: Page, name: string) => {
+        const root = target.locator('.compat');
+        await expect(target.locator('.topline :is(input,button,select,fieldset)')).toHaveCount(0);
+        if (kind === 'paired') {
+          await expect(target.getByLabel('Pairing code', { exact: true })).toBeEnabled();
+          const colorScheme = name === 'Carbon' ? 'dark' : name === 'Frost' ? 'light' : null;
+          await target.emulateMedia({ colorScheme });
+          await expect(root).toHaveAttribute('data-palette', 'System');
+          if (colorScheme) await expect(root).toHaveCSS('color-scheme', colorScheme);
+        } else {
+          await target.locator('label').filter({ hasText: name }).click();
+          await expect(root).toHaveAttribute('data-palette', name);
+        }
+      };
+      await theme(page, 'Carbon');
       const usable = Math.ceil(performance.now() - before);
       const css = cold.filter(([name]) => name.endsWith('.css'));
       const js = cold.filter(([name]) => name.endsWith('.js'));
@@ -466,12 +479,8 @@ async function exercise(
         css.length - new Set(css.map(([path]) => path)).size,
         usable,
       ]);
-      const theme = async (name: string) => {
-        await page.locator('label').filter({ hasText: name }).click();
-        await expect(page.locator('.compat')).toHaveAttribute('data-palette', name);
-      };
       for (const name of ['Carbon', 'Frost', 'System']) {
-        await theme(name);
+        await theme(page, name);
         points.push(await capture(page));
       }
       await page.emulateMedia({ colorScheme: 'dark' });
@@ -551,8 +560,7 @@ async function exercise(
         return seen;
       });
       for (const name of ['Carbon', 'Frost', 'System']) {
-        await probe.locator('label').filter({ hasText: name }).click();
-        await expect(probe.locator('.compat')).toHaveAttribute('data-palette', name);
+        await theme(probe, name);
         await painted(probe);
         await probe.waitForTimeout(250);
       }
@@ -623,8 +631,7 @@ async function exercise(
         await audit.goto(host.origin);
         await audit.evaluate(axe.source);
         for (const name of ['Carbon', 'Frost', 'System']) {
-          await audit.locator('label').filter({ hasText: name }).click();
-          await expect(audit.locator('.compat')).toHaveAttribute('data-palette', name);
+          await theme(audit, name);
           // Scan the settled palette once. A live transition needs separate contrast review.
           await painted(audit);
           await audit.waitForFunction(() =>

@@ -1,5 +1,5 @@
 import createClient from 'openapi-fetch';
-import { validPage } from './query.ts';
+import { validComparison, validPage } from './query.ts';
 import type { paths } from '@freezeci/contracts/protocol';
 import {
   descriptor,
@@ -597,16 +597,10 @@ export function channel(signal: AbortSignal) {
               (page.changesOnly
                 ? summary.modified + summary.added + summary.removed
                 : summary.left + summary.added) &&
+            (page.page === 1 || 20 * (page.page - 1) < page.total) &&
             page.records.length === Math.min(20, page.total - 20 * (page.page - 1)) &&
             new Set(page.records.map((r) => r.join)).size === page.records.length &&
-            new Set(page.fields).size === page.fields.length &&
-            page.records.every(
-              (r) =>
-                (r.before || r.after) &&
-                (!r.before || r.before.length === page.fields.length) &&
-                (!r.after || r.after.length === page.fields.length) &&
-                (!page.changesOnly || JSON.stringify(r.before) !== JSON.stringify(r.after)),
-            ),
+            validComparison(page, summary),
         );
       }
       return result;

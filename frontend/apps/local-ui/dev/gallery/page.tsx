@@ -549,6 +549,14 @@ export default function Gallery() {
           FreezeCI
         </div>
         <span>Components · Synthetic only</span>
+      </header>
+      <div className="g-body">
+        <div className="record-line">
+          <h1>Synthetic control gallery</h1>
+          <Button className="g-link" aria-expanded={expanded} onPress={() => expand(!expanded)}>
+            Preview options
+          </Button>
+        </div>
         <fieldset>
           <legend className="g-hidden">Appearance</legend>
           {['System', 'Carbon', 'Frost'].map((theme) => (
@@ -564,14 +572,6 @@ export default function Gallery() {
             </label>
           ))}
         </fieldset>
-      </header>
-      <div className="g-body">
-        <div className="record-line">
-          <h1>Synthetic control gallery</h1>
-          <Button className="g-link" aria-expanded={expanded} onPress={() => expand(!expanded)}>
-            Preview options
-          </Button>
-        </div>
         {expanded && (
           <div className="g-options">
             <Stepper

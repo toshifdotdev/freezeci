@@ -351,6 +351,23 @@ export async function openDashboard(
       unfollow?.();
     }
   }
+  // A paired read can outlive either its browser connection or the terminal
+  // grant. Fence both ends of the await and pass the same guard to storage.
+  function projection<T>(
+    gate: Gate,
+    connected: () => boolean,
+    read: (valid: () => boolean) => Promise<T>,
+  ) {
+    return guarded(async () => {
+      const valid = () =>
+        !closed && foreground() && !gate.signal.aborted && gate.valid() && connected();
+      if (!valid()) throw new Refusal(401);
+      if (!native.history) throw new Refusal(404);
+      const result = await read(valid);
+      if (!valid()) throw new Refusal(401);
+      return result;
+    });
+  }
   return {
     check: snapshot,
     support:
@@ -411,6 +428,8 @@ export async function openDashboard(
         ? (enrolled.outgoing?.selection ?? null)
         : null,
     canRestore: (capture: string) =>
+      !closed &&
+      foreground() &&
       !!enrolled.reviewRestore &&
       !!native.environments &&
       !!native.history &&
@@ -434,58 +453,34 @@ export async function openDashboard(
       });
     },
     storage(gate: Gate, revision: string, connected: () => boolean) {
-      return guarded(async () => {
-        requireGate(gate);
-        if (!native.history || !enrolled.storageSummary) throw new Refusal(404);
-        const valid = () =>
-          !closed && foreground() && !gate.signal.aborted && gate.valid() && connected();
-        const value = await native.storage(revision, valid);
-        if (!valid()) throw new Refusal(401);
-        return value;
+      return projection(gate, connected, (valid) => {
+        if (!enrolled.storageSummary) throw new Refusal(404);
+        return native.storage(revision, valid);
       });
     },
     dependencies(gate: Gate, revision: string, connected: () => boolean) {
-      return guarded(async () => {
-        requireGate(gate);
-        if (!native.history || !enrolled.storageSummary) throw new Refusal(404);
-        const valid = () =>
-          !closed && foreground() && !gate.signal.aborted && gate.valid() && connected();
-        const value = await native.dependencies(revision, valid);
-        if (!valid()) throw new Refusal(401);
-        return value;
+      return projection(gate, connected, (valid) => {
+        if (!enrolled.storageSummary) throw new Refusal(404);
+        return native.dependencies(revision, valid);
       });
     },
     checkpoints(gate: Gate, revision: string, connected: () => boolean) {
-      return guarded(async () => {
-        requireGate(gate);
-        if (!native.history || !native.checkpoints) throw new Refusal(404);
-        const valid = () =>
-          !closed && foreground() && !gate.signal.aborted && gate.valid() && connected();
-        const result = await native.checkpoints(revision, valid);
-        if (!valid()) throw new Refusal(401);
-        return result;
+      return projection(gate, connected, (valid) => {
+        if (!native.checkpoints) throw new Refusal(404);
+        return native.checkpoints(revision, valid);
       });
     },
     environments(gate: Gate, revision: string, connected: () => boolean) {
-      return guarded(async () => {
-        requireGate(gate);
-        if (!native.history || !native.environments) throw new Refusal(404);
-        const valid = () =>
-          !closed && foreground() && !gate.signal.aborted && gate.valid() && connected();
+      return projection(gate, connected, async (valid) => {
+        if (!native.environments) throw new Refusal(404);
         const result = await native.environments(revision, valid);
-        if (!valid()) throw new Refusal(401);
         return { ...result, capture: enrolled.capture };
       });
     },
     saved(gate: Gate, revision: string, connected: () => boolean) {
-      return guarded(async () => {
-        requireGate(gate);
-        const result = await native.saved(
-          revision,
-          () => !closed && foreground() && !gate.signal.aborted && gate.valid() && connected(),
-        );
-        requireGate(gate);
-        return result;
+      return projection(gate, connected, (valid) => {
+        if (!enrolled.organize) throw new Refusal(404);
+        return native.saved(revision, valid);
       });
     },
     search(

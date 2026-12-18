@@ -4,7 +4,7 @@ import { channel, trusted, Refused } from '../../frontend/apps/local-ui/src/clie
 import { instruction, reasons } from '@freezeci/contracts/local-web/v1/codec';
 import type { Wire } from '@freezeci/contracts/local-web/v1/protected';
 import { descriptor } from '../../frontend/packages/contracts/dist/descriptor.js';
-import { row, appearance } from './fixture.ts';
+import { row, appearance, storageTotals } from './fixture.ts';
 
 // Synthetic fetch peer. Exercise the actual generated client's correlation,
 // response validation and epoch logic without a network or terminal.
@@ -751,6 +751,291 @@ it('binds private history reads to their selectors and keeps criteria out of pat
   expect(t.writes).toEqual(cap.nonces.slice(0, 1));
 });
 
+// Protected reads use one nonce per POST. Renew through the real client so
+// an exhausted lease or a mismatched transport cannot satisfy a refusal.
+async function checkedReplies(
+  t: ReturnType<typeof setup>,
+  read: () => Promise<unknown>,
+  valid: unknown[],
+  invalid: unknown[],
+) {
+  await t.api.pair(code);
+  for (const [index, reply] of [...valid, ...invalid].entries()) {
+    if (!t.api.canSubmit()) {
+      t.send({
+        ...cap,
+        history: true,
+        workingCopies: true,
+        nonces: Array.from({ length: 8 }, (_, n) => key(1000 + index * 8 + n)),
+      });
+      await t.api.renew([]);
+    }
+    t.send(reply);
+    if (index < valid.length) expect(await read()).toEqual(reply);
+    else await refused(read());
+    expect(t.writes).toHaveLength(index + 1);
+  }
+  expect(new Set(t.writes).size).toBe(t.writes.length);
+}
+
+it('binds checkpoint differences to the approved visible fields and exact ordered page', async () => {
+  const operation = randomUUID();
+  const pair = { join: randomUUID(), before: ['pending', '2400'], after: ['confirmed', '2400'] };
+  const totals = { left: 0, right: 0, added: 0, removed: 0, modified: 0 };
+  const sales: Wire['ComparisonResult'] = {
+    ...pairedProject(),
+    operation,
+    tables: [
+      { table: 'orders', ...totals, left: 2, right: 2, added: 1, removed: 1, modified: 1 },
+      { table: 'payments', ...totals },
+      { table: 'deliveries', ...totals },
+    ],
+    detail: {
+      table: 'orders',
+      fields: ['status', 'amount_cents'],
+      page: 1,
+      changesOnly: true,
+      total: 3,
+      records: [
+        pair,
+        { join: randomUUID(), before: null, after: ['pending', '52'] },
+        { join: randomUUID(), before: ['confirmed', '93'], after: null },
+      ],
+    },
+  };
+  const stock: Wire['ComparisonResult'] = {
+    ...pairedProject(),
+    project: 'reservation',
+    operation,
+    tables: [
+      { table: 'inventory', ...totals },
+      { table: 'reservations', ...totals },
+      { table: 'adjustments', ...totals },
+    ],
+    detail: {
+      table: 'inventory',
+      fields: ['sku', 'available'],
+      page: 1,
+      changesOnly: false,
+      total: 0,
+      records: [],
+    },
+  };
+  const unchanged = { join: randomUUID(), before: ['1', '10'], after: ['1', '10'] };
+  const tail = {
+    ...stock,
+    tables: [{ ...stock.tables[0]!, left: 21, right: 21 }, ...stock.tables.slice(1)],
+    detail: { ...stock.detail!, total: 21, page: 2, records: [unchanged] },
+  };
+  // Different masked orders can share a delivery number. These are
+  // distinct rows, each with an immutable composite key.
+  const deliveries: Wire['ComparisonResult'] = {
+    ...sales,
+    tables: [sales.tables[0]!, sales.tables[1]!, { ...sales.tables[2]!, left: 2, right: 2 }],
+    detail: {
+      table: 'deliveries',
+      fields: ['delivery'],
+      page: 1,
+      changesOnly: false,
+      total: 2,
+      records: Array.from({ length: 2 }, () => ({
+        join: randomUUID(),
+        before: ['1'],
+        after: ['1'],
+      })),
+    },
+  };
+  const invalidPair = {
+    ...deliveries,
+    tables: [deliveries.tables[0], deliveries.tables[1], { ...deliveries.tables[2], modified: 1 }],
+    detail: {
+      ...deliveries.detail!,
+      records: [
+        { join: randomUUID(), before: ['1'], after: ['2'] },
+        deliveries.detail!.records[1]!,
+      ],
+    },
+  };
+  const detail = sales.detail!;
+  const change = (patch: Partial<typeof detail>) => ({ ...sales, detail: { ...detail, ...patch } });
+  const replace = (patch: Partial<typeof pair>) =>
+    change({ records: [{ ...pair, ...patch }, ...detail.records.slice(1)] });
+  const t = setup();
+  await checkedReplies(
+    t,
+    () => t.api.comparison(cap.target, operation, t.life.signal),
+    [
+      sales,
+      stock,
+      tail,
+      deliveries,
+      replace({ before: ['pending', '-2147483648'], after: ['confirmed', '2147483647'] }),
+      { ...sales, detail: null },
+    ],
+    [
+      invalidPair,
+      { ...sales, scope: key(987) },
+      { ...sales, epoch: key(765) },
+      { ...sales, operation: randomUUID() },
+      { ...sales, project: 'reservation' },
+      { ...sales, tables: [...sales.tables].reverse() },
+      { ...sales, tables: sales.tables.map((row) => ({ ...row, added: 2 })) },
+      { ...sales, tables: sales.tables.map((row) => ({ ...row, modified: 2 })) },
+      change({ fields: ['sku', 'available'] }),
+      change({ fields: ['amount_cents', 'status'] }),
+      change({ table: 'inventory' }),
+      change({ records: [pair] }),
+      change({ total: 2 }),
+      change({ records: [pair, { ...detail.records[1]!, join: pair.join }, detail.records[2]!] }),
+      replace({ before: ['pending'] }),
+      replace({ after: ['confirmed', '001'] }),
+      replace({ after: ['confirmed', '2147483648'] }),
+      replace({ before: ['pending', '-2147483649'] }),
+      {
+        ...stock,
+        tables: [{ ...stock.tables[0]!, left: 1, right: 1, modified: 1 }, ...stock.tables.slice(1)],
+        detail: { ...stock.detail!, total: 1, records: [{ ...unchanged, after: ['2', '10'] }] },
+      },
+      {
+        ...stock,
+        tables: [{ ...stock.tables[0]!, left: 2, right: 2 }, ...stock.tables.slice(1)],
+        detail: {
+          ...stock.detail!,
+          total: 2,
+          records: [unchanged, { ...unchanged, join: randomUUID() }],
+        },
+      },
+      replace({ before: ['1', '2400'] }),
+      replace({ after: pair.before }),
+      change({ records: [{ ...pair, before: null }, ...detail.records.slice(1)] }),
+      change({ records: [{ ...pair, after: null }, ...detail.records.slice(1)] }),
+      change({ records: [pair, { ...pair, join: randomUUID() }, detail.records[2]!] }),
+      { ...tail, detail: { ...tail.detail, records: [{ ...unchanged, after: ['1', '20'] }] } },
+      change({ records: [{ ...pair, before: null, after: null }, ...detail.records.slice(1)] }),
+      {
+        ...stock,
+        tables: [{ table: 'inventory', ...totals, left: 20, right: 20 }, ...stock.tables.slice(1)],
+        detail: { ...stock.detail!, total: 20, page: 2 },
+      },
+    ],
+  );
+});
+
+it('keeps outcomes, seed contrasts and findings bound to the selected run receipt', async () => {
+  const operation = randomUUID();
+  const run: Wire['RunHistory']['runs'][number] = {
+    at: 21,
+    generation: 1,
+    revision: 0,
+    from: 'captured',
+    changed: false,
+    dirty: false,
+    source: 1,
+    profile: 1,
+    build: 1,
+    seed: 1,
+    classification: 'matching-failure',
+    status: 'failed',
+    version: 1,
+    baseline: 'main-text',
+    observed: 'main-text',
+    browser: true,
+    exit: { kind: 'exit', code: 1 },
+  };
+  const pass: typeof run = {
+    ...run,
+    at: 22,
+    from: 'clean',
+    seed: 2,
+    classification: 'passed',
+    status: 'passed',
+    observed: 'unknown',
+    exit: { kind: 'exit', code: 0 },
+  };
+  const finding: Wire['RunHistory']['findings'][number] = {
+    at: 25,
+    run: 1,
+    other: 4,
+    hypothesis: 'seed-sensitive',
+    review: 'supported',
+  };
+  const result: Wire['RunHistory'] = {
+    ...pairedProject(),
+    operation,
+    handle: randomUUID(),
+    generation: 1,
+    revision: 0,
+    contrast: 'supported',
+    more: false,
+    otherFindings: false,
+    runs: [run, pass, { ...run, at: 23 }, { ...pass, at: 24 }],
+    findings: [],
+  };
+  const failed = (patch: Partial<typeof run>) => ({
+    ...result,
+    runs: [run, { ...pass, ...patch }, ...result.runs.slice(2)],
+  });
+  const changed = (patch: Partial<typeof finding>) => ({
+    ...result,
+    contrast: null,
+    findings: [{ ...finding, ...patch }],
+  });
+  const reads = setup();
+  await checkedReplies(
+    reads,
+    () => reads.api.findings(cap.target, operation, reads.life.signal),
+    [
+      result,
+      changed({}),
+      {
+        ...result,
+        contrast: null,
+        runs: [run],
+        findings: [{ ...finding, review: 'open', other: null }],
+      },
+    ],
+    [
+      { ...result, operation: randomUUID() },
+      { ...result, scope: key(75) },
+      { ...result, epoch: key(76) },
+      { ...result, more: true },
+      { ...result, runs: [run], findings: [] },
+      failed({ seed: 3 }),
+      failed({ status: 'failed' }),
+      failed({ exit: { kind: 'signal' } }),
+      failed({ exit: { kind: 'exit', code: 1 } }),
+      changed({ run: 5 }),
+      changed({ other: 1 }),
+      changed({ other: 3, review: 'contradicted' }),
+      changed({ hypothesis: 'build-sensitive' }),
+      changed({ other: 5, review: 'open' }),
+    ],
+  );
+});
+
+it('refuses another receipt or session on the service channel', async () => {
+  const operation = randomUUID();
+  const view: Wire['ServiceEvents'] = {
+    ...pairedProject(),
+    operation,
+    generation: 1,
+    revision: 0,
+    at: 35,
+    events: [{ stage: 'smoke', state: 'pass', ms: 10 }],
+  };
+  const t = setup();
+  await checkedReplies(
+    t,
+    () => t.api.channels(cap.target, operation, t.life.signal),
+    [view],
+    [
+      { ...view, scope: key(71) },
+      { ...view, epoch: key(72) },
+      { ...view, operation: randomUUID() },
+    ],
+  );
+});
+
 function pairedProject() {
   return {
     scope: cap.target,
@@ -899,33 +1184,7 @@ it('rejects inflated storage headroom, inconsistent accounting and reserves that
   await t.api.pair(code);
   const storage: Wire['Storage'] = {
     ...pairedProject(),
-    images: 45,
-    databases: 5,
-    logical: 100,
-    uniquePayload: 50,
-    deduplicationSavings: 50,
-    physical: 65,
-    reserved: 5,
-    capacity: 100,
-    minimumFree: 10,
-    recoveryHeadroom: 10,
-    available: 25,
-    diskFree: 50,
-    workingVolumesLastObserved: 0,
-    checkpoints: 5,
-    pinned: 0,
-    staged: 2,
-    quarantined: 1,
-    pendingDeletion: 2,
-    backup: 0,
-    totalLibrary: 65,
-    externalStaging: 0,
-    residualFiles: 0,
-    missingOrWrongLength: 0,
-    transferReservations: 0,
-    retentionDays: 7,
-    warningPercent: 80,
-    criticalPercent: 95,
+    ...storageTotals(),
   };
   const read = () => t.api.storage(storage.scope, t.life.signal);
   for (const page of [
@@ -989,24 +1248,10 @@ it('only credits reclaimable exclusive bytes for observed, eligible, unreference
     { epoch: key(888) },
   ];
   const t = setup();
-  await t.api.pair(code);
-  const read = () => t.api.dependencies(target, t.life.signal);
-  for (const page of [eligible, held]) {
-    t.send(page);
-    expect(await read()).toEqual(page);
-  }
-  for (const [index, patch] of wrong.entries()) {
-    if (!t.api.canSubmit()) {
-      t.send({
-        ...cap,
-        history: true,
-        nonces: Array.from({ length: 8 }, (_, n) => key(1000 + index * 8 + n)),
-      });
-      await t.api.renew([]);
-    }
-    t.send({ ...eligible, ...patch });
-    await refused(read());
-  }
-  expect(t.writes).toHaveLength(wrong.length + 2);
-  expect(new Set(t.writes).size).toBe(t.writes.length);
+  await checkedReplies(
+    t,
+    () => t.api.dependencies(target, t.life.signal),
+    [eligible, held],
+    wrong.map((patch) => ({ ...eligible, ...patch })),
+  );
 });

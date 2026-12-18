@@ -7,7 +7,7 @@ import {
   type Gate,
   type Terminal,
 } from '../../packages/local/src/dashboard/operations.ts';
-import { row, state, appearance } from './fixture.ts';
+import { row, state, appearance, storageTotals } from './fixture.ts';
 
 vi.mock('@freezeci/storage-local', async (original) => ({
   ...(await original<typeof Storage>()),
@@ -25,7 +25,7 @@ afterEach(() => {
 
 async function harness(
   answer: Terminal = async () => true,
-  history = false,
+  history: boolean | 'project' = false,
   facts = false,
   reports = false,
 ) {
@@ -67,8 +67,8 @@ async function harness(
     history: history
       ? { search: vi.fn(), inspect: vi.fn(), revoke: vi.fn(), close: vi.fn() }
       : undefined,
-    environments: undefined,
-    checkpoints: undefined,
+    environments: history === 'project' ? vi.fn<NonNullable<Port['environments']>>() : undefined,
+    checkpoints: history === 'project' ? vi.fn<NonNullable<Port['checkpoints']>>() : undefined,
     storage: vi.fn<Port['storage']>(),
     prepareSupport: vi.fn<Port['prepareSupport']>(),
     dependencies: vi.fn<Port['dependencies']>(),
@@ -98,7 +98,19 @@ async function harness(
           editDatabase: true,
         }
       : history
-        ? { ...selection, history: true }
+        ? {
+            ...selection,
+            history: true,
+            ...(history === 'project'
+              ? ({
+                  reviewRestore: true,
+                  workingCopies: true,
+                  organize: true,
+                  storageSummary: true,
+                  reviewCheckpoints: true,
+                } as const)
+              : {}),
+          }
         : selection,
     answer,
     () => trusted,
@@ -123,6 +135,106 @@ async function harness(
     expected,
   };
 }
+
+it('withholds scoped projections without history and without the specific terminal grant', async () => {
+  for (const history of [false, true]) {
+    const h = await harness(undefined, history);
+    try {
+      for (const name of [
+        'storage',
+        'dependencies',
+        'saved',
+        'checkpoints',
+        'environments',
+      ] as const)
+        await expect(h.api[name](h.gate, state.revision, () => true)).rejects.toMatchObject({
+          status: 404,
+        });
+      expect(h.api.canRestore(selection.capture)).toBe(false);
+      expect(h.port.storage).not.toHaveBeenCalled();
+      expect(h.port.dependencies).not.toHaveBeenCalled();
+      expect(h.port.saved).not.toHaveBeenCalled();
+      expect(h.port.prepare).not.toHaveBeenCalled();
+    } finally {
+      await h.api.close();
+    }
+  }
+});
+
+it('fences saved views, copy counts and storage projections before and after a read', async () => {
+  const h = await harness(undefined, 'project');
+  let connected = true;
+  const read = (name: 'storage' | 'dependencies' | 'saved' | 'checkpoints' | 'environments') =>
+    h.api[name](h.gate, state.revision, () => connected);
+  const saved = { revision: 'd'.repeat(64), views: [], collections: [] };
+  const environments = { items: [], checkpoints: true, more: false };
+  const checkpoints = { items: [], more: false, compareRows: false };
+  vi.mocked(h.port.saved).mockResolvedValue(saved);
+  vi.mocked(h.port.environments!).mockResolvedValue(environments);
+  vi.mocked(h.port.checkpoints!).mockResolvedValue(checkpoints);
+  const storage = storageTotals();
+  vi.mocked(h.port.storage).mockResolvedValue(storage);
+  const detail = {
+    reviewAt: 100,
+    days: 7,
+    eligible: false,
+    pinned: false,
+    active: 1,
+    modified: 0,
+    checkpoints: 0,
+    pending: false,
+    integrity: 'observed' as const,
+    parts: [],
+    estimate: 0,
+  };
+  vi.mocked(h.port.dependencies).mockResolvedValue(detail);
+  try {
+    expect(h.api.canRestore(selection.capture)).toBe(true);
+    expect(h.api.canRestore(randomUUID())).toBe(false);
+    expect(await read('storage')).toEqual(storage);
+    expect(await read('saved')).toEqual(saved);
+    connected = false;
+    await expect(read('saved')).rejects.toMatchObject({ status: 401 });
+    expect(h.port.saved).toHaveBeenCalledTimes(1);
+    connected = true;
+    expect(await read('dependencies')).toEqual(detail);
+    expect(await read('checkpoints')).toEqual(checkpoints);
+    expect(await read('environments')).toEqual({ ...environments, capture: selection.capture });
+    h.trusted(false);
+    expect(h.api.canRestore(selection.capture)).toBe(false);
+    await expect(read('storage')).rejects.toMatchObject({ status: 401 });
+    expect(h.port.storage).toHaveBeenCalledTimes(1);
+    h.trusted(true);
+
+    for (const name of [
+      'storage',
+      'dependencies',
+      'saved',
+      'checkpoints',
+      'environments',
+    ] as const) {
+      // An already-resolved native read can race disconnection before its
+      // continuation delivers the result. No stale projection may escape.
+      const pending = read(name);
+      const calls = vi.mocked(h.port[name]!).mock.calls;
+      const [head, valid] = calls.at(-1)!;
+      expect(head).toBe(state.revision);
+      expect(valid()).toBe(true);
+      connected = false;
+      expect(valid()).toBe(false);
+      await expect(pending).rejects.toMatchObject({ status: 401 });
+      connected = true;
+    }
+    const inFlight = read('saved');
+    h.control.abort();
+    await expect(inFlight).rejects.toMatchObject({ status: 401 });
+    await expect(read('environments')).rejects.toMatchObject({ status: 401 });
+    expect(h.port.prepare).not.toHaveBeenCalled();
+  } finally {
+    await h.api.close();
+  }
+  expect(h.api.canRestore(selection.capture)).toBe(false);
+});
 
 it('Q5 holds browser requests while waiting and prevents a second terminal decision or changed submit', async () => {
   const enrolled = await harness(undefined, true);

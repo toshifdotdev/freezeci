@@ -35,18 +35,63 @@ export function valid(value: Query) {
     fields.length > 0 &&
     fields.every((f) => columns[table].includes(f)) &&
     new Set(fields).size === fields.length &&
-    (!filter ||
-      (fields.includes(filter.field) &&
-        (filter.field === 'status'
-          ? /^[a-z][a-z0-9_-]{0,47}$/.test(filter.equals)
-          : /^(?:0|-?[1-9][0-9]{0,9})$/.test(filter.equals) &&
-            Number(filter.equals) >= -2147483648 &&
-            Number(filter.equals) <= 2147483647))) &&
+    (!filter || (fields.includes(filter.field) && validValue(filter.field, filter.equals))) &&
     Number.isInteger(value.limit) &&
     value.limit >= 1 &&
     value.limit <= 20
   );
 }
+function validValue(name: Field | undefined, value: string) {
+  return name === 'status'
+    ? /^[a-z][a-z0-9_-]{0,47}$/.test(value)
+    : /^(?:0|-?[1-9][0-9]{0,9})$/.test(value) &&
+        Number(value) >= -2147483648 &&
+        Number(value) <= 2147483647;
+}
+
+// The comparison projection has a fixed, unmasked field order. The wire
+// schema alone cannot tell a status from a number or bind a field to its table.
+export function validComparison(
+  page: NonNullable<Wire['ComparisonResult']['detail']>,
+  summary: Wire['ComparisonResult']['tables'][number],
+) {
+  const fields = columns[page.table];
+  const projected = (row: readonly string[] | null) =>
+    !row ||
+    (row.length === fields.length && row.every((value, index) => validValue(fields[index], value)));
+  if (page.fields.join(',') !== fields.join(',')) return false;
+  // Totals cover the whole comparison, even when this page holds only a subset.
+  const remaining = {
+    added: summary.added,
+    removed: summary.removed,
+    modified: summary.modified,
+    unchanged: page.changesOnly ? 0 : summary.left - summary.removed - summary.modified,
+  };
+  // Only these two tables expose the whole key. Delivery numbers are
+  // scoped to a masked order, so different orders may repeat them.
+  const visibleKey = page.table === 'inventory' || page.table === 'adjustments';
+  const keys = new Set<string>();
+  for (const { before, after } of page.records) {
+    if ((!before && !after) || !projected(before) || !projected(after)) return false;
+    if ((visibleKey || page.table === 'deliveries') && before && after && before[0] !== after[0])
+      return false;
+    if (visibleKey) {
+      const key = (before ?? after)?.[0];
+      if (!key || keys.has(key)) return false;
+      keys.add(key);
+    }
+    const kind = !before
+      ? 'added'
+      : !after
+        ? 'removed'
+        : before.every((value, index) => value === after[index])
+          ? 'unchanged'
+          : 'modified';
+    if (--remaining[kind] < 0) return false;
+  }
+  return true;
+}
+
 // Check the decoded response against the same profile used to build the query.
 // A receipt reference must never turn a key, a masked column or a second cell
 // into a candidate for the separate terminal review.
@@ -77,9 +122,7 @@ export function validPage(
         const name = query.fields[i];
         if (query.filter && name === query.filter.field && value !== query.filter.equals)
           return false;
-        return name === 'status'
-          ? /^[a-z][a-z0-9_-]{0,47}$/.test(value)
-          : /^(?:0|-?[1-9][0-9]{0,9})$/.test(value);
+        return validValue(name, value);
       }),
   );
 }

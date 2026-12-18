@@ -478,12 +478,6 @@
   gap: 0.5rem 1.25rem;
   background: var(--nav);
 }
-.paired .palette-label {
-  font-size: 0.8125rem;
-  font-weight: 500;
-  padding-inline: 0.375rem;
-  color: var(--quiet);
-}
 .paired .brand {
   gap: 0.625rem;
   margin-inline-end: auto;
@@ -2284,15 +2278,6 @@
     margin-top: 0.125rem;
     row-gap: 0.125rem;
   }
-  .paired .topline .palette-label {
-    padding-inline: 0.125rem;
-  }
-  .paired .topline fieldset {
-    gap: 0.125rem;
-  }
-  .paired .topline fieldset label span {
-    padding-inline: 0.125rem;
-  }
   .paired .appearance .display-row {
     padding-block: 0.75em;
     gap: 0.5em;
@@ -2347,9 +2332,6 @@
 }
 .workspace .activity li code {
   max-width: 9ch;
-}
-.paired:has(main > div:not([hidden]) .workspace[data-theme]) .topline fieldset {
-  display: none;
 }
 .paired:has(main > div:not([hidden]) .workspace[data-theme='Carbon']) {
   color-scheme: dark;

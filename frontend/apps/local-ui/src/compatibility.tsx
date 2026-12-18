@@ -102,21 +102,6 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
             <Crystal />
             FreezeCI
           </div>
-          <fieldset>
-            <legend className="sr-only">Appearance</legend>
-            {themes.map((name) => (
-              <label key={name}>
-                <input
-                  className="sr-only"
-                  type="radio"
-                  name="appearance"
-                  checked={palette === name}
-                  onChange={() => select(name)}
-                />
-                <span>{name}</span>
-              </label>
-            ))}
-          </fieldset>
         </header>
         <main id="main" tabIndex={-1}>
           <div className="intro">
@@ -149,6 +134,21 @@ export function Compatibility({ versionLimit }: { versionLimit: number }) {
               {state === 'loading' ? 'Opening…' : 'Open details'}
             </Button>
           </footer>
+          <fieldset>
+            <legend className="sr-only">Appearance</legend>
+            {themes.map((name) => (
+              <label key={name}>
+                <input
+                  className="sr-only"
+                  type="radio"
+                  name="appearance"
+                  checked={palette === name}
+                  onChange={() => select(name)}
+                />
+                <span>{name}</span>
+              </label>
+            ))}
+          </fieldset>
           {state === 'error' && (
             <p role="alert">Details could not load. Check the local files and reload.</p>
           )}

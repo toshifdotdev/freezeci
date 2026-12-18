@@ -639,8 +639,10 @@ async function exerciseInstalled() {
           ? (await import('./m183-cold.ts')).coldEntry(page, t.origin, entry)
           : undefined;
       const documentResponse = await page.goto(t.origin + entry);
-      await page.getByText('Frost', { exact: true }).click();
-      await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
+      await expect(page.getByLabel('Pairing code', { exact: true })).toBeEnabled();
+      await expect(page.locator('.topline :is(input,button,select,fieldset)')).toHaveCount(0);
+      await page.emulateMedia({ colorScheme: 'light' });
+      await expect(page.locator('.paired')).toHaveCSS('color-scheme', 'light');
       const begin = performance.now();
       await page.getByLabel('Pairing code', { exact: true }).fill(t.code);
       await button(page, 'Pair tab').click();

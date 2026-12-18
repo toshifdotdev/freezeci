@@ -15,6 +15,38 @@ export const state = {
   reason: 'ready',
   project: 'checkout',
 } as const;
+export function storageTotals() {
+  return {
+    images: 45,
+    databases: 5,
+    logical: 100,
+    uniquePayload: 50,
+    deduplicationSavings: 50,
+    physical: 65,
+    reserved: 5,
+    capacity: 100,
+    minimumFree: 10,
+    recoveryHeadroom: 10,
+    available: 25,
+    diskFree: 50,
+    workingVolumesLastObserved: 0,
+    checkpoints: 5,
+    pinned: 0,
+    staged: 2,
+    quarantined: 1,
+    pendingDeletion: 2,
+    backup: 0,
+    totalLibrary: 65,
+    externalStaging: 0,
+    residualFiles: 0,
+    missingOrWrongLength: 0,
+    transferReservations: 0,
+    retentionDays: 7,
+    warningPercent: 80,
+    criticalPercent: 95,
+  };
+}
+
 export function signer(origin: string, challenge: string) {
   const keys = generateKeyPairSync('ed25519');
   const publicKey = keys.publicKey

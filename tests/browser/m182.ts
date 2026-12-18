@@ -218,10 +218,10 @@ async function opened(
   assert(response);
   assert.equal(response.status(), 200);
   assert.equal((await response.allHeaders())['content-security-policy'], assets.csp);
-  await page.getByLabel('Pairing code', { exact: true }).waitFor();
-  // Wait for actual hydration by exercising the palette control.
-  await page.getByText('Carbon', { exact: true }).click();
-  await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Carbon');
+  await expect(page.getByLabel('Pairing code', { exact: true })).toBeEnabled();
+  await expect(page.locator('.topline')).toBeVisible();
+  await expect(page.locator('.topline :is(input,button,select,fieldset)')).toHaveCount(0);
+  await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'System');
   return page;
 }
 async function exercise(browser: Browser, width: number, height: number, audit: boolean) {
@@ -260,12 +260,12 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     if (audit) await page.evaluate(axe.source);
     const carbon = 'rgb(25, 27, 30)',
       frost = 'rgb(248, 250, 252)';
-    for (const palette of ['System', 'Frost', 'Carbon']) {
-      await page.getByText(palette, { exact: true }).click();
-      const bg = await page
-        .locator('.paired')
-        .evaluate((el) => getComputedStyle(el).backgroundColor);
-      assert.equal(bg, palette === 'Frost' ? frost : carbon);
+    for (const colorScheme of ['dark', 'light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(page.locator('.paired')).toHaveCSS(
+        'background-color',
+        colorScheme === 'light' ? frost : carbon,
+      );
       assert(!(await metrics(page)).overflow);
       if (audit) await checkAxe(page);
     }
@@ -297,7 +297,7 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await page.keyboard.press('Enter');
     await expect(page.locator('.pair-help details p')).toBeHidden();
     await skip();
-    await page.getByRole('radio', { name: 'Carbon' }).focus();
+    await page.getByRole('link', { name: 'Skip to main' }).focus();
     await page.keyboard.press('Tab');
     const input = page.getByLabel('Pairing code', { exact: true });
     await expect(input).toBeFocused();
@@ -373,18 +373,18 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
         await expect.poll(() => pending.length).toBe(1);
         await expect(activity).toBeHidden();
         await expect(page.locator('main')).toBeFocused();
-        const appearance = page.getByRole('radio', { name: 'Carbon' });
-        await appearance.focus();
+        const outside = page.getByRole('link', { name: 'Skip to main' });
+        await outside.focus();
         await offline();
         console.log('M182 phase browser-recheck');
         pending[0]!();
         await expect.poll(() => pending.length).toBe(2);
         await expect(activity).toBeHidden();
-        await expect(appearance).toBeFocused();
+        await expect(outside).toBeFocused();
         console.log('M182 phase browser-restore');
         pending[1]!();
         await expect(activity).toBeVisible();
-        await expect(appearance).toBeFocused();
+        await expect(outside).toBeFocused();
       } finally {
         fixture.api.check = check;
         for (const resume of pending) resume();
@@ -443,9 +443,13 @@ async function exercise(browser: Browser, width: number, height: number, audit: 
     await action('Refresh activity').click();
     await expect(rows).toHaveCount(50);
     if (audit) {
-      for (const palette of ['Frost', 'Carbon', 'System']) {
-        await page.getByText(palette, { exact: true }).click();
-        await expect(page.locator('.paired')).toHaveAttribute('data-palette', palette);
+      for (const colorScheme of ['light', 'dark', 'light'] as const) {
+        await page.emulateMedia({ colorScheme });
+        await expect(page.locator('.topline fieldset')).toHaveCount(0);
+        await expect(page.locator('.paired')).toHaveCSS(
+          'background-color',
+          colorScheme === 'light' ? frost : carbon,
+        );
         const ink = await page.locator('.paired').evaluate((el) => getComputedStyle(el).color);
         const secondary = page.locator('button.quiet-action:enabled');
         await expect(secondary).toHaveCount(3);
@@ -967,7 +971,7 @@ async function firstRun(browser: Browser, root?: string) {
         ['Inventory reservation', 1440, 'Frost'],
       ] as const) {
         await page.setViewportSize({ width, height: 900 });
-        await page.getByText(palette, { exact: true }).click();
+        await page.emulateMedia({ colorScheme: palette === 'Carbon' ? 'dark' : 'light' });
         const option = page.getByRole('button', { name: new RegExp(name) });
         await option.click();
         await expect(page.getByRole('heading', { name, exact: true })).toBeFocused();
@@ -1424,8 +1428,9 @@ async function historyRoute(browser: Browser) {
     );
     await expect(field).toHaveValue('');
     await expect(page.locator('.workspace')).toHaveCount(0);
-    await page.getByText('Frost', { exact: true }).click();
-    await expect(page.locator('.paired')).toHaveAttribute('data-palette', 'Frost');
+    await expect(field).toBeEnabled();
+    await page.emulateMedia({ colorScheme: 'light' });
+    await expect(page.locator('.paired')).toHaveCSS('color-scheme', 'light');
     await field.fill(host.issue());
     await field.press('Enter');
     await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
