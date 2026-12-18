@@ -246,7 +246,10 @@ function Application({
                 </div>
                 <div>
                   <dt>Local changes</dt>
-                  <dd>{copy.edits} recorded edits · Committed rows retained</dd>
+                  <dd>
+                    {copy.edits} recorded {copy.edits === 1 ? 'edit' : 'edits'} · Committed rows
+                    retained
+                  </dd>
                 </div>
               </dl>
               <label className="confirm-loss">
@@ -331,8 +334,10 @@ function ToolPanel({
       ) : tool === 'failure' ? (
         <>
           <div className="record-line bench-test">
-            <code>{attempt.test}</code>
             <strong data-fail={attempt.status === 'failed'}>Assertion · {attempt.assertion}</strong>
+            <button type="button" className="jump" disabled={blocked} onClick={() => visit('logs')}>
+              View captured events →
+            </button>
           </div>
           <dl className="bench-delta">
             <div>
@@ -344,6 +349,11 @@ function ToolPanel({
               <dd>{attempt.status}</dd>
             </div>
           </dl>
+          {attempt.assertion === 'mismatch' && (
+            <p className="bench-scope">
+              These are test outcomes. Assertion values are unavailable in this view.
+            </p>
+          )}
           <div className="bench-foot">
             <Glyph name="clock" />
             Detected at {time(attempt.timing.detectedAt)} UTC
@@ -480,7 +490,8 @@ function ToolPanel({
                 <div data-edited={copy.modified}>
                   <dt>Local changes</dt>
                   <dd>
-                    {copy.modified ? 'Modified' : 'Unchanged'} · {copy.edits} recorded edits
+                    {copy.modified ? 'Modified' : 'Unchanged'} · {copy.edits} recorded{' '}
+                    {copy.edits === 1 ? 'edit' : 'edits'}
                   </dd>
                 </div>
                 <div>
@@ -1101,7 +1112,6 @@ export function Workbench({
       {data ? (
         <>
           <div className="bench-context">
-            <span>{project}</span>
             {(logs || runner) && <span>{data.attempt.test}</span>}
             <span>
               Attempt {data.attempt.retry + 1} ·{' '}
@@ -1110,9 +1120,12 @@ export function Workbench({
               </strong>
             </span>
             <span>{data.attempt.pinned ? 'Capture pinned' : 'Capture not pinned'}</span>
-            <label>
-              <span className="bench-copy-label">Working copy</span>
+            <div className="bench-selection">
+              <label htmlFor="bench-copy" className="bench-copy-label">
+                Working copy
+              </label>
               <select
+                id="bench-copy"
                 aria-label="Working copy"
                 disabled={pinned || editingCopy || blocked}
                 value={selected?.handle ?? ''}
@@ -1136,18 +1149,19 @@ export function Workbench({
                   </option>
                 ))}
               </select>
-            </label>
-            <span>{selected ? 'Revision ' + selected.revision : 'Original only'}</span>
+              <span>{selected ? 'Revision ' + selected.revision : 'Original only'}</span>
+
+              <button
+                type="button"
+                className="jump"
+                disabled={editingCopy || (!pinned && !selected)}
+                data-locked={pinned}
+                onClick={() => pin(!pinned)}
+              >
+                {pinned ? 'Unlock copy' : 'Lock copy'}
+              </button>
+            </div>
             {runner && selected && <span>Reruns exclude copy edits</span>}
-            <button
-              type="button"
-              className="jump"
-              disabled={editingCopy || (!pinned && !selected)}
-              aria-pressed={pinned}
-              onClick={() => pin(!pinned)}
-            >
-              {pinned ? 'Unlock copy' : 'Lock copy'}
-            </button>
           </div>
           <nav className="bench-sections" aria-label="Investigation tools">
             {(Object.keys(sections) as Section[]).map((item) => (
@@ -1164,8 +1178,10 @@ export function Workbench({
           </nav>
           {selection && !selected && (
             <p role="status">
-              The selected copy changed or is no longer available. Choose a current copy to
-              continue.
+              The selected copy changed or is no longer available.{' '}
+              {pinned
+                ? 'Unlock the selection, then choose a current copy.'
+                : 'Choose a current copy to continue.'}
             </p>
           )}
           {runner && data.activity ? (

@@ -7,6 +7,7 @@ import {
   type Note,
 } from '../../packages/storage-local/src/lab/state.ts';
 import * as space from '../../packages/storage-local/src/files.ts';
+import * as lab from '../../packages/storage-local/src/lab/operations.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { success, failure } from '../../packages/local/src/outcomes.ts';
@@ -2811,6 +2812,7 @@ async function withStudy(
     capture: string;
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
+  recorded?: 'app logs' | 'db query' | 'finding list',
 ) {
   const { store, pick, pin, audit, before } = await create();
   const port = await openDispatch(
@@ -2827,7 +2829,15 @@ async function withStudy(
       reviewRuns: true,
       reviewCheckpoints: true,
     },
-    outcome,
+    recorded
+      ? {
+          success: (id, data, command) => {
+            if (command !== recorded) throw Error('Unexpected result');
+            return success(recorded, id, data, 'complete');
+          },
+          failure: idle,
+        }
+      : outcome,
   );
   const copy = randomUUID(),
     id = randomUUID(),
@@ -2963,7 +2973,14 @@ async function withStudy(
     port.history?.close();
   }
   expect(await audit()).toEqual(before);
-  expect(await port.list()).toEqual([]);
+  const items = await port.list();
+  if (recorded) {
+    expect(items).toMatchObject([{ action: recorded, state: 'complete' }]);
+    const row = await access(store, false, async (s) => get(s, items[0]!.operation));
+    if (row?.kind !== 'operation') throw Error('Missing signed operation');
+    expect(row.result?.data).toStrictEqual({ redacted: true });
+    expect(row.events.at(-1)?.result?.data).toStrictEqual({ redacted: true });
+  } else expect(items).toEqual([]);
 }
 type RequestFields = Omit<
   Parameters<Awaited<ReturnType<typeof openDispatch>>['prepare']>[0],
@@ -3142,6 +3159,110 @@ it('rejects missing, stale and inconsistent edit approval clocks without journal
   });
 });
 
+// Exercise real plan signing, claim, final guard, recording and redaction. Only
+// the in-process read result is synthetic. Never enter a database or browser.
+async function discloseStudy(
+  action: 'app logs' | 'db query' | 'finding list',
+  mode: 'once' | 'abort' | 'wrong-copy',
+) {
+  const checks = [{ name: 'isolation', status: 'pass', ms: 3, reason: null }];
+  const payload =
+    action === 'app logs'
+      ? { daemon: 'disabled', scope: 'sanitized service checks', observed: 123, events: checks }
+      : action === 'db query'
+        ? {
+            table: 'orders',
+            sort: 'stable-key-asc',
+            items: [{ values: { status: 'pending', amount_cents: '2400' } }],
+            next: null,
+            total: 1,
+            asOf: 123,
+          }
+        : { findings: [] };
+  const abort = new AbortController();
+  const read = vi.spyOn(lab, 'investigate').mockImplementation(async (c) => {
+    if (c.action.command !== action) throw Error('Unexpected action');
+    c.check();
+    if (mode === 'abort') abort.abort();
+    return {
+      schema: 'freezeci.study/1',
+      target: mode === 'wrong-copy' ? randomUUID() : c.action.target,
+      issue: null,
+      payload,
+    };
+  });
+  try {
+    await withStudy(async ({ port, sign, environment, overlay }) => {
+      overlay((s) => Object.assign(s.state.work.get(environment.copy)!, { checks }));
+      const ticket = await sign({
+        action,
+        environment,
+        ...(action === 'db query'
+          ? {
+              database: {
+                table: 'orders',
+                fields: ['status'],
+                direction: 'asc' as const,
+                limit: 1,
+                offset: 0,
+                filter: null,
+              },
+            }
+          : {}),
+      });
+      const guard = vi.fn();
+      const state = await ticket.claim(true, guard);
+      expect(state.state).toBe('queued');
+      const events = vi.fn(),
+        page = vi.fn(),
+        history = vi.fn();
+      const start = () =>
+        ticket.start(guard, abort.signal, undefined, undefined, events, page, history);
+      if (mode === 'wrong-copy')
+        await expect(start()).rejects.toMatchObject({ reason: 'untrusted' });
+      else await start();
+      const receipt = await port.read(state.operation);
+      expect(receipt.status).toMatchObject({ action, state: 'complete', sequence: 2 });
+      if (mode !== 'abort') await expect(start()).rejects.toMatchObject({ reason: 'conflict' });
+      expect(read).toHaveBeenCalledOnce();
+      const deliver = mode === 'once';
+      expect(events).toHaveBeenCalledTimes(Number(deliver && action === 'app logs'));
+      expect(page).toHaveBeenCalledTimes(Number(deliver && action === 'db query'));
+      expect(history).toHaveBeenCalledTimes(Number(deliver && action === 'finding list'));
+      if (deliver) {
+        if (action === 'app logs')
+          expect(events).toHaveBeenCalledWith({
+            generation: 2,
+            revision: 1,
+            at: 123,
+            events: [{ stage: 'isolation', state: 'pass', ms: 3 }],
+          });
+        else if (action === 'db query')
+          expect(page).toHaveBeenCalledWith({ rows: [['pending']], at: 123, total: 1, next: null });
+        else
+          expect(history).toHaveBeenCalledWith(
+            expect.objectContaining({
+              runs: [],
+              findings: [],
+              historySeal: expect.stringMatching(/^[a-f0-9]{64}$/),
+            }),
+          );
+      }
+    }, action);
+  } finally {
+    read.mockRestore();
+  }
+}
+it('delivers one sanitized service summary and no second projection on replay', async () =>
+  discloseStudy('app logs', 'once'));
+it('withholds a mismatched service summary without rewriting a completed operation', async () =>
+  discloseStudy('app logs', 'wrong-copy'));
+it('discloses only the requested database column and redacts the native receipt', async () =>
+  discloseStudy('db query', 'once'));
+it('discards the result if the requesting tab closes after the final read guard', async () =>
+  discloseStudy('db query', 'abort'));
+it('projects a sealed empty finding history only once', async () =>
+  discloseStudy('finding list', 'once'));
 it('keeps residual, pending and unhealthy generations separate and suppresses unsafe controls', async () => {
   await withStudy(async ({ port, environment, overlay }) => {
     const { revision } = await port.check();

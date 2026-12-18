@@ -137,7 +137,9 @@ export function CommandDrawer({
         onClick={open}
       >
         <Glyph name="search" />
-        <span className="search-label">Search commands</span>
+        <span className="search-label">
+          <span>Search </span>commands
+        </span>
         {shortcutEnabled && <kbd>Ctrl K</kbd>}
       </button>
       <dialog

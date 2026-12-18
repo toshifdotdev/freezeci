@@ -184,6 +184,15 @@ async function replacementConsent(page: Page) {
   await expect(bench).toContainText('No working copy selected');
   await expect(replace).toHaveCount(0);
   await expect(send).toHaveCount(0);
+  await bench.getByRole('combobox', { name: 'Layout', exact: true }).selectOption('Debugging');
+  await expect(bench).toContainText('Assertion values are unavailable');
+  await button(bench, 'View captured events →').press('Enter');
+  await expect(page).toHaveURL(/\/logs\/$/);
+  await expect(bench.locator('.log-book')).toBeVisible();
+  await expect(picker).toHaveValue('');
+  await button(bench.locator('.bench-sections'), 'Workbench').press('Enter');
+  await expect(bench).toContainText('No working copy selected');
+  await expect(picker).toHaveValue('');
 }
 
 async function validateReadScope(db: Locator) {
@@ -287,6 +296,36 @@ async function editBoundary(db: Locator) {
   await expect(after).toHaveValue('');
   await expect(consent).not.toBeChecked();
   await expect(button(db, 'Request update approval')).toBeDisabled();
+}
+
+async function withdrawnDatabase(page: Page) {
+  const desk = page.locator('.workbench');
+  const old = desk.locator('.db-query');
+  const fallback = button(desk, 'Review database read');
+  const recover = button(desk, 'Review ticket recovery');
+  const conditions: [Scenario, string][] = [
+    ['unverified-copy', 'Choose a verified, running copy'],
+    ['pending-writer', 'Recovery never repeats the edit'],
+    ['pending-reader', 'Ask the terminal owner to review database recovery'],
+    ['facts-only', 'Request one masked record for this tab'],
+    ['no-reads', 'Database access was not enabled in this terminal'],
+  ];
+  for (const [scenario, detail] of conditions) {
+    await interrupt(page, 'offline');
+    await expect(desk).toContainText('Workbench cleared');
+    await observe(page, scenario);
+    await button(desk, 'Check again').press('Enter');
+    await expect(desk).toContainText(detail);
+    await expect(old).toHaveCount(0);
+    await expect(desk.getByRole('textbox', { name: 'Read-only SQL' })).toHaveCount(0);
+    await expect(button(desk, 'Temporary edit')).toHaveCount(0);
+    await expect(button(desk, 'Review read')).toHaveCount(0);
+    if (scenario === 'pending-writer') await expect(recover).toBeEnabled();
+    else await expect(recover).toHaveCount(0);
+    if (scenario === 'facts-only') await expect(fallback).toBeEnabled();
+    else await expect(fallback).toHaveCount(0);
+    await observe(page, 'original');
+  }
 }
 
 async function database(page: Page) {
@@ -446,6 +485,11 @@ async function changedRunner(page: Page, primary: boolean) {
   if (!primary) await picker.selectOption({ label: 'Copy 01 · Gen 1 · Recorded running' });
   await expect(picker.locator('option:checked')).toHaveText('Copy 01 · Gen 1 · Recorded running');
   await expect(button(bench, 'Review rerun')).toBeEnabled();
+  if (primary) {
+    await button(bench, 'Lock copy').press('Enter');
+    await expect(picker).toBeDisabled();
+    await expect(button(bench, 'Unlock copy')).not.toHaveAttribute('aria-pressed');
+  }
   await interrupt(page, 'offline');
   await expect(bench).toContainText('Workbench cleared');
   await expect(bench.locator('.bench-context')).toHaveCount(0);
@@ -453,6 +497,13 @@ async function changedRunner(page: Page, primary: boolean) {
   await button(bench, 'Check again').press('Enter');
   await expect(picker).toHaveValue('');
   await expect(bench).toContainText('The selected copy changed or is no longer available');
+  if (primary) {
+    await expect(bench).toContainText('Unlock the selection');
+    await expect(picker).toBeDisabled();
+    await button(bench, 'Unlock copy').press('Enter');
+    await expect(picker).toBeEnabled();
+  }
+  await expect(bench).toContainText('Choose a current copy to continue.');
   const desk = bench.getByRole('region', { name: 'Test runner' });
   await expect(desk).toContainText('Choose a full working copy');
   await expect(button(desk, 'Review rerun')).toBeDisabled();
@@ -513,6 +564,17 @@ async function receiptGuidance(page: Page) {
 
 export async function exerciseRecovery(page: Page, surface: Surface, primary: boolean) {
   const route = page.url();
+  if (['workbench', 'database', 'logs', 'runner'].includes(surface)) {
+    await expect(page.locator('.bench-copy-label')).toBeVisible();
+    await expect(page.locator('.bench-copy-label')).toHaveText('Working copy');
+    if (!primary) {
+      await expect(page.locator('.rail-mark svg')).toBeVisible();
+      await expect(page.locator('.workspace-menu')).toBeVisible();
+      await expect(page.locator('.topline')).toBeHidden();
+      await expect(page.locator('.open-commands .search-label')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'End session', exact: true })).toBeVisible();
+    }
+  }
   if (surface === 'detail' || surface === 'evidence')
     await changedEvidence(page, primary, surface === 'evidence');
   else if (surface === 'settings' && primary) await receiptGuidance(page);
@@ -521,8 +583,10 @@ export async function exerciseRecovery(page: Page, surface: Surface, primary: bo
   else if (surface === 'checkpoint') await checkpoint(page, primary);
   else if (surface === 'storage') await storage(page, primary);
   else if (surface === 'diagnostic' && primary) await diagnostics(page);
-  else if (surface === 'database' && !primary) await database(page);
-  else if (surface === 'copies') await removalConsent(page, primary);
+  else if (surface === 'database' && !primary) {
+    await database(page);
+    await withdrawnDatabase(page);
+  } else if (surface === 'copies') await removalConsent(page, primary);
   else if (surface === 'workbench' && primary) {
     await keyboardLayout(page);
     await replacementConsent(page);

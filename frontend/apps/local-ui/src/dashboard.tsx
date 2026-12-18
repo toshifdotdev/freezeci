@@ -10,7 +10,7 @@ import type { Wire } from '@freezeci/contracts/descriptor';
 import { QueryClient } from '@tanstack/react-query';
 import { useForm, useWatch } from 'react-hook-form';
 import { createStore, useStore } from 'zustand';
-import { Button, Glyph, usePaneMotion } from '@freezeci/ui';
+import { Button, Glyph, ProductMark, usePaneMotion } from '@freezeci/ui';
 import { Investigations, Recent } from './investigations';
 import { Settings, useDesktopAlerts, type Binding } from './settings';
 import { Diagnostics } from './diagnostics';
@@ -750,6 +750,12 @@ function Workspace({
           }
         }}
       >
+        {history && (
+          <span className="rail-mark">
+            <ProductMark />
+            <span className="sr-only">FreezeCI</span>
+          </span>
+        )}
         {history && (
           <button
             type="button"

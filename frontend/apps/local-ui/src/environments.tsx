@@ -648,8 +648,7 @@ function Copies({
       <div className="record-line copy-intro">
         <p>
           {more ? 'Showing the first ' : ''}
-          {items.length} working {items.length === 1 ? 'copy' : 'copies'} from the paired capture on
-          this machine
+          {items.length} working {items.length === 1 ? 'copy' : 'copies'} from this local capture
         </p>
         {snapshot.history && (
           <button
@@ -664,34 +663,36 @@ function Copies({
             Checkpoints {current ? '· ' + name(current) : ''}
           </button>
         )}
-        {current && (
-          <div className="copy-views" role="group" aria-label="Environment view">
-            <button
-              type="button"
-              aria-pressed={!cards && !split}
-              onClick={() => {
-                setCards(false);
-                show(current, false);
-              }}
-            >
-              <Glyph name="activity" /> List
+        {current &&
+          (split ? (
+            <button type="button" className="jump" onClick={() => show(current, false)}>
+              <Glyph name="activity" /> {cards ? 'Back to cards' : 'Back to list'}
             </button>
-            <button
-              type="button"
-              aria-pressed={!split && cards}
-              onClick={() => {
-                setCards(true);
-                show(current, false);
-              }}
-            >
-              <Glyph name="environments" />
-              Cards
-            </button>
-            <button type="button" aria-pressed={split} onClick={() => show(current, true)}>
-              <Glyph name="rail" /> Inspect {name(current)}
-            </button>
-          </div>
-        )}
+          ) : (
+            <div className="copy-views" role="group" aria-label="Environment view">
+              <button
+                type="button"
+                aria-pressed={!cards}
+                onClick={() => {
+                  setCards(false);
+                  show(current, false);
+                }}
+              >
+                <Glyph name="activity" /> List
+              </button>
+              <button
+                type="button"
+                aria-pressed={cards}
+                onClick={() => {
+                  setCards(true);
+                  show(current, false);
+                }}
+              >
+                <Glyph name="environments" />
+                Cards
+              </button>
+            </div>
+          ))}
       </div>
       <p className="copy-observed">
         Read-only records as of {stamp(checkedAt)}. Live status is unknown.
@@ -772,11 +773,7 @@ function Copies({
                 )}
                 <span data-warning={item.modified}>{item.modified ? 'Modified' : 'Unchanged'}</span>
                 <span className="copy-age">
-                  {item.verified && (
-                    <span className={cards && !split ? 'copy-verified' : 'copy-label'}>
-                      Verified{' '}
-                    </span>
-                  )}
+                  {item.verified && <span className="copy-verified">Verified </span>}
                   {verificationTime(item, checkedAt)}
                 </span>
                 <span className="copy-disk">
@@ -883,9 +880,6 @@ function Copies({
                       )}
                     </section>
                   )}
-                  <button type="button" className="jump" onClick={() => show(current, false)}>
-                    <Glyph name="activity" /> Back to list
-                  </button>
                 </>
               ) : (
                 <div className="action-rail">

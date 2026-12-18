@@ -17,6 +17,11 @@ export type Scenario =
   | 'new-generation'
   | 'new-revision'
   | 'recovery-receipts'
+  | 'pending-writer'
+  | 'pending-reader'
+  | 'facts-only'
+  | 'no-reads'
+  | 'unverified-copy'
   | 'no-copies';
 
 let scenario: Scenario = 'original';
@@ -134,6 +139,36 @@ export function channel(signal: AbortSignal): Client {
       const list = await source.environments(target, stop);
       if (applies('other-copy'))
         return { ...list, attempt: '00000000-0000-4000-8000-000000000011' };
+      if (applies('pending-writer') || applies('pending-reader'))
+        return {
+          ...list,
+          items: list.items.map((row) => ({
+            ...row,
+            ...(row.number === 1
+              ? { verified: false, controls: [], recovery: 'pending-edit' as const }
+              : {}),
+            lastEdit: scenario === 'pending-writer' ? row.lastEdit : null,
+            editDatabase: scenario === 'pending-writer',
+          })),
+        };
+      if (applies('facts-only') || applies('no-reads'))
+        return {
+          ...list,
+          items: list.items.map((row) => ({
+            ...row,
+            reviewDatabase: false,
+            editDatabase: false,
+            lastEdit: null,
+            reviewFacts: scenario === 'facts-only',
+          })),
+        };
+      if (applies('unverified-copy'))
+        return {
+          ...list,
+          items: list.items.map((row) =>
+            row.number === 1 ? { ...row, verified: false, verifiedAt: null } : row,
+          ),
+        };
       if (applies('no-copies')) return { ...list, items: [] };
       if (applies('new-generation'))
         return {

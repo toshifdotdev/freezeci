@@ -345,17 +345,7 @@ export function Database({
         <button type="button" className="jump" onClick={() => readReview.current?.focus()}>
           Jump to review ↓
         </button>
-        {copy.editDatabase && (
-          <button
-            type="button"
-            className="db-reset"
-            disabled={blocked}
-            ref={editButton}
-            onClick={() => change(true)}
-          >
-            Temporary edit
-          </button>
-        )}
+
         <span>Read-only · PostgreSQL 17</span>
       </div>
       {copy.lastEdit && (
@@ -612,6 +602,20 @@ export function Database({
           Review read
         </Button>
       </div>
+      {copy.editDatabase && (
+        <section className="db-write" aria-label="Working copy edits">
+          <p>Working copy only. Each edit needs separate terminal approval.</p>
+          <button
+            type="button"
+            className="db-reset"
+            disabled={blocked}
+            ref={editButton}
+            onClick={() => change(true)}
+          >
+            Temporary edit
+          </button>
+        </section>
+      )}
     </div>
   );
 }
