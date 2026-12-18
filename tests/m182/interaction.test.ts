@@ -1195,6 +1195,192 @@ it('Q7 rechecks an authenticated status after a terminal event and never infers 
   expect(vi.getTimerCount()).toBe(0);
 });
 
+async function receiptContext(action: Wire['Status']['action'], enrolled = true) {
+  const h = create();
+  const status = { ...row(), action };
+  const { operation } = status;
+  const { ui, caps, port } = h;
+  const controller = new AbortController();
+  caps.history = true;
+  caps.workingCopies = true;
+  if (enrolled) caps.views = [operation];
+  port.status.mockResolvedValue(status);
+  await ui.pair('synthetic');
+  await ui.select(operation);
+  expect(h.last().selected).toEqual(status);
+  const common = {
+    scope: caps.target,
+    epoch: caps.epoch,
+    source: 'paired',
+    project: 'reservation',
+    checkedAt: 50,
+    operation,
+    generation: 1,
+    revision: 0,
+  } as const;
+  const fact: Wire['FactResult'] = {
+    ...common,
+    row: { table: 'inventory', at: 41, sku: 2, available: 6 },
+  };
+  const read = (...flags: [boolean?, boolean?, boolean?, boolean?]) =>
+    ui.facts(operation, controller.signal, ...flags);
+  return { ...h, operation, read, common, controller, fact };
+}
+
+it('reads a selected receipt only through its authorized disclosure channel', async () => {
+  for (const action of [
+    'facts',
+    'app logs',
+    'finding list',
+    'checkpoint compare',
+    'db query',
+  ] as const) {
+    const { ui, port, common, read, fact, controller } = await receiptContext(action);
+    const flags: [boolean, boolean, boolean, boolean] = [
+      action === 'checkpoint compare',
+      action === 'db query',
+      action === 'app logs',
+      action === 'finding list',
+    ];
+    const logs: Wire['ServiceEvents'] = { ...common, at: 40, events: [] };
+    const history: Wire['RunHistory'] = {
+      ...common,
+      handle: randomUUID(),
+      contrast: null,
+      more: false,
+      otherFindings: false,
+      runs: [],
+      findings: [],
+    };
+    const page: Wire['DatabasePage'] = {
+      ...common,
+      handle: randomUUID(),
+      review: null,
+      at: 44,
+      query: { table: 'inventory', filter: null, fields: ['sku'], direction: 'asc', limit: 2 },
+      rows: [['5']],
+      offset: 0,
+      total: 1,
+    };
+    const totals = { left: 0, right: 0, added: 0, removed: 0, modified: 0 };
+    const comparison: Wire['ComparisonResult'] = {
+      scope: common.scope,
+      epoch: common.epoch,
+      source: 'paired',
+      project: 'reservation',
+      checkedAt: 50,
+      operation: common.operation,
+      tables: [
+        { ...totals, table: 'inventory' },
+        { ...totals, table: 'reservations' },
+        { ...totals, table: 'adjustments' },
+      ],
+      detail: null,
+    };
+    port.facts.mockResolvedValue(action === 'facts' ? fact : page);
+    port.comparison.mockResolvedValue(comparison);
+    port.channels.mockResolvedValue(logs);
+    port.findings.mockResolvedValue(history);
+    const answers = {
+      'app logs': logs,
+      'finding list': history,
+      'checkpoint compare': comparison,
+      'db query': page,
+      facts: fact,
+    };
+    const channels = [port.facts, port.channels, port.findings, port.comparison];
+    try {
+      await expect(read(action === 'facts')).rejects.toMatchObject({ status: 409 });
+      for (const channel of channels) expect(channel).not.toHaveBeenCalled();
+      expect(await read(...flags)).toEqual(answers[action]);
+      const called = channels.filter((fn) => fn.mock.calls.length > 0);
+      expect(called).toHaveLength(1);
+      expect(called[0]).toHaveBeenCalledExactlyOnceWith(
+        common.scope,
+        common.operation,
+        controller.signal,
+      );
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.stop();
+    }
+  }
+});
+
+it('waits for both a renewed view and a free nonce, then sends only one read', async () => {
+  const { ui, port, read, caps, fact, operation } = await receiptContext('facts', false);
+  try {
+    port.canSubmit.mockReturnValue(false);
+    port.facts.mockResolvedValue(fact);
+    port.renew.mockResolvedValue({ ...caps, views: [operation] });
+    const pending = read();
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(port.renew).toHaveBeenLastCalledWith([operation]);
+    expect(port.facts).not.toHaveBeenCalled();
+    port.canSubmit.mockReturnValue(true);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await pending).toEqual(fact);
+    expect(port.facts).toHaveBeenCalledOnce();
+  } finally {
+    ui.stop();
+  }
+});
+
+it('expires an unregistered disclosure without replaying or consuming it', async () => {
+  const { ui, port, read, reset } = await receiptContext('facts', false);
+  try {
+    const expired = expect(read()).rejects.toMatchObject({ status: 409 });
+    await vi.advanceTimersByTimeAsync(4000);
+    await expired;
+    expect(port.facts).not.toHaveBeenCalled();
+    expect(reset).not.toHaveBeenCalled();
+  } finally {
+    ui.stop();
+  }
+});
+
+it('discards a delayed disclosure when selection, rights or the active tab change', async () => {
+  for (const reason of ['navigation', 'working-copy', 'history', 'abort', 'project'] as const) {
+    const { ui, port, read, caps, controller, fact, reset } = await receiptContext('facts');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    port.facts.mockImplementationOnce(async () => {
+      await gate;
+      return reason === 'project'
+        ? {
+            ...fact,
+            project: 'checkout',
+            row: { table: 'orders', at: 41, status: 'confirmed', amountCents: 123 },
+          }
+        : fact;
+    });
+    try {
+      const result = read();
+      expect(port.facts).toHaveBeenCalledOnce();
+      if (reason === 'navigation') await ui.refresh();
+      if (reason === 'abort') controller.abort();
+      if (reason === 'working-copy' || reason === 'history') {
+        port.renew.mockResolvedValue({
+          ...caps,
+          workingCopies: false,
+          history: reason !== 'history',
+        });
+        await vi.advanceTimersByTimeAsync(1600);
+      }
+      release();
+      if (reason === 'abort') await expect(result).rejects.toMatchObject({ name: 'AbortError' });
+      else await expect(result).rejects.toMatchObject({ status: reason === 'project' ? 0 : 409 });
+      expect(port.facts).toHaveBeenCalledOnce();
+      expect(reset).toHaveBeenCalledTimes(Number(reason === 'project'));
+    } finally {
+      release();
+      ui.stop();
+    }
+  }
+});
+
 it('binds each restore mode to the selected attempt with no automatic submission', async () => {
   for (const mode of ['full', 'database-only'] as const) {
     const { ui, port, caps, plan } = create();

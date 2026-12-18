@@ -1,6 +1,7 @@
 // Synthetic lifecycle events in the in-memory screen harness. The paired
 // transport and real browser connectivity are tested separately.
 import { expect, type Locator, type Page } from '@playwright/test';
+import type { Scenario } from './m183-screen-port.mts';
 import type { Surface } from './m183-product-plan.mts';
 
 function button(root: Locator, name: string) {
@@ -242,9 +243,154 @@ async function keyboardLayout(page: Page) {
   );
 }
 
+async function observe(page: Page, scenario: Scenario) {
+  const priorUsed = await page.evaluate(
+    (next) => Reflect.get(globalThis, 'selectObservation')(next),
+    scenario,
+  );
+  if (scenario === 'original') expect(priorUsed).toBe(true);
+}
+
+// Change a single observation after the first verified load. Check the
+// specific refusal AND the absence of data from the previous selection.
+async function changedEvidence(page: Page, primary: boolean, reader: boolean) {
+  const area = page.locator('.investigation');
+  const tab = (name: string) => area.getByRole('tab', { name, exact: true });
+  const outcome = area.locator('.assertion dd');
+  if (reader) {
+    await tab('Overview').press('Enter');
+    await area
+      .locator('.history-events')
+      .getByRole('button', { name: /Snapshot/ })
+      .press('Enter');
+  }
+  await expect(outcome).toHaveText(['Passed', 'Failed']);
+  const scenarios: [Scenario, string][] = reader
+    ? [[primary ? 'different-size' : 'different-digest', 'Evidence']]
+    : [
+        [primary ? 'changed-order' : 'other-manifest', 'Activity'],
+        [primary ? 'other-retry' : 'other-copy', primary ? 'Attempts' : 'Activity'],
+      ];
+  for (const [scenario, name] of scenarios) {
+    await button(area, 'Bookmark event').press('Enter');
+    await expect(area.locator('.source-marks')).toHaveCount(1);
+    await observe(page, scenario);
+    await tab(name).press('Enter');
+    const alert = area.getByRole('alert');
+    await expect(alert).toContainText('These details could not be verified');
+    await expect(page).toHaveURL(reader ? /\/evidence\/$/ : /\/investigation\/$/);
+    await expect(
+      area.locator('.source-marks,.assertion,.field-values,.exchange-panel'),
+    ).toHaveCount(0);
+    await expect(button(area, 'Review restore')).toHaveCount(0);
+    await observe(page, 'original');
+    await button(alert, 'Check again').press('Enter');
+    await expect(outcome).toHaveText(['Passed', 'Failed']);
+    await expect(page).toHaveURL(/\/investigation\/$/);
+    await expect(tab('Overview')).toHaveAttribute('aria-selected', 'true');
+    await expect(area.locator('.source-marks')).toHaveCount(0);
+  }
+  if (reader) {
+    await tab('Evidence').press('Enter');
+    await expect(area.locator('.inspector')).toBeVisible();
+    return;
+  }
+  await observe(page, 'missing-times');
+  await tab('Activity').press('Enter');
+  await expect(area).toContainText('Operation exit 0');
+  await tab('Overview').press('Enter');
+  const events = area.locator('.history-events');
+  await expect(events).toContainText('The order of export and cleanup has not been verified');
+  await expect(events.getByRole('heading', { name: 'Order unknown' })).toBeVisible();
+  await events.getByRole('button', { name: /Snapshot/ }).click();
+  await expect(events.locator('p[aria-live]')).toContainText('Time unknown');
+  if (primary) {
+    const tracks = area.locator('.capture-path');
+    await expect(tracks).toContainText('Order unknown');
+    await events.getByRole('button', { name: /DB export finished/ }).click();
+    await expect(tracks).toContainText('Export finished · snapshot time unknown');
+  }
+  await observe(page, 'original');
+}
+
+async function changedRunner(page: Page, primary: boolean) {
+  const bench = page.locator('.workbench');
+  const picker = bench.getByRole('combobox', { name: 'Working copy', exact: true });
+  if (!primary) await picker.selectOption({ label: 'Copy 01 · Gen 1 · Recorded running' });
+  await expect(picker.locator('option:checked')).toHaveText('Copy 01 · Gen 1 · Recorded running');
+  await expect(button(bench, 'Review rerun')).toBeEnabled();
+  await interrupt(page, 'offline');
+  await expect(bench).toContainText('Workbench cleared');
+  await expect(bench.locator('.bench-context')).toHaveCount(0);
+  await observe(page, primary ? 'new-generation' : 'new-revision');
+  await button(bench, 'Check again').press('Enter');
+  await expect(picker).toHaveValue('');
+  await expect(bench).toContainText('The selected copy changed or is no longer available');
+  const desk = bench.getByRole('region', { name: 'Test runner' });
+  await expect(desk).toContainText('Choose a full working copy');
+  await expect(button(desk, 'Review rerun')).toBeDisabled();
+  await observe(page, 'original');
+  await interrupt(page, 'offline');
+  await observe(page, 'no-copies');
+  await button(bench, 'Check again').press('Enter');
+  await expect(picker.locator('option')).toHaveCount(1);
+  await expect(button(desk, 'Review rerun')).toBeDisabled();
+  await observe(page, 'original');
+}
+
+async function receiptGuidance(page: Page) {
+  const rail = page.getByRole('navigation', { name: 'Local workspace' });
+  await button(rail, 'Operations').press('Enter');
+  const refresh = page.getByRole('button', { name: 'Refresh activity', exact: true });
+  const activity = page.locator('.activity');
+  const rows = activity.locator('li button');
+  const receipt = page.getByRole('region', { name: 'Selected operation' });
+  const notes: [string, string][] = [
+    ['A new read needs separate approval', 'cancelled · exit 130'],
+    ['confirms the export was aborted', 'Reconciliation complete'],
+    ['confirms local publication despite the earlier error', 'Reconciliation complete'],
+    ['Encrypted archive written locally', 'complete · exit 0'],
+    ['Do not overwrite a destination', 'failed · exit'],
+    ['confirmed a retained copy', 'Reconciliation complete'],
+    ['confirmed removal. No restore was repeated', 'Reconciliation complete'],
+    ['review closed before restore started', 'failed · exit'],
+    ['A separate reconciliation', 'complete · exit 0'],
+    ['Never repeat a change', 'Reconciliation complete'],
+    ['Verification does not carry over', 'complete · exit 0'],
+    ['An open lead does not confirm a cause', 'complete · exit 0'],
+    ['Review replacement separately', 'complete · exit 0'],
+    ['The generation changed', 'complete · exit 0'],
+    ['No interactive access was granted', 'complete · exit 0'],
+    ['No file contents were returned', 'complete · exit 0'],
+    ['Inspect retained checkpoints', 'failed · exit'],
+    ['No change applied', 'failed · exit'],
+    ['preserves the browser exit even when the test fails', 'complete · exit 1'],
+  ];
+  await observe(page, 'recovery-receipts');
+  await refresh.press('Enter');
+  await expect(rows).toHaveCount(notes.length);
+  for (const [index, [note, result]] of notes.entries()) {
+    await rows.nth(index).press('Enter');
+    await expect(receipt.locator('.receipt-note')).toContainText(note);
+    await expect(receipt.locator('.receipt-result')).toContainText(result);
+    await expect(
+      receipt.getByRole('button', { name: /^View (approved |service checks|history and compare)/ }),
+    ).toHaveCount(0);
+  }
+  await observe(page, 'original');
+  await refresh.press('Enter');
+  await expect(receipt).toHaveCount(0);
+  await expect(rows.first()).toContainText('Browse database page');
+  await button(rail, 'Settings').press('Enter');
+}
+
 export async function exerciseRecovery(page: Page, surface: Surface, primary: boolean) {
   const route = page.url();
-  if (surface === 'restore') await restore(page, primary);
+  if (surface === 'detail' || surface === 'evidence')
+    await changedEvidence(page, primary, surface === 'evidence');
+  else if (surface === 'settings' && primary) await receiptGuidance(page);
+  else if (surface === 'runner') await changedRunner(page, primary);
+  else if (surface === 'restore') await restore(page, primary);
   else if (surface === 'checkpoint') await checkpoint(page, primary);
   else if (surface === 'storage') await storage(page, primary);
   else if (surface === 'diagnostic' && primary) await diagnostics(page);

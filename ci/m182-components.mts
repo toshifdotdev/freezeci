@@ -117,11 +117,25 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           {
             name: 'measured-browser',
             setup(build) {
+              // Resolve the fixture against the same generated browser contracts as client.ts.
+              if (screens)
+                build.onLoad({ filter: /\/m183-owner-port\.mts$/ }, ({ path }) => {
+                  assert.equal(path, resolve('ci/m183-owner-port.mts'));
+                  return {
+                    contents: readFileSync(path, 'utf8'),
+                    loader: 'ts',
+                    resolveDir: resolve('frontend/apps/local-ui/src'),
+                  };
+                });
               build.onLoad({ filter: /\.[tj]sx?$/ }, ({ path }) => {
                 // Instrument the same application as the protected case. Only
                 // this second pass substitutes an uninstrumented, synthetic port.
                 if (screens && path === resolve('frontend/apps/local-ui/src/client.ts'))
-                  return { contents: readFileSync('ci/m183-owner-port.mts', 'utf8'), loader: 'ts' };
+                  return {
+                    contents: readFileSync('ci/m183-screen-port.mts', 'utf8'),
+                    loader: 'ts',
+                    resolveDir: resolve('ci'),
+                  };
                 const generated = resolve('frontend/packages/contracts/dist') + '/';
                 if (path.startsWith(generated)) {
                   const leaf = path.slice(generated.length);

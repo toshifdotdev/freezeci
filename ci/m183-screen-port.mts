@@ -1,0 +1,151 @@
+// Hosted interaction tests only. Wrap the in-memory fixture after decoding,
+// so we can change a single observation between two valid reads. Never use
+// this module for the protected client, owner preview or synthetic frames.
+import { channel as sample, type Client } from './m183-owner-port.mts';
+export { trusted, Refused } from './m183-owner-port.mts';
+export type { Client };
+
+export type Scenario =
+  | 'original'
+  | 'missing-times'
+  | 'changed-order'
+  | 'other-manifest'
+  | 'other-retry'
+  | 'other-copy'
+  | 'different-size'
+  | 'different-digest'
+  | 'new-generation'
+  | 'new-revision'
+  | 'recovery-receipts'
+  | 'no-copies';
+
+let scenario: Scenario = 'original';
+let observed = false;
+Object.defineProperty(globalThis, 'selectObservation', {
+  value: (next: Scenario) => {
+    const used = observed;
+    observed = false;
+    scenario = next;
+    return used;
+  },
+});
+
+function applies(kind: Scenario) {
+  if (scenario !== kind) return false;
+  observed = true;
+  return true;
+}
+
+type Status = Awaited<ReturnType<Client['status']>>;
+// Retain every operation ID so that view registration still checks the real
+// fixture inventory. Never impersonate an in-progress operation or grant a read.
+const dispositions: ReadonlyArray<[Status['action'], Status['state']]> = [
+  ['facts', 'abandoned'],
+  ['exchange export', 'reconciled-aborted'],
+  ['exchange export', 'reconciled-published'],
+  ['exchange export', 'complete'],
+  ['exchange export', 'failed'],
+  ['restore-full', 'reconciled-retained'],
+  ['restore-database', 'reconciled-removed'],
+  ['restore-full', 'expired'],
+  ['env recover', 'complete'],
+  ['db reconcile', 'reconciled-rolled-back'],
+  ['db edit', 'complete'],
+  ['finding record', 'complete'],
+  ['app prepare', 'complete'],
+  ['app replace', 'complete'],
+  ['app preview', 'complete'],
+  ['app files', 'complete'],
+  ['checkpoint create', 'failed'],
+  ['organize', 'expired'],
+  ['rerun', 'complete'],
+];
+
+function disposition(row: Status, index: number): Status {
+  const [action, state] = dispositions[index]!;
+  const id = state.startsWith('reconciled-')
+    ? '00000000-0000-4000-8000-' + (900000000000 + index)
+    : row.operation;
+  return {
+    ...row,
+    action,
+    state,
+    receipt:
+      state === 'abandoned'
+        ? { id, result: 'cancelled', reason: 'cancelled', exit: 130 }
+        : state === 'expired'
+          ? { id, result: 'failed', reason: 'expired', exit: 6 }
+          : state === 'failed'
+            ? { id, result: 'failed', reason: 'unavailable', exit: 4 }
+            : { id, result: 'complete', reason: 'none', exit: action === 'rerun' ? 1 : 0 },
+  };
+}
+
+export function channel(signal: AbortSignal): Client {
+  const source = sample(signal);
+  let receipts: Status[] = [];
+  return {
+    ...source,
+    async list(cursor, stop) {
+      const page = await source.list(cursor, stop);
+      if (!applies('recovery-receipts')) return page;
+      receipts = page.items.slice(0, dispositions.length).map(disposition);
+      return { ...page, items: receipts };
+    },
+    async status(key, stop) {
+      const row = await source.status(key, stop);
+      if (!applies('recovery-receipts')) return row;
+      const receipt = receipts.find((entry) => entry.operation === row.operation);
+      if (!receipt) throw new Error('Missing test disposition');
+      return receipt;
+    },
+    async investigation(target, attempt, stop) {
+      const entry = await source.investigation(target, attempt, stop);
+      if (applies('missing-times'))
+        return {
+          ...entry,
+          timing: {
+            ...entry.timing,
+            snapshotAt: null,
+            cleanupStart: null,
+            cleanupEnd: null,
+            cleanup: 'unknown',
+            order: 'unproved',
+          },
+        };
+      if (entry.retry === 1 && applies('other-retry')) return { ...entry, retry: 2 };
+      return entry;
+    },
+    async components(target, attempt, stop) {
+      const parts = await source.components(target, attempt, stop);
+      if (applies('changed-order')) return { ...parts, items: [...parts.items].reverse() };
+      if (applies('other-manifest')) return { ...parts, manifest: 'a'.repeat(64) };
+      return parts;
+    },
+    async component(target, component, stop) {
+      const part = await source.component(target, component, stop);
+      if (part.role === 'database' && part.bytes !== null && applies('different-size'))
+        return { ...part, bytes: part.bytes + 1 };
+      if (part.role === 'database' && part.sha256 !== null && applies('different-digest'))
+        return { ...part, sha256: 'a'.repeat(64) };
+      return part;
+    },
+    async environments(target, stop) {
+      const list = await source.environments(target, stop);
+      if (applies('other-copy'))
+        return { ...list, attempt: '00000000-0000-4000-8000-000000000011' };
+      if (applies('no-copies')) return { ...list, items: [] };
+      if (applies('new-generation'))
+        return {
+          ...list,
+          items: list.items.map((row) => ({ ...row, generation: row.generation + 1 })),
+        };
+      if (applies('new-revision'))
+        return {
+          ...list,
+          items: list.items.map((row) => ({ ...row, revision: row.revision + 1 })),
+        };
+      return list;
+    },
+  };
+}

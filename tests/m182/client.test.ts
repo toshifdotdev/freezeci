@@ -367,6 +367,104 @@ it('Q6 validates per-state receipt identity and rejects phantom success or contr
   expect(t.writes).toEqual([]);
   t.life.abort();
 });
+function statusReader(t: ReturnType<typeof setup>, operation: string) {
+  return async (result: Wire['Status'], allowed: boolean) => {
+    t.send(result);
+    const response = t.api.status(operation);
+    if (allowed) expect(await response).toEqual(result);
+    else await refused(response);
+  };
+}
+it('binds recovery receipts to the right operation family and a separate confirming operation', async () => {
+  const t = setup();
+  const base = row();
+  const receipt = { ...base.receipt!, id: randomUUID() };
+  const read = statusReader(t, base.operation);
+  try {
+    await t.api.pair(code);
+    for (const state of [
+      'reconciled-committed',
+      'reconciled-rolled-back',
+      'reconciled-retained',
+      'reconciled-removed',
+    ] as const) {
+      const edit = state === 'reconciled-committed' || state === 'reconciled-rolled-back';
+      for (const action of [
+        'db edit',
+        'db reconcile',
+        'env recover',
+        'restore-full',
+        'restore-database',
+        'pin',
+        'exchange export',
+      ] as const) {
+        const match = edit
+          ? ['db edit', 'db reconcile'].includes(action)
+          : ['env recover', 'restore-full', 'restore-database'].includes(action);
+        const resolved = { ...base, state, action, receipt };
+        await read(resolved, match);
+        if (match) {
+          await read({ ...resolved, receipt: base.receipt }, false);
+          await read({ ...resolved, receipt: null }, false);
+          await read({ ...resolved, recoverable: true }, false);
+        }
+      }
+    }
+    const rerun = { ...base, action: 'rerun' as const, receipt: { ...base.receipt!, exit: 1 } };
+    await read(rerun, true);
+    await read({ ...rerun, action: 'finding record' }, false);
+    expect(t.writes).toEqual([]);
+  } finally {
+    t.life.abort();
+  }
+});
+
+it('distinguishes queued cancellation from observed restore progress and terminal-only decisions', async () => {
+  const t = setup();
+  try {
+    await t.api.pair(code);
+    const base = row();
+    const queued = {
+      ...base,
+      sequence: 0,
+      state: 'queued' as const,
+      cancellable: true,
+      receipt: null,
+    };
+    const read = statusReader(t, base.operation);
+    for (const action of [
+      'pin',
+      'exchange export',
+      'db query',
+      'rerun',
+      'finding list',
+      'app preview',
+      'checkpoint compare',
+      'env stop',
+      'restore-full',
+      'restore-database',
+    ] as const) {
+      const ticket = { ...queued, action };
+      await read(ticket, true);
+      await read({ ...ticket, cancellable: false }, false);
+      await read({ ...ticket, state: 'started' }, false);
+      await read(
+        { ...ticket, state: 'started', sequence: 1 },
+        action === 'restore-full' || action === 'restore-database',
+      );
+    }
+    await read({ ...queued, action: 'facts', cancellable: false }, true);
+    await read({ ...queued, action: 'facts' }, false);
+    await read({ ...base, action: 'organize' }, true);
+    await read({ ...queued, action: 'organize' }, false);
+    await read({ ...queued, state: 'uncertain', recoverable: true, cancellable: false }, true);
+    await read({ ...queued, recoverable: true }, false);
+    expect(t.writes).toEqual([]);
+  } finally {
+    t.life.abort();
+  }
+});
+
 it('Q2 distinguishes an invalid or interrupted refusal from a genuinely interrupted accepted reply', async () => {
   const t = setup(true);
   await t.api.pair(code);

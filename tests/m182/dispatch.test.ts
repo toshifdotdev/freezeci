@@ -1661,6 +1661,187 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   expect(await audit()).toEqual(before);
 });
 
+// Use a real interrupted activity, authenticated journal and claim. Model
+// only the independent working-copy observation in memory. No database,
+// restore or edit is run by a reconciliation.
+async function reconcileObserved(
+  scenario: 'committed' | 'rolled-back' | 'retained' | 'removed' | 'stopped',
+) {
+  const { native, change, store, pick, operation, pin, audit, before, recover } =
+    await interrupted();
+  const copy = randomUUID();
+  const edit = scenario === 'committed' || scenario === 'rolled-back';
+  const action =
+    scenario === 'committed'
+      ? 'db edit'
+      : scenario === 'rolled-back'
+        ? 'db reconcile'
+        : scenario === 'stopped'
+          ? 'env stop'
+          : 'restore-database';
+  const generation = 1,
+    revision = 3;
+  const ticket = action === 'db edit' ? operation : randomUUID();
+  const destination = {
+    copy,
+    generation,
+    manifest: input.manifest,
+    mode: 'database-only',
+    plan: sha(operation),
+  };
+  await change((row) => {
+    row.command = action === 'restore-database' ? 'restore' : action;
+    Object.assign(row.dispatch!, {
+      action,
+      claim: null,
+      native: null,
+      ...(edit ? { mutation: { copy, generation, revision, ticket } } : { destination }),
+    });
+  });
+  const work = {
+    ...destination,
+    operation: edit ? randomUUID() : operation,
+    revision: edit ? revision : 0,
+    capture: pick.capture,
+    phase: scenario === 'removed' ? 'removed' : scenario === 'stopped' ? 'stopped' : 'running',
+    action: scenario === 'stopped' ? 'stop' : 'restore',
+    intent: edit ? 'mutation-' + scenario : 'receipt',
+    edits: edit ? [{ id: ticket, revision, outcome: scenario, kind: 'update', at: 43 }] : [],
+    sealed: true,
+    dirty: edit,
+    verified: scenario === 'retained',
+    verifiedAt: edit || scenario === 'removed' ? null : 42,
+    deleting: scenario === 'removed',
+    volumeCleared: scenario === 'removed',
+    result: scenario === 'removed' ? 'cancelled' : 'complete',
+  };
+  const granted = await openDispatch(
+    store,
+    {
+      ...pick,
+      history: true,
+      workingCopies: true,
+      reviewRestore: true,
+      manageCopies: true,
+      reviewDatabase: true,
+      editDatabase: true,
+    },
+    outcome,
+  );
+  const getRecord = records.get;
+  let observation: object | null = null;
+  const snapshot = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+    const record = getRecord(s, id);
+    if (id === operation && observation)
+      s.state.work.set(copy, { ...work, ...observation } as Parameters<typeof s.state.work.set>[1]);
+    return record;
+  });
+  const request = { ...pin, action: 'reconcile' as const, subject: operation, sequence: 1 };
+  const read = async () => (await native.read(operation)).status;
+  try {
+    const refused = async () => {
+      expect(await read()).toMatchObject({ state: 'uncertain', recoverable: false, receipt: null });
+      await expect(granted.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+    };
+    await refused();
+    const conflicts: object[] = [
+      { copy: randomUUID() },
+      { generation: 2 },
+      { capture: randomUUID() },
+      { slot: randomUUID() },
+      ...(edit
+        ? [
+            { revision: 4 },
+            { pending: {} },
+            { deleting: true },
+            { phase: 'stopped' },
+            { sealed: false },
+            { detach: 'db' },
+            { result: 'failed' },
+            { edits: [] },
+            { edits: [{ id: randomUUID(), revision, outcome: scenario }] },
+            { edits: [{ id: ticket, revision: 2, outcome: scenario }] },
+            { intent: 'mutation-unknown' },
+          ]
+        : [
+            { manifest: sha('unrelated') },
+            { mode: 'full' },
+            { intent: 'import' },
+            { plan: sha('other') },
+            { action: 'duplicate' },
+            ...(scenario === 'removed'
+              ? [{ volumeCleared: false }, { result: 'complete' }]
+              : scenario === 'stopped'
+                ? [{ deleting: true }, { sealed: false }]
+                : [
+                    { dirty: true },
+                    { verifiedAt: null },
+                    { verified: false },
+                    { sealed: false },
+                    { pending: {} },
+                    { deleting: true },
+                    { detach: 'db' },
+                  ]),
+          ]),
+    ];
+    for (const patch of conflicts) {
+      observation = patch;
+      await refused();
+    }
+    observation = {};
+    expect(await read()).toMatchObject({ state: 'uncertain', recoverable: true, receipt: null });
+    await expect(recover()).rejects.toMatchObject({ reason: 'denied' });
+    const stale = await granted.prepare(request);
+    observation = { generation: 2 };
+    const guard = vi.fn();
+    await expect(stale.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard).not.toHaveBeenCalled();
+    if (edit) {
+      observation = {};
+      const superseded = await granted.prepare(request);
+      const opposite = scenario === 'committed' ? 'rolled-back' : 'committed';
+      observation = {
+        intent: 'mutation-' + opposite,
+        edits: [{ ...work.edits[0]!, outcome: opposite }],
+      };
+      expect((await read()).recoverable).toBe(true);
+      await expect(superseded.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+      expect(guard).not.toHaveBeenCalled();
+    }
+    expect(await native.list()).toHaveLength(1);
+    observation = {};
+    const current = await granted.prepare(request);
+    const disposition = edit ? scenario + '-edit' : scenario === 'removed' ? 'removed' : 'restored';
+    expect(current.challenge.subject?.disposition).toBe(disposition);
+    const decision = await current.claim(true, () => {});
+    expect(decision.state).toBe('complete');
+    expect(decision.operation).not.toBe(operation);
+    observation = null;
+    expect(await read()).toMatchObject({
+      state: 'reconciled-' + (scenario === 'stopped' ? 'retained' : scenario),
+      recoverable: false,
+      receipt: { id: decision.operation, result: 'complete', reason: 'none', exit: 0 },
+    });
+    await expect(granted.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(await native.list()).toHaveLength(2);
+    expect(await audit()).toEqual(before);
+  } finally {
+    snapshot.mockRestore();
+    granted.history?.close();
+  }
+}
+
+it('reconciles only the observed transaction ticket and refuses changed edit receipts before signing', async () => {
+  await reconcileObserved('committed');
+  await reconcileObserved('rolled-back');
+}, 20000);
+
+it('requires the same restore plan and verified generation before acknowledging retention or removal', async () => {
+  await reconcileObserved('retained');
+  await reconcileObserved('removed');
+  await reconcileObserved('stopped');
+}, 30000);
+
 it('recognizes a repaired generation only through its matching signed recovery chain', async () => {
   const { native, store, pick, change, operation, audit, before } = await interrupted();
   const copy = randomUUID(),
