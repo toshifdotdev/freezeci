@@ -1308,6 +1308,34 @@ it('E0 observes whole records across abrupt termination on either side of public
 it('expands read scope only on terminal opt-in and fences in-flight revocation', async () => {
   const { native, store, pick, before, audit } = await create();
   expect(native.history).toBeUndefined();
+  const required = {
+    history: true,
+    workingCopies: true,
+    reviewDatabase: true,
+    editDatabase: true,
+    reviewApplication: true,
+    reviewLogs: true,
+    reviewRuns: true,
+    reviewCheckpoints: true,
+    manageCopies: true,
+    reviewFacts: true,
+    reviewRestore: true,
+    storageSummary: true,
+    machineSummary: true,
+    organize: true,
+  } as const;
+  for (const key of Object.keys(required)) {
+    // An untyped caller must not be able to activate a grant with a truthy string.
+    const malformed = { ...pick, ...required, [key]: 'false' };
+    await expect(openDispatch(store, malformed, outcome)).rejects.toMatchObject({
+      reason: 'denied',
+    });
+  }
+  for (const partial of [{ editDatabase: true }, { reviewLogs: true }] as const) {
+    await expect(
+      openDispatch(store, { ...pick, history: true, workingCopies: true, ...partial }, outcome),
+    ).rejects.toMatchObject({ reason: 'denied' });
+  }
   const scoped = await openDispatch(store, { ...pick, history: true }, outcome);
   const history = scoped.history!;
   expect(scoped.environments).toBeUndefined();
@@ -1330,6 +1358,76 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
     ).rejects.toMatchObject({ reason: 'denied' });
   }
   await expect(enabled.prepare(factsIntent)).rejects.toMatchObject({ reason: 'denied' });
+  // A restricted terminal must reject the request before it can disclose
+  // whether the target exists. A fully enrolled one reaches the missing copy.
+  const environment = factsIntent.facts;
+  const base = { environment, session: randomUUID(), subject: null, sequence: 0 };
+  const query = {
+    ...base,
+    action: 'db query' as const,
+    database: {
+      table: 'orders',
+      fields: ['status'],
+      direction: 'asc' as const,
+      limit: 1,
+      filter: null,
+      offset: 0,
+    },
+  };
+  const edit = {
+    ...base,
+    action: 'db edit' as const,
+    edit: { kind: 'update' as const, before: 1, after: 2 },
+  };
+  const logs = { ...base, action: 'app logs' as const };
+  const requests: Parameters<typeof enabled.prepare>[0][] = [
+    query,
+    edit,
+    { ...base, action: 'db reconcile' },
+    logs,
+    { ...base, action: 'app preview' },
+    { ...base, action: 'app replace', build: randomUUID() },
+    { ...base, action: 'rerun', from: 'captured' },
+    { ...base, action: 'finding list' },
+    { ...base, action: 'env inspect' },
+    { ...base, action: 'checkpoint create', checkpoint: { label: 'Before' } },
+  ];
+  const readOnly = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewDatabase: true, reviewApplication: true },
+    outcome,
+  );
+  const full = await openDispatch(store, { ...pick, ...required }, outcome);
+  try {
+    for (const request of requests) {
+      await expect(enabled.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+      await expect(full.prepare(request)).rejects.toMatchObject({ reason: 'unavailable' });
+    }
+    await expect(readOnly.prepare(query)).rejects.toMatchObject({ reason: 'unavailable' });
+    await expect(readOnly.prepare(edit)).rejects.toMatchObject({ reason: 'denied' });
+    await expect(readOnly.prepare(logs)).rejects.toMatchObject({ reason: 'denied' });
+    for (const change of [
+      { copy: 'foreign' },
+      { generation: 0 },
+      { revision: -1 },
+      { revision: 0.5 },
+      { other: randomUUID() },
+    ])
+      await expect(
+        full.prepare({ ...query, environment: { ...environment, ...change } }),
+      ).rejects.toMatchObject({ reason: 'denied' });
+    await expect(full.prepare({ ...edit, database: query.database })).rejects.toMatchObject({
+      reason: 'denied',
+    });
+    await expect(full.prepare({ ...logs, edit: edit.edit })).rejects.toMatchObject({
+      reason: 'denied',
+    });
+    expect(await full.list()).toEqual([]);
+    expect(await audit()).toEqual(before);
+  } finally {
+    full.history!.close();
+    readOnly.history!.close();
+  }
   const study = await openDispatch(
     store,
     { ...pick, history: true, workingCopies: true, reviewFacts: true },

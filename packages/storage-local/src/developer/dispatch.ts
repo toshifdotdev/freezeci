@@ -1883,9 +1883,33 @@ function fresh(s: Session) {
   if (!v || v.head !== s.state.hash || v.expected !== sha(JSON.stringify(s.ring))) fail('conflict');
 }
 
+// The CLI omits disabled grants. Reject other runtime values before the
+// selection reaches either capability projection or native plan preparation.
+const optIns = [
+  'history',
+  'storageSummary',
+  'machineSummary',
+  'workingCopies',
+  'editDatabase',
+  'reviewDatabase',
+  'reviewFacts',
+  'manageCopies',
+  'reviewCheckpoints',
+  'reviewRuns',
+  'reviewLogs',
+  'reviewApplication',
+  'reviewRestore',
+  'organize',
+] as const satisfies readonly (keyof Selection)[];
 export async function openDispatch(store: Store, selection: Selection, outcome: NativeOutcome) {
   const o = { ...store },
     pick = structuredClone(selection);
+  if (
+    optIns.some((key) => pick[key] !== undefined && pick[key] !== true) ||
+    (pick.editDatabase && !pick.reviewDatabase) ||
+    (pick.reviewLogs && !pick.reviewApplication)
+  )
+    fail('denied');
   if (
     pick.outgoing !== undefined &&
     (pick.history !== true ||
