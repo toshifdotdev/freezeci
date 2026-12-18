@@ -64,7 +64,7 @@ const allowed = [
   /^M183 capacity (?:ui|core) \d{1,6} \d{1,6} [0-3]$/,
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
   /^M183 active (?:checkout|reservation)(?: [1-9]\d{0,9}){3} 1$/,
-  /^M183 history (?:checkout|reservation) 1 1 1$/,
+  /^M183 history (?:checkout|reservation) 1 1 1 restore denied$/,
   /^M183 presentation (?:checkout|reservation)(?: \d{1,6}){5}$/,
   /^M182 memory (?:before|after|controlBefore|controlAfter) [0-2](?: \d{1,12}){7}$/,
   /^M182 memory (?:activity(?: \d{1,6}){4}|operations(?: \d{1,6}){2})$/,
@@ -424,7 +424,7 @@ try {
             if (task === 'roundtrip') assert(p95 <= 250 && (misses === 0 || misses === 1));
             else assert(misses === 0 && high <= 2000);
           }
-          once(new RegExp('^M183 history ' + project + ' 1 1 1$'));
+          once(new RegExp('^M183 history ' + project + ' 1 1 1 restore denied$'));
           once(new RegExp('^M183 presentation ' + project + ' '));
           for (const [task, limit] of Object.entries({
             palette: 100,

@@ -103,7 +103,8 @@ async function disposed(origin: string) {
   assert.equal(result, 'ECONNREFUSED');
 }
 type Probe = 'before' | 'after' | 'controlBefore' | 'controlAfter';
-async function terminal(probe?: Probe, selection = id, history = false) {
+type HistoryAccess = boolean | 'decline-restore';
+async function terminal(probe?: Probe, selection = id, history: HistoryAccess = false) {
   const command = [
     process.execPath,
     cli,
@@ -119,6 +120,7 @@ async function terminal(probe?: Probe, selection = id, history = false) {
       : history
         ? ['--project-history', '--machine-summary', '--organize']
         : []),
+    ...(history === 'decline-restore' ? ['--working-copies', '--review-restore'] : []),
   ];
   assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
 
@@ -256,11 +258,12 @@ async function decision(
   t: Pty,
   p: Page,
   click: string,
-  action: 'pin' | 'cancel' | 'reconcile' | 'organize',
+  action: 'pin' | 'cancel' | 'reconcile' | 'organize' | 'restore-database',
   answer: 'deny' | 'approve',
   subject?: string,
   expectedRevision?: string,
 ) {
+  if (action === 'restore-database') assert.equal(answer, 'deny');
   t.write('sessions');
   const session = Id.parse((await t.take(/Sessions ([0-9a-f-]{36})\r?\n/))[1]);
   const revision = (await reads.check()).revision;
@@ -270,7 +273,7 @@ async function decision(
   await expect(panel).toContainText('Reference');
 
   const match = await t.take(
-    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile|organize) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
+    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile|organize|restore-database) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
   );
   const operation = match[0].match(/Operation ([0-9a-f-]{36}) /)?.[1];
   assert(operation && Id.safeParse(operation).success);
@@ -293,13 +296,15 @@ async function decision(
   assert(summary.includes('Revision ' + revision + '\n'));
   assert(
     summary.includes(
-      action === 'organize'
-        ? 'Change private project organization only.'
-        : action === 'pin'
-          ? 'Retain this synthetic original until explicitly unpinned.'
-          : action === 'cancel'
-            ? 'Stop only the queued pin ' + subject + ' before it starts.'
-            : 'Reconcile ' + subject + ' from the signed record without repeating the effect.',
+      action === 'restore-database'
+        ? 'Restore the selected signed capture.'
+        : action === 'organize'
+          ? 'Change private project organization only.'
+          : action === 'pin'
+            ? 'Retain this synthetic original until explicitly unpinned.'
+            : action === 'cancel'
+              ? 'Stop only the queued operation ' + subject + ' before it starts.'
+              : 'Reconcile ' + subject + ' from the signed record without repeating the effect.',
     ),
   );
   if (action === 'organize') {
@@ -331,7 +336,21 @@ async function decision(
       match[3] === profile,
   );
   assert(match[0].includes('Capture ' + id + ' · Project ' + approvedProject));
-  assert(match[0].includes('Destination selected local library only'));
+  if (action === 'restore-database') {
+    assert(
+      summary.includes('Destination new local working copy with a persistent plaintext volume.'),
+    );
+    const body = summary.match(/No edits to the original\.\n(\{[\s\S]*?\})\nDigest /)?.[1];
+    assert(body);
+    const plan = JSON.parse(body);
+    assert(Id.safeParse(plan.copy).success && plan.copy !== id);
+    assert.equal(plan.generation, 1);
+    assert.equal(plan.mode, 'database-only');
+    assert.deepEqual(plan.services, ['postgres']);
+    assert.equal(plan.network, 'loopback-only-private-namespace');
+    assert.equal(plan.storage, 'dedicated-plaintext-docker-volume');
+    assert.equal(plan.original, 'immutable');
+  } else assert(match[0].includes('Destination selected local library only'));
   const digest = match[0].match(/Digest ([a-f0-9]{64}) · Expires /)?.[1];
   assert(digest && digest.startsWith(ref));
   await expect(panel).toContainText(operation);
@@ -340,7 +359,8 @@ async function decision(
     await expect(panel).toContainText(subject);
   }
   // A reference mismatch must leave the true terminal question pending.
-  t.write('approve ' + (ref === '000000000000' ? '111111111111' : '000000000000'));
+  const wrong = ref === '000000000000' ? '111111111111' : '000000000000';
+  t.write((action === 'restore-database' ? 'deny ' : 'approve ') + wrong);
   await t.take(/Check the exact decision reference/);
   assert(!(await p.getByRole('button', { name: /^Submit approved/ }).count()));
   assert(Date.parse(expires) > Date.now() && (await reads.check()).revision === revision);
@@ -374,7 +394,17 @@ async function parity(operation: string, expected: Wire['Status']['state'], page
       local.receipt.result + ' · exit ' + local.receipt.exit,
     );
     await expect(panel.locator('code.receipt-id')).toHaveText(local.receipt.id);
-    await expect(panel).toContainText('Decision unavailable');
+    const decision = panel
+      .locator('.receipt-fields > div')
+      .filter({ has: page.getByText('Terminal decision', { exact: true }) })
+      .locator('dd');
+    await expect(decision).toHaveText(
+      expected === 'denied'
+        ? 'Declined'
+        : expected === 'expired'
+          ? 'Expired'
+          : 'Decision unavailable',
+    );
     if (local.subject) await expect(panel).toContainText(local.subject);
   }
   const pins = (await lib.operations()).filter(
@@ -566,7 +596,7 @@ async function exerciseInstalled() {
   const open = async (
     probe?: Probe,
     selection = id,
-    history = false,
+    history: HistoryAccess = false,
     entry: '/' | '/overview/' = '/',
   ) => {
     pty = await terminal(probe, selection, history);
@@ -1002,9 +1032,17 @@ async function exerciseInstalled() {
     const current = await scoped.saved((await reads.check()).revision, () => true);
     assert.notEqual(current.revision, prior.revision);
     assert.deepEqual(current.collections, [{ name: 'Retry triage', size: 1 }]);
-    const reopened = await open(undefined, id, true);
+    const reopened = await open(undefined, id, 'decline-restore');
+    let previews = 0;
+    let writes = 0;
     try {
       const { page } = reopened;
+      page.on('request', (request) => {
+        if (request.method() !== 'POST') return;
+        const path = new URL(request.url()).pathname;
+        if (path === '/local/v1/plans') previews++;
+        if (path === '/local/v1/operations' || path.startsWith('/local/v1/operations/')) writes++;
+      });
       await button(page, 'Investigations').click();
       await button(page, 'Collections').click();
       await button(page, 'Retry triage · 1').click();
@@ -1014,16 +1052,47 @@ async function exerciseInstalled() {
       await button(page, 'Open investigation').click();
       await expect(page.locator('.component-list')).toContainText('Signature verified');
       await expect(page.locator('.history-events')).toContainText('Signed manifest');
+      // Only the reopened installed session may request this preview. A
+      // refusal must persist as a denied receipt without creating a copy.
+      const before = unwrap(await sdk.environments.list());
+      assert.equal(before.total, 0);
+      await button(page, 'Review restore').click();
+      await page.getByRole('radio', { name: /Database only/ }).check();
+      await page.waitForResponse(
+        (r) => r.url() === reopened.t.origin + '/local/v1/capabilities' && r.status() === 200,
+      );
+      const declined = await decision(
+        reopened.t,
+        page,
+        'Request terminal approval',
+        'restore-database',
+        'deny',
+      );
+      await expect(page.getByRole('button', { name: /^Submit approved/ })).toHaveCount(0);
+      await expect
+        .poll(async () =>
+          (await reads.list()).some(
+            (v) =>
+              v.operation === declined && v.action === 'restore-database' && v.state === 'denied',
+          ),
+        )
+        .toBe(true);
+      await parity(declined, 'denied', page);
+      assert.deepEqual(unwrap(await sdk.environments.list()), before);
+      assert.equal(unwrap(await sdk.study.resources()).total, 0);
+      assert.equal(unwrap(await sdk.investigations.verify(id)).status, 'verified');
       await button(page, 'End session').click();
       await expect(page.locator('.workspace')).toHaveCount(0);
     } finally {
       await reopened.close();
     }
+    assert.equal(previews, 1);
+    assert.equal(writes, 0);
   } finally {
     scoped.history?.close();
   }
   assert.deepEqual(await lib.list(), baseline);
-  console.log('M183 history', profile, 1, 1, 1);
+  console.log('M183 history', profile, 1, 1, 1, 'restore denied');
 }
 try {
   await exerciseInstalled();
