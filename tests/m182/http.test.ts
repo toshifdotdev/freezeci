@@ -1501,34 +1501,28 @@ it('requires a renewed view and a matching completed operation for each disclosu
       }),
     );
   };
-  const facts = vi
-    .spyOn(fixture.api, 'takeFacts')
-    .mockReturnValue({
-      generation: 1,
-      revision: 0,
-      row: { table: 'orders', at: 15, status: 'pending', amountCents: 2400 },
-    });
-  const events = vi
-    .spyOn(fixture.api, 'takeEvents')
-    .mockReturnValue({
-      generation: 1,
-      revision: 0,
-      events: [{ stage: 'database', state: 'pass', ms: 12 }],
-      at: 12,
-    });
-  const comparison = vi
-    .spyOn(fixture.api, 'takeComparison')
-    .mockReturnValue({
-      detail: null,
-      tables: (['orders', 'payments', 'deliveries'] as const).map((table) => ({
-        table,
-        added: 0,
-        removed: 0,
-        left: 1,
-        right: 1,
-        modified: 0,
-      })),
-    });
+  const facts = vi.spyOn(fixture.api, 'takeFacts').mockReturnValue({
+    generation: 1,
+    revision: 0,
+    row: { table: 'orders', at: 15, status: 'pending', amountCents: 2400 },
+  });
+  const events = vi.spyOn(fixture.api, 'takeEvents').mockReturnValue({
+    generation: 1,
+    revision: 0,
+    events: [{ stage: 'database', state: 'pass', ms: 12 }],
+    at: 12,
+  });
+  const comparison = vi.spyOn(fixture.api, 'takeComparison').mockReturnValue({
+    detail: null,
+    tables: (['orders', 'payments', 'deliveries'] as const).map((table) => ({
+      table,
+      added: 0,
+      removed: 0,
+      left: 1,
+      right: 1,
+      modified: 0,
+    })),
+  });
   const sample = row();
   const id = sample.operation;
   fixture.records.set(id, { ...sample, action: 'facts' });

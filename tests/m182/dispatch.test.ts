@@ -33,7 +33,14 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { activity, events, recovery } from '../../packages/storage-local/src/developer/views.ts';
 import { initialize } from '../../packages/storage-local/src/index.ts';
-import { exportField, openDispatch } from '../../packages/storage-local/src/developer/dispatch.ts';
+import {
+  comparisonTotals,
+  exportField,
+  openDispatch,
+  projectFacts,
+  projectPage,
+  serviceEvents,
+} from '../../packages/storage-local/src/developer/dispatch.ts';
 import { projectSnapshot } from '../../packages/storage-local/src/ledger.ts';
 import { sha, signature } from '../../packages/storage-local/src/keys.ts';
 import { presentation } from '../../packages/storage-local/src/developer/presentation.ts';
@@ -2601,5 +2608,340 @@ it('rejects crossed intent fields and loses access when a list is revoked during
     expect(await audit()).toEqual(before);
   } finally {
     port.history?.close();
+  }
+});
+
+const badProjection = expect.objectContaining({ reason: 'untrusted' });
+function resultFor(target: string, payload: unknown) {
+  return { schema: 'freezeci.study/1', target, issue: null, payload };
+}
+it('only projects facts from the exact masked single-row read without coercing unexpected native values', () => {
+  const target = randomUUID();
+  const order = { marker: '[masked]', amount_cents: '2400', status: 'pending' };
+  const page = { table: 'orders', total: 1, next: null, asOf: 10, items: [{ values: order }] };
+  const base = resultFor(target, page);
+  const facts = (data: unknown) => projectFacts(data, target, 'orders');
+  expect(facts(base)).toEqual({ table: 'orders', amountCents: 2400, status: 'pending', at: 10 });
+  for (const data of [
+    null,
+    { ...base, schema: 'unknown' },
+    { ...base, target: randomUUID() },
+    { ...base, issue: 'failure' },
+    resultFor(target, null),
+  ])
+    expect(() => facts(data)).toThrow(badProjection);
+  for (const patch of [
+    { table: 'payments' },
+    { total: 2 },
+    { next: 'more' },
+    { items: null },
+    { items: [] },
+    { items: [null] },
+    { items: [{}] },
+    { asOf: '10' },
+    { asOf: -1 },
+    { asOf: 0.25 },
+    { asOf: 8640000000000001 },
+  ])
+    expect(() => facts(resultFor(target, { ...page, ...patch }))).toThrow(badProjection);
+  for (const patch of [
+    { marker: 'unmasked' },
+    { status: 'unexpected' },
+    { amount_cents: 2400 },
+    { amount_cents: ['2400'] },
+    { amount_cents: '002400' },
+    { amount_cents: '100000' },
+  ])
+    expect(() =>
+      facts(resultFor(target, { ...page, items: [{ values: { ...order, ...patch } }] })),
+    ).toThrow(badProjection);
+  const stock = (sku: unknown, available: unknown) =>
+    projectFacts(
+      resultFor(target, { ...page, table: 'inventory', items: [{ values: { sku, available } }] }),
+      target,
+      'inventory',
+    );
+  expect(stock('1', '0')).toEqual({ table: 'inventory', at: 10, sku: 1, available: 0 });
+  for (const bad of [null, 0, ['2'], '01', '999999', '-1']) {
+    expect(() => stock(bad, '1')).toThrow(badProjection);
+    expect(() => stock('1', bad)).toThrow(badProjection);
+  }
+  expect(() => stock('0', '3')).toThrow(badProjection);
+});
+
+it('checks ordered page bounds, continuation and the reviewed filter before projecting a row', () => {
+  const target = randomUUID();
+  const query = {
+    table: 'orders',
+    fields: ['amount_cents', 'status'],
+    direction: 'asc' as const,
+    limit: 1,
+    offset: 0,
+    filter: { field: 'status', equals: 'pending' },
+  };
+  const values = { marker: '[masked]', amount_cents: '2400', status: 'pending' };
+  const item = { record: 'unpublished', values };
+  const page = {
+    table: 'orders',
+    sort: 'stable-key-asc',
+    total: 2,
+    asOf: 11,
+    items: [item],
+    next: 'continuation',
+  };
+  const base = resultFor(target, page);
+  const read = (data: unknown) => projectPage(data, target, query);
+  const at = (patch: object) => read(resultFor(target, { ...page, ...patch }));
+  expect(read(base)).toEqual({
+    at: 11,
+    total: 2,
+    rows: [['2400', 'pending']],
+    next: 'continuation',
+  });
+  for (const amount_cents of ['-2147483648', '2147483647']) {
+    expect(at({ items: [{ values: { ...values, amount_cents } }] }).rows).toEqual([
+      [amount_cents, 'pending'],
+    ]);
+  }
+  expect(at({ total: 0, items: [], next: null })).toEqual({
+    at: 11,
+    total: 0,
+    rows: [],
+    next: null,
+  });
+  for (const data of [
+    null,
+    { ...base, target: randomUUID() },
+    { ...base, issue: 'wrong' },
+    resultFor(target, null),
+  ])
+    expect(() => read(data)).toThrow(badProjection);
+  for (const patch of [
+    { table: 'inventory' },
+    { sort: 'stable-key-desc' },
+    { asOf: -1 },
+    { asOf: NaN },
+    { asOf: 8640000000000001 },
+    { total: 1.5 },
+    { total: -1 },
+    { total: 102 },
+    { total: 1 },
+    { items: {} },
+    { items: [] },
+    { items: [null] },
+    { items: [item, item] },
+    { next: 'x'.repeat(513) },
+    { next: '' },
+    { next: null },
+  ])
+    expect(() => at(patch)).toThrow(badProjection);
+  for (const changes of [
+    { amount_cents: 2400 },
+    { amount_cents: '2147483648' },
+    { amount_cents: '-2147483649' },
+    { amount_cents: '-0' },
+    { status: 'pending.' },
+    { status: 'confirmed' },
+  ])
+    expect(() => at({ items: [{ values: { ...values, ...changes } }] })).toThrow(badProjection);
+});
+
+it('retains aligned checkpoint totals but never sends masked keys, raw rows or another selected pair', () => {
+  const first = randomUUID(),
+    second = randomUUID();
+  const opts = { table: 'orders', page: 1, changesOnly: true };
+  const pair = { left: { id: first }, right: { id: second }, alignment: 'stable-keys' };
+  const empty = { left: 0, right: 0, added: 0, removed: 0, modified: 0 };
+  const totals = { table: 'orders', left: 2, right: 2, added: 1, removed: 1, modified: 1 };
+  const other = [
+    { table: 'payments', ...empty },
+    { table: 'deliveries', ...empty },
+  ];
+  const a = { marker: '[masked]', amount_cents: '2400', status: 'pending' };
+  const b = { ...a, status: 'confirmed' };
+  const rows = [
+    { before: null, after: b },
+    { before: a, after: null },
+    { before: a, after: b },
+  ];
+  const page = { total: 3, rows };
+  const summary = { ...totals, page };
+  const payload = { ...pair, tables: [summary, ...other] };
+  const data = resultFor(first, payload);
+  const selected = (input: unknown) => comparisonTotals(input, first, second, 'checkout', opts);
+  // Only inventory and adjustments expose a complete stable key. Reject a
+  // repeated key or a fabricated change to that key, even if all counts add up.
+  const stock = (peer: string, after = peer) => {
+    const same = { sku: '1', available: '3' };
+    const inventory = {
+      table: 'inventory',
+      ...empty,
+      left: 2,
+      right: 2,
+      modified: 1,
+      page: {
+        total: 2,
+        rows: [
+          { before: same, after: same },
+          { before: { sku: peer, available: '5' }, after: { sku: after, available: '4' } },
+        ],
+      },
+    };
+    const result = resultFor(first, {
+      ...pair,
+      tables: [inventory, { table: 'reservations', ...empty }, { table: 'adjustments', ...empty }],
+    });
+    return comparisonTotals(result, first, second, 'reservation', {
+      table: 'inventory',
+      changesOnly: false,
+      page: 1,
+    });
+  };
+  expect(stock('2').detail?.records).toHaveLength(2);
+  expect(() => stock('1')).toThrow(badProjection);
+  expect(() => stock('2', '3')).toThrow(badProjection);
+  expect(() =>
+    selected(
+      resultFor(first, {
+        ...pair,
+        tables: [
+          { ...summary, page: { total: 3, rows: [...rows.slice(0, 2), rows[0]] } },
+          ...other,
+        ],
+      }),
+    ),
+  ).toThrow(badProjection);
+  expect(comparisonTotals(data, first, second, 'checkout')).toEqual({
+    tables: [totals, ...other],
+    detail: null,
+  });
+  const { detail } = selected(data);
+  expect(detail).toMatchObject({ fields: ['status', 'amount_cents'], total: 3, ...opts });
+  const pending = ['pending', '2400'],
+    confirmed = ['confirmed', '2400'];
+  const records = detail!.records;
+  expect(records.map(({ before, after }) => [before, after])).toEqual([
+    [null, confirmed],
+    [pending, null],
+    [pending, confirmed],
+  ]);
+  expect(new Set(records.map((r) => r.join)).size).toBe(3);
+  expect(JSON.stringify(detail)).not.toContain('marker');
+  for (const bad of [
+    null,
+    { ...data, target: second },
+    { ...data, issue: 'unavailable' },
+    resultFor(first, null),
+  ])
+    expect(() => selected(bad)).toThrow(badProjection);
+  for (const bad of [
+    { alignment: 'unknown' },
+    { left: pair.right },
+    { right: pair.left },
+    { tables: {} },
+    { tables: other },
+    { tables: [summary, other[0], other[0]] },
+  ])
+    expect(() => selected(resultFor(first, { ...payload, ...bad }))).toThrow(badProjection);
+  const change = (patch: object) =>
+    selected(resultFor(first, { ...pair, tables: [{ ...summary, ...patch }, ...other] }));
+  for (const patch of [
+    { left: 3 },
+    { left: -1 },
+    { left: 1.5 },
+    { modified: 2 },
+    { added: 102 },
+    { page: null },
+    { page: { rows: [], total: 3 } },
+    { page: { rows, total: 4 } },
+  ])
+    expect(() => change(patch)).toThrow(badProjection);
+  for (const row of [
+    { before: null, after: null },
+    { before: b, after: null },
+    { before: a, after: b },
+    { before: a, after: a },
+    { before: { ...a, status: 'private text' }, after: b },
+    { before: a, after: { ...b, amount_cents: '2147483648' } },
+  ])
+    expect(() => change({ page: { total: 3, rows: [row, ...rows.slice(1)] } })).toThrow(
+      badProjection,
+    );
+  for (const patch of [
+    { table: 'inventory' },
+    { page: 0 },
+    { page: 12 },
+    { page: 1.5 },
+    { extra: true },
+  ]) {
+    expect(() => comparisonTotals(data, first, second, 'checkout', { ...opts, ...patch })).toThrow(
+      expect.objectContaining({ reason: 'denied' }),
+    );
+  }
+});
+
+it('only returns the last sixteen matching sanitized service checks for this copy', () => {
+  const copy = { copy: randomUUID(), generation: 2, revision: 1 };
+  const checks = Array.from({ length: 17 }, (_, i) => ({
+    name: 'database',
+    status: (['pass', 'skipped', 'failed'] as const)[i % 3]!,
+    ms: i,
+    reason: null,
+  }));
+  const state = { checks, verifiedAt: 15 };
+  const page = {
+    daemon: 'disabled',
+    scope: 'sanitized service checks',
+    observed: 15,
+    events: checks.slice(-16),
+  };
+  const data = resultFor(copy.copy, page);
+  const events = (input: unknown) => serviceEvents(input, state, copy);
+  for (const at of [-1, 12.5, 8640000000000001])
+    expect(() =>
+      serviceEvents(
+        resultFor(copy.copy, { ...page, observed: at }),
+        { ...state, verifiedAt: at },
+        copy,
+      ),
+    ).toThrow(badProjection);
+  expect(events(data)).toEqual({
+    generation: 2,
+    revision: 1,
+    at: 15,
+    events: page.events.map(({ name, status, ms }) => ({ stage: name, state: status, ms })),
+  });
+  for (const input of [
+    null,
+    { ...data, target: randomUUID() },
+    { ...data, issue: 'unavailable' },
+    resultFor(copy.copy, null),
+  ])
+    expect(() => events(input)).toThrow(badProjection);
+  for (const patch of [
+    { daemon: 'enabled' },
+    { scope: 'other' },
+    { observed: 12 },
+    { events: null },
+    { events: checks },
+    { events: page.events.slice(1) },
+    { events: [...page.events.slice(1), checks[0]] },
+    { events: [...page.events.slice(1), { ...checks[0], ms: -1 }] },
+  ])
+    expect(() => events(resultFor(copy.copy, { ...page, ...patch }))).toThrow(badProjection);
+  for (const patch of [
+    { name: 'unexpected' },
+    { ms: -1 },
+    { ms: 0.1 },
+    { status: 'unexpected' as (typeof checks)[number]['status'] },
+  ]) {
+    const bad = [{ ...checks[0]!, ...patch }];
+    expect(() =>
+      serviceEvents(
+        resultFor(copy.copy, { ...page, events: bad }),
+        { ...state, checks: bad },
+        copy,
+      ),
+    ).toThrow(badProjection);
   }
 });

@@ -14,6 +14,7 @@ import {
   Id,
   Notice,
   Response,
+  ContractError,
   canonical,
   type Envelope,
 } from '@freezeci/contracts/v1';
@@ -877,7 +878,30 @@ function reviewCopy(s: Session, a: Authority, selection: CopySelection) {
 }
 // Only two public synthetic profiles have reviewed column projections. Drop all
 // native record hashes, cursors and masked keys before crossing the storage port.
-function projectFacts(data: unknown, target: string, table: 'orders' | 'inventory') {
+// Pure dispatch projections. These are internal to storage-local and never
+// grant access or read a library. Callers must verify ownership separately.
+function boundedCount(value: unknown, positive = false) {
+  if (
+    typeof value !== 'string' ||
+    !/^(?:0|[1-9]\d{0,4})$/.test(value) ||
+    (positive && value === '0')
+  )
+    fail('untrusted');
+  return Number(value);
+}
+function projectedCell(field: string, value: unknown) {
+  if (
+    typeof value !== 'string' ||
+    (field === 'status'
+      ? !/^[a-z][a-z0-9_-]{0,47}$/.test(value)
+      : !/^(?:0|-?[1-9][0-9]{0,9})$/.test(value) ||
+        Number(value) < -2147483648 ||
+        Number(value) > 2147483647)
+  )
+    fail('untrusted');
+  return value;
+}
+export function projectFacts(data: unknown, target: string, table: 'orders' | 'inventory') {
   const result = data as {
     schema?: string;
     target?: string;
@@ -913,20 +937,16 @@ function projectFacts(data: unknown, target: string, table: 'orders' | 'inventor
   const at = page.asOf;
   if (table === 'orders') {
     const status = values.status;
-    if (
-      (status !== 'pending' && status !== 'confirmed') ||
-      values.marker !== '[masked]' ||
-      !/^(?:0|[1-9]\d{0,4})$/.test(values.amount_cents ?? '')
-    )
+    if ((status !== 'pending' && status !== 'confirmed') || values.marker !== '[masked]')
       fail('untrusted');
-    return { table, at, status, amountCents: Number(values.amount_cents) } as const;
+    return { table, at, status, amountCents: boundedCount(values.amount_cents) } as const;
   }
-  if (
-    !/^[1-9]\d{0,4}$/.test(values.sku ?? '') ||
-    !/^(?:0|[1-9]\d{0,4})$/.test(values.available ?? '')
-  )
-    fail('untrusted');
-  return { table, at, sku: Number(values.sku), available: Number(values.available) } as const;
+  return {
+    table,
+    at,
+    sku: boundedCount(values.sku, true),
+    available: boundedCount(values.available),
+  } as const;
 }
 
 function controls(work: Work, residual: boolean): Control[] {
@@ -1014,7 +1034,7 @@ function comparisonFields(project: Selection['project'], input: PageSelection) {
     fail('denied');
   return [...fields];
 }
-function comparisonTotals(
+export function comparisonTotals(
   value: unknown,
   left: string,
   right: string,
@@ -1088,28 +1108,43 @@ function comparisonTotals(
       (request.changesOnly
         ? entry.added + entry.removed + entry.modified
         : entry.left + entry.added) ||
+    (offset > 0 && offset >= rows.total) ||
     rows.rows.length !== Math.min(20, rows.total - offset)
   )
     fail('untrusted');
   function values(data: Record<string, string> | null) {
     if (data === null) return null;
-    return fields.map((field) => {
-      const value = data?.[field];
-      if (
-        typeof value !== 'string' ||
-        (field === 'status'
-          ? !/^[a-z][a-z0-9_-]{0,47}$/.test(value)
-          : !/^(?:0|-?[1-9][0-9]{0,9})$/.test(value))
-      )
-        fail('untrusted');
-      return value;
-    });
+    return fields.map((field) => projectedCell(field, data?.[field]));
   }
+  // A bounded page cannot spend more of any change category than the
+  // complete comparison contains, even when the page length looks right.
+  const remaining = {
+    added: entry.added,
+    removed: entry.removed,
+    modified: entry.modified,
+    unchanged: request.changesOnly ? 0 : entry.left - entry.removed - entry.modified,
+  };
+  const visibleKey = entry.table === 'inventory' || entry.table === 'adjustments';
+  const keys = new Set<string>();
   const records = rows.rows.map((pair) => {
     const before = values(pair?.before),
       after = values(pair?.after);
-    if ((!before && !after) || (request.changesOnly && canonical(before) === canonical(after)))
+    if (!before && !after) fail('untrusted');
+    if ((visibleKey || entry.table === 'deliveries') && before && after && before[0] !== after[0])
       fail('untrusted');
+    if (visibleKey) {
+      const key = (before ?? after)?.[0];
+      if (!key || keys.has(key)) fail('untrusted');
+      keys.add(key);
+    }
+    const kind = !before
+      ? 'added'
+      : !after
+        ? 'removed'
+        : canonical(before) === canonical(after)
+          ? 'unchanged'
+          : 'modified';
+    if (--remaining[kind] < 0) fail('untrusted');
     return { join: randomUUID(), before, after };
   });
   return {
@@ -1220,7 +1255,7 @@ function databaseRead(s: Session, a: Authority, i: Intent) {
   if (!parsed.success) fail('denied');
   return parsed.data;
 }
-function projectPage(data: unknown, target: string, q: DatabaseRequest) {
+export function projectPage(data: unknown, target: string, q: DatabaseRequest) {
   const result = data as {
     schema?: string;
     target?: string;
@@ -1257,15 +1292,8 @@ function projectPage(data: unknown, target: string, q: DatabaseRequest) {
     fail('untrusted');
   const rows = page.items.map((item) =>
     q.fields.map((field) => {
-      const value = item?.values?.[field];
-      if (
-        typeof value !== 'string' ||
-        (field === 'status'
-          ? !/^[a-z][a-z0-9_-]{0,47}$/.test(value)
-          : !/^(?:0|-?[1-9][0-9]{0,9})$/.test(value)) ||
-        (q.filter?.field === field && value !== q.filter.equals)
-      )
-        fail('untrusted');
+      const value = projectedCell(field, item?.values?.[field]);
+      if (q.filter?.field === field && value !== q.filter.equals) fail('untrusted');
       return value;
     }),
   );
@@ -1305,7 +1333,11 @@ export function exportField(
     return { table, field, value };
   return null;
 }
-function serviceEvents(data: unknown, w: Work, selection: CopySelection) {
+export function serviceEvents(
+  data: unknown,
+  w: Pick<Work, 'checks' | 'verifiedAt'>,
+  selection: CopySelection,
+) {
   const result = data as {
     schema?: string;
     target?: string;
@@ -1321,10 +1353,20 @@ function serviceEvents(data: unknown, w: Work, selection: CopySelection) {
     page?.daemon !== 'disabled' ||
     page.scope !== 'sanitized service checks' ||
     page.observed !== w.verifiedAt ||
+    (page.observed !== null &&
+      (!Number.isSafeInteger(page.observed) ||
+        page.observed < 0 ||
+        page.observed > 8640000000000000)) ||
     !Array.isArray(page.events) ||
-    canonical(page.events) !== canonical(checks)
+    page.events.length !== checks.length
   )
     fail('untrusted');
+  try {
+    if (canonical(page.events) !== canonical(checks)) fail('untrusted');
+  } catch (error) {
+    if (error instanceof ContractError) fail('untrusted');
+    throw error;
+  }
   const events = checks.map(({ name, status, ms }) => {
     if (
       ![
@@ -1353,6 +1395,7 @@ function serviceEvents(data: unknown, w: Work, selection: CopySelection) {
         'removal',
         'stop',
       ].includes(name) ||
+      !['pass', 'failed', 'skipped'].includes(status) ||
       !Number.isSafeInteger(ms) ||
       ms < 0
     )
