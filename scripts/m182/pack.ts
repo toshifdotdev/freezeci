@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { dirname, resolve, join } from 'node:path';
 import { isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import {
   existsSync,
   lstatSync,
@@ -145,6 +146,23 @@ const files = Object.fromEntries(
       const { size, sha256 } = assets.manifest.entries[path]!;
       assert.equal(item.body.length, size);
       assert.equal(sha(item.body), sha256);
+      // Avoid carrying multiple full-size JS and CSS copies through the
+      // companion's authenticated JSON load. Keep the original HTTP bytes.
+      if (size >= 1024 && (path.endsWith('.js') || path.endsWith('.css'))) {
+        const packed = gzipSync(item.body, { level: 9 });
+        assert(size <= 8 * 1024 * 1024);
+        assert(gunzipSync(packed, { maxOutputLength: size }).equals(item.body));
+        if (packed.length < size)
+          return [
+            path,
+            {
+              sha: sha256,
+              type: item.type,
+              uncompressedSize: size,
+              data: packed.toString('base64'),
+            },
+          ];
+      }
       return [path, { sha: sha256, type: item.type, data: item.body.toString('base64') }];
     }),
 );

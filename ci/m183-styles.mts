@@ -22,7 +22,7 @@ import { serve } from '../tests/browser/static-host.ts';
 import { build, sample, row } from '../tests/m182/fixture.ts';
 import { snapshot, sha } from '../scripts/m18/assets.ts';
 import { buildFor } from '../scripts/m18/spec.ts';
-import { start } from '../apps/local-api/dist/host.js';
+import { start, assetBytes, type Assets as Companion } from '../apps/local-api/dist/host.js';
 
 const env = process.env;
 assert.equal(env.RUNNER_ENVIRONMENT, 'github-hosted');
@@ -757,9 +757,8 @@ async function measure(index: number, selective: boolean, gallery: boolean) {
   const bundle = snapshot(out, identity, read(join(trial, '.m18/digest')));
   leaks(bundle, gallery);
   if (!gallery) {
-    const canonical = JSON.parse(read('apps/local-api/assets.json'));
-    for (const entry of Object.values<{ data: string }>(canonical.files))
-      assert(!Buffer.from(entry.data, 'base64').includes(marker));
+    const canonical: Companion = JSON.parse(read('apps/local-api/assets.json'));
+    for (const entry of Object.values(canonical.files)) assert(!assetBytes(entry).includes(marker));
   }
   const browser = await chromium.launch();
   try {
@@ -809,9 +808,8 @@ async function measure(index: number, selective: boolean, gallery: boolean) {
 try {
   if (galleryOnly) {
     leaks(snapshot(resolve(app, 'out'), identity, read('.m18/digest')), false);
-    const canonical = JSON.parse(read('apps/local-api/assets.json'));
-    for (const entry of Object.values<{ data: string }>(canonical.files))
-      assert(!Buffer.from(entry.data, 'base64').includes(marker));
+    const canonical: Companion = JSON.parse(read('apps/local-api/assets.json'));
+    for (const entry of Object.values(canonical.files)) assert(!assetBytes(entry).includes(marker));
   }
   for (const index of galleryOnly ? [4] : [0, 1, 2, 3, 4, 5]) {
     try {

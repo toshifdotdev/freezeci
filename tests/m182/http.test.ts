@@ -1,6 +1,7 @@
 import { openWelcome } from '@freezeci/local/dashboard';
 import { it, expect, afterEach, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { gzipSync } from 'node:zlib';
 import { connect } from 'node:net';
 import { request, type IncomingMessage, type IncomingHttpHeaders } from 'node:http';
 import supertest from 'supertest';
@@ -155,6 +156,19 @@ it('Q1/Q2 serves a verified public navigation and exact version without touching
   ])
     expect(version.headers[key]).toBeUndefined();
   await http.get('/').set(documentHeaders).expect(200, 'local');
+  const entry = assets.files['/'];
+  const packed = gzipSync('local').toString('base64');
+  Object.assign(entry, { data: packed, uncompressedSize: 5 });
+  await http.get('/').set(documentHeaders).expect(200, 'local');
+  for (const uncompressedSize of [4, 6, 0, 1.5, 8388609]) {
+    Object.assign(entry, { uncompressedSize });
+    await http.get('/').set(documentHeaders).expect(503);
+  }
+  Object.assign(entry, { data: gzipSync('other').toString('base64'), uncompressedSize: 5 });
+  await http.get('/').set(documentHeaders).expect(503);
+  entry.data = packed.slice(0, 12);
+  await http.get('/').set(documentHeaders).expect(503);
+  Reflect.deleteProperty(entry, 'uncompressedSize');
   assets.files['/'].data = 'AAAA';
   await http.get('/').set(documentHeaders).expect(503);
   await http

@@ -1,6 +1,7 @@
 import express from 'express';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import type { Dashboard } from '@freezeci/local/dashboard';
 import { dto, type Wire } from '@freezeci/contracts/local-web/v1/protected';
 import {
@@ -17,13 +18,28 @@ import {
 import { sessions, deny, Boundary } from './sessions.js';
 import { handle } from './controller.js';
 
-type Asset = { data: string; sha: string; type: string };
+type Asset = { data: string; sha: string; type: string; uncompressedSize?: number };
 export type Assets = { build: Wire['Build']; csp: string; files: Record<string, Asset> };
+// Only the sealed companion supplies these entries. Never decompress a request.
+export function assetBytes(entry: Asset) {
+  let bytes: Buffer = Buffer.from(entry.data, 'base64');
+  const size = entry.uncompressedSize;
+  if (size !== undefined) {
+    if (!Number.isSafeInteger(size) || size <= 0 || size > 8 * 1024 * 1024) deny(503, 'integrity');
+    try {
+      bytes = gunzipSync(bytes, { maxOutputLength: size, chunkSize: Math.max(64, size + 1) });
+    } catch {
+      deny(503, 'integrity');
+    }
+    if (bytes.length !== size) deny(503, 'integrity');
+  }
+  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha) deny(503, 'integrity');
+  return bytes;
+}
 export function serve(assets: Assets, path: string, res: ServerResponse) {
   if (!Object.hasOwn(assets.files, path)) deny(404, 'asset');
   const entry = assets.files[path]!;
-  const bytes = Buffer.from(entry.data, 'base64');
-  if (createHash('sha256').update(bytes).digest('hex') !== entry.sha) deny(503, 'integrity');
+  const bytes = assetBytes(entry);
   res.setHeader('Content-Security-Policy', assets.csp);
   res.writeHead(200, { 'Content-Type': entry.type, 'Content-Length': bytes.length });
   res.end(bytes);

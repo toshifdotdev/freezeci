@@ -3,6 +3,7 @@
 // protected browser suite separately checks the host and production export.
 import assert from 'node:assert/strict';
 import { type Browser, expect } from '@playwright/test';
+import { assetBytes, type Assets } from '../apps/local-api/dist/host.js';
 import { servePreview } from './m183-owner-assets.mts';
 import { entry, expectedRoute, startView, interact } from './m183-scenes.mts';
 import { discovery, tools } from './m183-product-plan.mts';
@@ -12,7 +13,7 @@ import { exerciseRecovery } from './m183-screen-recovery.mts';
 
 export async function exerciseScreens(
   browser: Browser,
-  packed: { csp: string; files: Record<string, { data: string; type: string }> },
+  packed: Assets,
   script: string,
   style: string,
 ) {
@@ -21,7 +22,7 @@ export async function exerciseScreens(
   for (const [route, asset] of Object.entries(packed.files)) {
     if (!/^\/_next\/static\/[a-zA-Z0-9._~/-]+\.(?:css|woff2?)$/.test(route)) continue;
     if (route.endsWith('.css')) links.push('<link rel="stylesheet" href="' + route + '">');
-    files.set(route, { body: Buffer.from(asset.data, 'base64'), type: asset.type });
+    files.set(route, { body: assetBytes(asset), type: asset.type });
   }
   assert(links.length);
   files.set('/', {
