@@ -88,6 +88,22 @@ assert.deepEqual(
 assert.equal(job.steps[0].with['persist-credentials'], false);
 assert.equal(job.steps[2].with['package-manager-cache'], false);
 const steps = job.steps;
+const installedIndex = steps.findIndex(
+  (step: { run?: string }) => step.run === 'bash ci/m182-run.sh live',
+);
+assert(installedIndex > 0);
+const liveSteps = steps.slice(installedIndex, installedIndex + 3);
+assert.deepEqual(
+  liveSteps.map((step: { run: string }) => step.run),
+  ['bash ci/m182-run.sh live', 'bash ci/m182-docker.sh between', 'bash ci/m182-run.sh live-native'],
+);
+assert.deepEqual(
+  liveSteps.map((step: Record<string, unknown>) => step['timeout-minutes']),
+  [12, 1, 8],
+);
+for (const step of liveSteps) assert.equal(step.if, "${{ inputs.live && inputs.tier == 'live' }}");
+assert.equal(liveSteps[0].env.FREEZECI_M182_LIVE, 'true');
+assert.equal(liveSteps[2].env.FREEZECI_M182_LIVE, 'true');
 const gate = steps.find((s: { id?: string }) => s.id === 'gate');
 assert.equal(
   gate.if,

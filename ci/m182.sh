@@ -142,12 +142,19 @@ case "$1" in
       fi
     fi
     ;;
-  live)
+  live|live-native)
     test "$FREEZECI_M182_TIER" = live
     test "$FREEZECI_M182_LIVE" = true
     test -S /var/run/docker.sock
-    check live keyring pnpm m182:integration
-    check native keyring node ci/m182-coverage.mts --native
+    if [[ "$1" = live ]]; then
+      check live keyring pnpm m182:integration
+    else
+      test "$workflow" = .github/workflows/m1-8-3.yml
+    fi
+    # The earlier workflow has only one combined stage.
+    if [[ "$1" = live-native || "$workflow" = .github/workflows/m1-8-2.yml ]]; then
+      check native keyring node ci/m182-coverage.mts --native
+    fi
     ;;
   coverage)
     routes=$(/usr/sbin/ip route show default)

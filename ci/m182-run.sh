@@ -24,7 +24,7 @@ case "$stage" in
     net=(-p PrivateNetwork=yes)
     drop+=(--clear-groups)
     ;;
-  live)
+  live|live-native)
     test "$FREEZECI_M182_TIER" = live
     test "$FREEZECI_M182_LIVE" = true
     # Synthetic services on the host's loopback, plus the local Docker socket.
@@ -39,13 +39,14 @@ case "$stage" in
   suite) limit=380 ;;
   browser) limit=260 ;;
   live) limit=680 ;;
+  live-native) limit=420 ;;
   coverage) limit=450 ;;
   styles) limit=1500 ;;
   nested) limit=660 ;;
 esac
 unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
 guard=()
-if [[ "$stage" = live ]]; then
+if [[ "$stage" = live || "$stage" = live-native ]]; then
   # Verify both cgroup filters are actually attached before admitting the
   # unprivileged job. No probe traffic or external endpoint is necessary.
   guard=(/bin/bash -p -euo pipefail -c '

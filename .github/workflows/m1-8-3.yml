@@ -261,7 +261,8 @@ jobs:
           marker="/tmp/freezeci-182-$GITHUB_RUN_ID/.owned"
           test "$(cat "$marker")" = "$GITHUB_SHA"
           age=$(( $(date +%s) - $(stat -c %Y "$marker") ))
-          (( age >= 0 && age <= 1320 ))
+          # Leave room for both isolated phases, coverage and unconditional teardown.
+          (( age >= 0 && age <= 900 ))
       - name: Prepare pinned synthetic services
         id: docker
         if: ${{ inputs.live && inputs.tier == 'live' }}
@@ -273,6 +274,16 @@ jobs:
         env:
           FREEZECI_M182_LIVE: 'true'
         run: bash ci/m182-run.sh live
+      - name: Check the Docker baseline between journeys
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 1
+        run: bash ci/m182-docker.sh between
+      - name: Verify native operations on the same synthetic profiles
+        if: ${{ inputs.live && inputs.tier == 'live' }}
+        timeout-minutes: 8
+        env:
+          FREEZECI_M182_LIVE: 'true'
+        run: bash ci/m182-run.sh live-native
       - name: Measure all affected source coverage without network access
         if: ${{ success() && steps.suite.outcome == 'success' }}
         timeout-minutes: 8
@@ -283,7 +294,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
-          for stage in fast suite browser live coverage styles nested review; do
+          for stage in fast suite browser live live-native coverage styles nested review; do
             unit="freezeci-m182-$GITHUB_RUN_ID-$stage.service"
             state=$(systemctl list-units --all --full --no-legend --no-pager "$unit")
             if [[ -n "$state" ]]; then

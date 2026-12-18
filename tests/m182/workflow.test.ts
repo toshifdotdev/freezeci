@@ -66,11 +66,13 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
     'HOME="$root/home" XDG_DATA_HOME="$root/data" XDG_RUNTIME_DIR="$root/run"',
   );
   expect(jobs.match(/m182:integration/g)).toHaveLength(1);
-  expect(jobs.split('  live)')[0]).not.toContain('m182:integration');
+  expect(jobs.split('  live|live-native)')[0]).not.toContain('m182:integration');
   const native = 'check native keyring node ci/m182-coverage.mts --native';
   expect(jobs.split(native)).toHaveLength(2);
   expect(jobs.split('check live keyring pnpm m182:integration')).toHaveLength(2);
-  expect(jobs.split('  live)')[0]).not.toContain('check live keyring pnpm m182:integration');
+  expect(jobs.split('  live|live-native)')[0]).not.toContain(
+    'check live keyring pnpm m182:integration',
+  );
   const active = read('.github/workflows/m1-8-3.yml');
   const current = parse(active);
   const suite = current.jobs.check;
@@ -134,12 +136,23 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
       "${{ success() && (inputs.live || inputs.tier == 'verify' || inputs.tier == 'journey' || inputs.tier == 'screen') }}",
     ],
     ['live', "${{ inputs.live && inputs.tier == 'live' }}"],
+    ['live-native', "${{ inputs.live && inputs.tier == 'live' }}"],
     ['coverage', "${{ success() && steps.suite.outcome == 'success' }}"],
   ]);
   const splitGates = (suite.steps as Step[]).filter(
     (v) => v.run?.includes('m182-docker.sh prepare') || v.run?.includes('m182-run.sh live'),
   );
-  expect(splitGates).toHaveLength(2);
+  expect(splitGates).toHaveLength(3);
+  expect(runner).toContain('if [[ "$stage" = live || "$stage" = live-native ]]; then');
+  expect(runner).toContain('live) limit=680 ;;');
+  expect(runner).toContain('live-native) limit=420 ;;');
+  expect(jobs).toContain(
+    'if [[ "$1" = live-native || "$workflow" = .github/workflows/m1-8-2.yml ]]; then',
+  );
+  expect(active).toContain('age >= 0 && age <= 900');
+  expect(active).toContain(
+    'for stage in fast suite browser live live-native coverage styles nested review',
+  );
   for (const step of splitGates)
     expect(step.if).toBe("${{ inputs.live && inputs.tier == 'live' }}");
   expect(runner).toContain('PrivateNetwork=yes');
@@ -150,6 +163,7 @@ it('Q1 requires the reviewed lock, an explicit live tier, scoped offline executi
   );
   const docker = read('ci/m182-docker.sh');
   for (const marker of [
+    'compare base between',
     'check after-live resources',
     'check live-images compare base after',
     'check pre-pull compare before end',

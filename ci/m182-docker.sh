@@ -11,7 +11,7 @@ work="/tmp/freezeci-182-$GITHUB_RUN_ID"
 test "$(cat "$work/.owned")" = "$GITHUB_SHA"
 test "$(stat -c %u "$work")" = "$(id -u)"
 test -d "$work" && test ! -L "$work"
-test "$1" = prepare || test "$1" = verify
+test "$1" = prepare || test "$1" = between || test "$1" = verify
 exec 3>&1
 exec >"$work/docker-$1" 2>&1
 export HOME="$work/home" TMPDIR="$work/tmp"
@@ -175,6 +175,13 @@ if [[ "$1" = prepare ]]; then
   sha256sum "$work"/{original,before,base,node-acquired,db-acquired}.{ids,names} \
     "$work/before.inspected" "$work"/{node,db}.state | sudo -n tee "$backup/inventory" >/dev/null
   echo 'M182 images verified 2' >&3
+elif [[ "$1" = between ]]; then
+  phase=between
+  test "$(sudo -n cat "$backup/owner")" = "$GITHUB_SHA"
+  sudo -n cat "$backup/inventory" | sha256sum -c --status
+  resources
+  compare base between
+  echo 'M182 docker between passed' >&3
 else
   phase=ownership
   test "$(sudo -n cat "$backup/owner")" = "$GITHUB_SHA"
