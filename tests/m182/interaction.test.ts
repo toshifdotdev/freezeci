@@ -1091,6 +1091,64 @@ it('Q4 distinguishes refreshable refusal from lost authority and erases the prev
   expect(vi.getTimerCount()).toBe(0);
 });
 
+it('closes the import cancellation window on a later frame even when a previous status arrives late', async () => {
+  const { ui, port, item, last } = create();
+  const queued: Wire['Status'] = { ...item, action: 'restore-database' };
+  const importing: Wire['Status'] = { ...queued, state: 'started', sequence: 1, cancellable: true };
+  let resolveStatus!: (status: Wire['Status']) => void;
+  port.status.mockResolvedValueOnce(queued).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveStatus = resolve;
+      }),
+  );
+  let push!: (frame: Wire['Frame']) => void;
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      push = (frame) =>
+        controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+    },
+  });
+  port.watch.mockResolvedValueOnce(stream);
+  const frame: Wire['Frame'] = {
+    v: 1,
+    operation: item.operation,
+    stream: item.operation,
+    sequence: 1,
+    elapsedMs: 1400,
+    cursor: 'a'.repeat(64),
+    terminal: false,
+    stage: 'import',
+    receiptId: null,
+  };
+  try {
+    await ui.pair('synthetic');
+    await ui.select(item.operation);
+    push(frame);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(last()).toMatchObject({
+      progress: { stage: 'import', sequence: 1 },
+      selected: { operation: item.operation, state: 'started', cancellable: false },
+    });
+    expect(port.status).toHaveBeenCalledTimes(2);
+    push({ ...frame, stage: 'schema', cursor: 'b'.repeat(64), sequence: 2, elapsedMs: 1520 });
+    await vi.advanceTimersByTimeAsync(1);
+    resolveStatus(importing);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(last()).toMatchObject({
+      progress: { stage: 'schema', sequence: 2 },
+      selected: { cancellable: false },
+    });
+    expect(port.cancel).not.toHaveBeenCalled();
+    expect(port.submit).not.toHaveBeenCalled();
+  } finally {
+    ui.stop();
+  }
+  await vi.advanceTimersByTimeAsync(1);
+  expect(stream.locked).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
 it('Q7 rechecks an authenticated status after a terminal event and never infers success from that event', async () => {
   const { ui, port, item, last } = create();
   const unresolved: Wire['Status'] = {

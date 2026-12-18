@@ -1002,6 +1002,78 @@ it('E0 prevents a delayed save after close and rejects speculative and alternate
   expect(committed).toBe(false);
 });
 
+it('discloses only selected diagnostic counters and consumes the preview proof once', async () => {
+  const { key, call, pair, fixture } = await host();
+  const ready = await fixture.api.check();
+  const observation = { availableMiB: 238, retained: 4, lastRunning: 1, attention: 2 };
+  const state = vi.spyOn(fixture.api, 'check').mockImplementation(async (overview) => ({
+    ...ready,
+    history: true,
+    workingCopies: true,
+    ...(overview ? { observation } : {}),
+  }));
+  const list = vi.spyOn(fixture.api, 'list');
+  const tab = await pair();
+  const capabilities = async () =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+    );
+  const empty = { health: false, operations: false, copies: false, resources: false };
+  const probe = async (fields: Partial<Wire['DiagnosticSelection']>) => {
+    const grant = await capabilities();
+    const sign = () =>
+      key.message(prefix + 'diagnostics/preview', {
+        tab,
+        scope: grant.target,
+        method: 'POST',
+        nonce: grant.nonces[0]!,
+        content: JSON.stringify({ ...empty, ...fields }),
+      });
+    const message = sign();
+    list.mockClear();
+    state.mockClear();
+    const result = await call(message);
+    if (!Object.values(fields).some(Boolean)) {
+      expect(result.status).toBe(400);
+      expect(list).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result.status).toBe(200);
+    expect(list).toHaveBeenCalledTimes(fields.operations ? 1 : 0);
+    expect(state.mock.calls.some(([overview]) => overview === true)).toBe(
+      !!(fields.resources || fields.copies),
+    );
+    expect(dto.DiagnosticReport.parse(JSON.parse(result.raw))).toMatchObject({
+      scope: grant.target,
+      epoch: grant.epoch,
+      review: null,
+      fields: {
+        health: fields.health ? 'ready' : null,
+        operations: fields.operations ? { active: 0, unknown: 0, failed: 0 } : null,
+        availableMiB: fields.resources ? 238 : null,
+        copiesNeedingAttention: fields.copies ? 2 : null,
+      },
+    });
+    expect(result.raw).not.toMatch(/CANARY|operation"|hostname|paths|bearer|lastRunning|sessions/i);
+    expect((await call(message)).status).toBe(409);
+    const reused = sign();
+    expect(reused.request).not.toBe(message.request);
+    expect(reused.nonce).toBe(message.nonce);
+    expect((await call(reused)).status).toBe(409);
+    expect(list).toHaveBeenCalledTimes(fields.operations ? 1 : 0);
+  };
+  try {
+    await probe({});
+    await probe({ health: true });
+    await probe({ copies: true });
+    await probe({ resources: true });
+    await probe({ operations: true });
+  } finally {
+    state.mockRestore();
+    list.mockRestore();
+  }
+});
+
 it('scopes investigation search, denies implicit history and burns each proof once', async () => {
   const { key, call, pair, fixture } = await host();
   const tab = await pair();

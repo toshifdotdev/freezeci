@@ -20,8 +20,8 @@ export async function browseHistory(page: Page, primary: boolean) {
     await apply.click();
     await expect(area.getByRole('alert')).toContainText('Check the IDs');
     await pr.fill('183');
-    const from = area.getByLabel('From (UTC)');
-    const through = area.getByLabel('Through (UTC)');
+    const from = area.getByLabel('From (UTC)', { exact: true });
+    const through = area.getByLabel('Through (UTC)', { exact: true });
     await from.fill('2026-12-17');
     await through.fill('2026-12-16');
     await apply.click();
@@ -34,7 +34,9 @@ export async function browseHistory(page: Page, primary: boolean) {
     await expect(rows.first()).toContainText('PR 183');
     await expect(button(area, 'Pinned')).toHaveAttribute('aria-pressed', 'true');
     await filters.press('Enter');
+    await expect(button(area, 'Remove From (UTC) filter')).toBeVisible();
     await expect(from).toHaveValue('2026-12-16');
+    await expect(through).toHaveValue('2026-12-16');
     await pr.press('Escape');
     await expect(filters).toBeFocused();
     await saved.click();
