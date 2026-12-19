@@ -3218,6 +3218,25 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
           },
         },
       );
+      // A completed native read is not permission to disclose its output to a
+      // different tab. Recheck the exact approved request and redacted receipt.
+      const disclosureScope = (s: Session) => {
+        const scope = current(s);
+        const row = byId(s, scope, operation);
+        if (
+          row.dispatch.session !== i.session ||
+          row.dispatch.action !== i.action ||
+          row.dispatch.binding !== record.dispatch.binding ||
+          row.dispatch.digest !== seal ||
+          row.command !== p.action.command ||
+          row.digest !== p.digest ||
+          scope.owner.revision !== a.owner.revision ||
+          expose(s, row).state !== 'complete' ||
+          canonical(row.result?.data) !== canonical({ redacted: true })
+        )
+          fail('conflict');
+        return scope;
+      };
       if (
         (study === 'finding list' ||
           study === 'app logs' ||
@@ -3229,19 +3248,8 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
         !signal.aborted
       ) {
         const totals = await snapshot((s) => {
-          const scope = current(s);
-          const row = byId(s, scope, operation);
-          if (
-            row.dispatch.session !== i.session ||
-            row.dispatch.digest !== seal ||
-            row.command !== study ||
-            row.digest !== p.digest ||
-            scope.owner.revision !== a.owner.revision ||
-            expose(s, row).state !== 'complete' ||
-            canonical(row.result?.data) !== canonical({ redacted: true }) ||
-            canonical(labRequest(s, scope, i)) !== canonical(p.action)
-          )
-            fail('conflict');
+          const scope = disclosureScope(s);
+          if (canonical(labRequest(s, scope, i)) !== canonical(p.action)) fail('conflict');
           guard();
           if (study === 'finding list') {
             if (runBinding(s, env!) !== historySeal) fail('conflict');
@@ -3299,18 +3307,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
       )
         return;
       const projection = await snapshot((s) => {
-        const scope = current(s);
-        const row = byId(s, scope, operation);
-        if (
-          row.dispatch.session !== i.session ||
-          row.dispatch.digest !== seal ||
-          row.command !== 'db rows' ||
-          row.digest !== p.digest ||
-          scope.owner.revision !== a.owner.revision ||
-          expose(s, row).state !== 'complete' ||
-          canonical(row.result?.data) !== canonical({ redacted: true })
-        )
-          fail('conflict');
+        const scope = disclosureScope(s);
         reviewCopy(s, scope, selection);
         guard();
         return projectFacts(result.data, selection.copy, table);

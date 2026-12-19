@@ -63,8 +63,8 @@ const cases = [
   ],
   [
     'packages/storage-local/src/developer/dispatch.ts',
-    'canonical(last.result) !== canonical(answer)',
-    'false',
+    'canonical(last.result) === canonical(result)',
+    'true',
     'dispatch',
     'Q6 rejects contradictory',
   ],

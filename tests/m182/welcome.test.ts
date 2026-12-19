@@ -165,6 +165,61 @@ it('invalidates configuration previews after revocation, drift or unsupported ed
   }
 });
 
+it('rejects unsupported drafts, withdrawn approval and a replacement directory with identical declarations', async () => {
+  const root = directory();
+  const moved = root + '-previous';
+  const manifest = JSON.stringify({
+    name: 'checkout',
+    devDependencies: { '@playwright/test': '1', pg: '1' },
+  });
+  writeFileSync(join(root, 'package.json'), manifest);
+  const host = await openWelcome(root, () => true);
+  const tab = gate();
+  const inspect = () => host.discover!(tab, { source: 'workspace' });
+  const draft = {
+    selector: 'submit-order',
+    ci: 'disabled',
+    trace: 'excluded',
+    days: 3,
+    limit: 240000000,
+    timeout: 10000,
+    retry: false,
+  } as const;
+  try {
+    const unsupported = await inspect();
+    expect(unsupported).toMatchObject({ supported: false, application: null, database: null });
+    await expect(
+      host.configuration!(tab, { ...draft, handle: unsupported.handle }),
+    ).rejects.toMatchObject({ status: 422 });
+    const compose = 'services:\n  orders:\n    image: postgres:17\n  store:\n    build: .\n';
+    writeFileSync(join(root, 'compose.yaml'), compose);
+    const current = await inspect();
+    expect(current.supported).toBe(true);
+    const request = { ...draft, handle: current.handle };
+    await expect(
+      host.configuration!({ ...tab, valid: () => false }, request),
+    ).rejects.toMatchObject({ status: 401 });
+    await expect(
+      host.configuration!({ ...tab, signal: AbortSignal.abort() }, request),
+    ).rejects.toMatchObject({ status: 401 });
+    renameSync(root, moved);
+    roots.push(moved);
+    mkdirSync(root, { mode: 0o700 });
+    writeFileSync(join(root, 'package.json'), manifest);
+    writeFileSync(join(root, 'compose.yaml'), compose);
+    await expect(inspect()).rejects.toMatchObject({ status: 422 });
+    await expect(host.discover!(tab, { handle: current.handle })).rejects.toMatchObject({
+      status: 404,
+    });
+    for (const path of [root, moved])
+      expect(() => readFileSync(join(path, 'freezeci.yaml'))).toThrow(
+        expect.objectContaining({ code: 'ENOENT' }),
+      );
+  } finally {
+    await host.close();
+  }
+});
+
 it('reads only bounded static declarations, rejects substitution and never exposes credentials', async () => {
   const root = directory();
   const pkg = join(root, 'package.json');
@@ -221,6 +276,13 @@ it('reads only bounded static declarations, rejects substitution and never expos
     );
     expect(await host.discover!(tab, { handle: details.handle })).toEqual(details);
     const patch = { ...draft, handle: details.handle, selector: null };
+    const unchanged = await host.configuration!(tab, { ...patch, days: 7 });
+    expect(unchanged.effect).toBe('unchanged');
+    await expect(host.configuration!(tab, { ...patch, retry: true })).rejects.toMatchObject({
+      status: 422,
+    });
+    const renewed = await host.discover!(tab, { source: 'workspace' });
+    patch.handle = renewed.handle;
     const review = await host.configuration!(tab, patch);
     expect(review.days).toBe(3);
     expect(JSON.stringify(review)).not.toMatch(

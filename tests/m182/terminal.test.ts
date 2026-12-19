@@ -290,6 +290,12 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
     send('timing');
     expect(host.timing).toHaveBeenCalledOnce();
     expect(lines.at(-1)).toContain('Overview timing v1 host 3 5500 3000 1500 500');
+    vi.mocked(host.timing).mockReturnValueOnce([]);
+    send('timing off');
+    expect(host.timing).toHaveBeenLastCalledWith(false);
+    expect(lines.at(-1)).toContain('Overview timing v1 host off');
+    send('timing on');
+    expect(host.timing).toHaveBeenLastCalledWith(true);
     send('approve ' + reference);
     expect(lines.at(-1)).toContain('Commands');
     const next = ask('cancel');
@@ -494,6 +500,60 @@ it('distinguishes local writes, disclosures and temporary runs before the termin
       'Destination temporary synthetic working copy',
       'Review the source, disclosure and effects',
       'captured',
+      target,
+    );
+    for (const effect of ['finding list', 'finding record'] as const) {
+      await review(
+        effect,
+        {
+          run: {
+            ...effectDetails,
+            historySeal: 'c'.repeat(64),
+            profile: 'synthetic',
+            request:
+              effect === 'finding list'
+                ? { command: effect, target }
+                : {
+                    command: effect,
+                    target,
+                    experiment: randomUUID(),
+                    counterevidence: null,
+                    observation: 'matching-failure',
+                    hypothesis: 'unresolved',
+                    review: 'open',
+                  },
+            scope: 'Local observation',
+          },
+        },
+        effect === 'finding list' ? 'only this paired tab' : 'local signed history',
+        target,
+        'c'.repeat(64),
+      );
+    }
+    await review(
+      'env remove',
+      {
+        environment: {
+          ...copy,
+          action: 'env remove',
+          mode: 'full',
+          previous: 'stopped',
+          dirty: true,
+          effect: 'remove',
+          network: 'loopback-only-private-namespace',
+          original: 'immutable',
+          storage: 'dedicated-plaintext-docker-volume',
+          diskBytes: 1024,
+          peakBytes: 2048,
+          services: ['postgres'],
+          compensation: 'none',
+          manifest: 'a'.repeat(64),
+          impact: 'May permanently discard the selected local volume and working changes.',
+        },
+      },
+      'selected local working copy only',
+      'generation, resource ownership and loss',
+      'permanently discard',
       target,
     );
     const disclosure = { approval: 'One encrypted local archive', restoration: 'database-only' };
@@ -716,6 +776,7 @@ it('rejects unsafe limit drafts and previews only exact terminal integers for th
   try {
     await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
     send('review limits 10000000000 5 7 80 95 --apply');
+    send('review limits 9007199254740992 536870912 7 80 95');
     send('review limits 10000000000 536870912 7 95 95');
     send('review limits 10000000000 536870912 7 75 95 --home');
     expect(host.all).not.toHaveBeenCalled();
@@ -821,6 +882,54 @@ it.each(['field', 'support'] as const)(
     }
   },
 );
+
+it('allows a pinned limit review but never hands a pinned or pending capture to cleanup', async () => {
+  for (const [reason, limits] of [
+    ['pinned', true],
+    ['pinned', false],
+    ['pending', false],
+    ['hold', true],
+  ] as const) {
+    const { host, send, fixture, signals, free } = setup();
+    const state = await fixture.api.check();
+    fixture.api.check = async () => ({ ...state, reason });
+    const review = vi.fn(async () => ({ exit: 0, stdout: 'reviewed', stderr: '' }));
+    const job = ui(
+      [...pick, '--home', 'selected', '--project-history', '--storage-summary'],
+      review,
+    );
+    try {
+      await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+      send(limits ? 'review limits 10000000000 536870912 7 75 95' : 'review cleanup');
+      const result = await job;
+      if (limits && reason === 'pinned') {
+        expect(result.stdout).toBe('reviewed');
+        expect(review).toHaveBeenCalledExactlyOnceWith([
+          'storage',
+          'limits',
+          '10000000000',
+          '536870912',
+          '7',
+          '75',
+          '95',
+          '--home',
+          'selected',
+        ]);
+      } else {
+        expect(result.exit).toBe(5);
+        expect(result.stderr).toContain('Check pins and unfinished operations');
+        expect(review).not.toHaveBeenCalled();
+      }
+      expect(host.close).toHaveBeenCalledOnce();
+      expect(fixture.requests).toEqual([]);
+      free();
+    } finally {
+      signals.emit('SIGTERM');
+      await job;
+      vi.unstubAllGlobals();
+    }
+  }
+});
 
 it('hands only the enrolled capture to a fresh terminal review after a clean drain', async () => {
   const { host, send, free, signals } = setup();

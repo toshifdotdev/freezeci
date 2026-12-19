@@ -4459,7 +4459,17 @@ it('allows fencing only the original pending edit and never replays it when the 
 // the in-process read result is synthetic. Never enter a database or browser.
 async function discloseStudy(
   action: 'app logs' | 'db query' | 'finding list',
-  mode: 'once' | 'abort' | 'wrong-copy',
+  mode:
+    | 'once'
+    | 'abort'
+    | 'wrong-copy'
+    | 'tab'
+    | 'action'
+    | 'binding'
+    | 'seal'
+    | 'command'
+    | 'plan'
+    | 'redaction',
   field?: { file: string; recipient: string },
 ) {
   const checks = [{ name: 'isolation', status: 'pass', ms: 3, reason: null }];
@@ -4518,7 +4528,36 @@ async function discloseStudy(
           ticket.start(guard, abort.signal, undefined, undefined, events, page, history);
         if (mode === 'wrong-copy')
           await expect(start()).rejects.toMatchObject({ reason: 'untrusted' });
-        else await start();
+        else if (mode === 'once' || mode === 'abort') await start();
+        else {
+          // Substitute only the detached readback after the genuine terminal
+          // event. The stored operation must remain complete and redacted.
+          const getRecord = records.get;
+          let changed = false;
+          const receiptView = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+            const row = getRecord(s, id);
+            if (id === state.operation && row?.kind === 'operation' && row.dispatch && row.result) {
+              changed = true;
+              if (mode === 'tab') row.dispatch.session = randomUUID();
+              else if (mode === 'action') row.dispatch.action = 'facts';
+              else if (mode === 'binding') row.dispatch.binding = sha('another request');
+              else if (mode === 'seal') row.dispatch.digest = sha('another decision');
+              else if (mode === 'command') row.command = 'pin';
+              else if (mode === 'plan') row.digest = sha('another plan');
+              else {
+                row.result.data = { redacted: false };
+                row.events.at(-1)!.result = row.result;
+              }
+            }
+            return row;
+          });
+          try {
+            await expect(start()).rejects.toMatchObject({ reason: 'conflict' });
+            expect(changed).toBe(true);
+          } finally {
+            receiptView.mockRestore();
+          }
+        }
         const receipt = await port.read(state.operation);
         expect(receipt.status).toMatchObject({ action, state: 'complete', sequence: 2 });
         if (mode !== 'abort') await expect(start()).rejects.toMatchObject({ reason: 'conflict' });
@@ -4584,6 +4623,10 @@ async function discloseStudy(
 }
 it('delivers one sanitized service summary and no second projection on replay', async () =>
   discloseStudy('app logs', 'once'));
+it('withholds a completed disclosure if the tab, approval or receipt changes before delivery', async () => {
+  for (const mode of ['tab', 'action', 'binding', 'seal', 'command', 'plan', 'redaction'] as const)
+    await discloseStudy('app logs', mode);
+}, 30000);
 it('withholds a mismatched service summary without rewriting a completed operation', async () =>
   discloseStudy('app logs', 'wrong-copy'));
 it('discloses only the requested database column and redacts the native receipt', async () =>
