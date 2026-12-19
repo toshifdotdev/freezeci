@@ -1318,16 +1318,13 @@ it('scopes discovery to a paired setup tab and never accepts a browser path', as
   ).toBe(404);
 });
 
-it('binds prepared builds, selected generations and checkpoint pairs to current tab handles', async () => {
-  const { pair, key, fixture, call, server, origin, challenge } = await host();
-  const state = await fixture.api.check();
-  fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
-  const capture = randomUUID(),
-    copy = randomUUID(),
-    buildId = randomUUID(),
-    first = randomUUID(),
-    second = randomUUID();
-  let revision = 0;
+function supplyEnvironment(
+  fixture: Awaited<ReturnType<typeof host>>['fixture'],
+  capture: string,
+  copy: string,
+  buildId: string,
+  revision: () => number,
+) {
   fixture.api.environments = async () => ({
     capture,
     checkpoints: true,
@@ -1337,7 +1334,7 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
         copy,
         number: 1,
         generation: 1,
-        revision,
+        revision: revision(),
         mode: 'full',
         phase: 'running',
         recovery: 'none',
@@ -1366,6 +1363,112 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
       },
     ],
   });
+}
+
+it('checks copy identity again before returning a database page or run history', async () => {
+  const { pair, key, fixture, call } = await host();
+  const state = await fixture.api.check();
+  fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
+  const capture = randomUUID(),
+    copy = randomUUID(),
+    build = randomUUID();
+  let revision = 0;
+  supplyEnvironment(fixture, capture, copy, build, () => revision);
+  const tab = await pair();
+  const grant = async (views = '') =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab, views }))).raw),
+    );
+  const current = async () => {
+    const cap = await grant();
+    const res = await call(key.message(prefix + 'environments', { tab, scope: cap.target }));
+    expect(res.status).toBe(200);
+    return dto.Environments.parse(JSON.parse(res.raw)).items[0]!.handle;
+  };
+  const handle = await current();
+  const read = async (
+    history: boolean,
+    selection: { handle: string; generation: number; revision: number },
+    status: 200 | 404,
+  ) => {
+    // Each disclosure has its own receipt, view enrollment and one-use proof.
+    const item = row();
+    fixture.records.set(item.operation, { ...item, action: history ? 'finding list' : 'db query' });
+    const cap = await grant(item.operation);
+    const response = await call(
+      key.message(prefix + (history ? 'findings/read' : 'queries'), {
+        tab,
+        method: 'POST',
+        scope: cap.target,
+        nonce: cap.nonces[0]!,
+        content: JSON.stringify({ operation: item.operation }),
+      }),
+    );
+    expect(response.status).toBe(status);
+    for (const internal of [capture, copy, build]) expect(response.raw).not.toContain(internal);
+    if (status === 404) {
+      for (const value of [selection.handle, 'pending', 'findings', 'rows'])
+        expect(response.raw).not.toContain(value);
+    } else {
+      const value = (history ? dto.RunHistory : dto.DatabasePage).parse(JSON.parse(response.raw));
+      expect(value).toMatchObject({
+        ...selection,
+        operation: item.operation,
+        ...(history ? { runs: [], findings: [] } : { rows: [['pending']] }),
+      });
+    }
+  };
+  const runs = vi.spyOn(fixture.api, 'takeHistory');
+  const pages = vi.spyOn(fixture.api, 'takePage');
+  const check = async (
+    selection: { handle: string; generation: number; revision: number },
+    status: 200 | 404,
+  ) => {
+    runs.mockReturnValueOnce({
+      ...selection,
+      more: false,
+      otherFindings: false,
+      contrast: null,
+      runs: [],
+      findings: [],
+    });
+    pages.mockReturnValueOnce({
+      ...selection,
+      query: { table: 'orders', fields: ['status'], direction: 'asc', limit: 1, filter: null },
+      at: 12,
+      rows: [['pending']],
+      offset: 0,
+      total: 1,
+      review: null,
+    });
+    await read(true, selection, status);
+    await read(false, selection, status);
+  };
+  const selected = { handle, generation: 1, revision: 0 };
+  await check({ ...selected, generation: 2 }, 404);
+  await check({ ...selected, revision: 1 }, 404);
+  await check(selected, 200);
+  revision++;
+  const next = await current();
+  expect(next).not.toBe(handle);
+  await check(selected, 404);
+  await check({ handle: next, generation: 1, revision }, 200);
+  expect(runs).toHaveBeenCalledTimes(5);
+  expect(pages).toHaveBeenCalledTimes(5);
+  expect(fixture.requests).toEqual([]);
+});
+
+it('binds prepared builds, selected generations and checkpoint pairs to current tab handles', async () => {
+  const { pair, key, fixture, call, server, origin, challenge } = await host();
+  const state = await fixture.api.check();
+  fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
+  const capture = randomUUID(),
+    copy = randomUUID(),
+    buildId = randomUUID(),
+    first = randomUUID(),
+    second = randomUUID();
+  let revision = 0;
+  supplyEnvironment(fixture, capture, copy, buildId, () => revision);
   fixture.api.checkpoints = async () => ({
     compareRows: true,
     more: false,

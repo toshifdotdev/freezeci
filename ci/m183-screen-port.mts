@@ -7,6 +7,8 @@ export type { Client };
 
 export type Scenario =
   | 'original'
+  | 'missing-database'
+  | 'wrong-image-size'
   | 'missing-times'
   | 'changed-order'
   | 'other-manifest'
@@ -123,6 +125,17 @@ export function channel(signal: AbortSignal): Client {
     },
     async components(target, attempt, stop) {
       const parts = await source.components(target, attempt, stop);
+      if (applies('missing-database') || applies('wrong-image-size')) {
+        const database = scenario === 'missing-database';
+        return {
+          ...parts,
+          items: parts.items.map((item) =>
+            item.role === (database ? 'database' : 'image')
+              ? { ...item, state: database ? ('missing' as const) : ('corrupt' as const) }
+              : item,
+          ),
+        };
+      }
       if (applies('changed-order')) return { ...parts, items: [...parts.items].reverse() };
       if (applies('other-manifest')) return { ...parts, manifest: 'a'.repeat(64) };
       return parts;

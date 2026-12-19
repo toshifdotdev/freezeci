@@ -13,6 +13,8 @@ import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { success, failure } from '../../packages/local/src/outcomes.ts';
 import * as consent from '../../packages/storage-local/src/authorization.ts';
 import { update } from '../../packages/storage-local/src/catalog.ts';
+import * as eligibility from '../../packages/storage-local/src/restore/eligibility.ts';
+import * as engine from '../../packages/storage-local/src/restore/execute.ts';
 import type * as Profiles from '../../packages/storage-local/src/restore/profiles.ts';
 import * as Evidence from '../../packages/storage-local/src/evidence.ts';
 import { afterEach, it, expect, vi } from 'vitest';
@@ -74,6 +76,8 @@ vi.mock('../../packages/storage-local/src/evidence.ts', async (original) => ({
   ...(await original<typeof Evidence>()),
   find: (s: Session, id: string) => ({
     id,
+    investigation: sha('synthetic investigation'),
+    attempt: sha('synthetic attempt'),
     fixture: input.fixture,
     imported: input.imported,
     project: projects.checkout.definition.projectId,
@@ -2801,6 +2805,7 @@ it('rejects crossed intent fields and loses access when a list is revoked during
 // real proposal with disposable keys. Never start a native workload.
 async function withStudy(
   run: (ctx: {
+    store: Awaited<ReturnType<typeof create>>['store'];
     port: Awaited<ReturnType<typeof openDispatch>>;
     sign: (
       intent: RequestFields,
@@ -2812,7 +2817,7 @@ async function withStudy(
     capture: string;
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
-  recorded?: 'app logs' | 'db query' | 'finding list',
+  recorded?: 'app logs' | 'db query' | 'finding list' | 'cancel',
 ) {
   const { store, pick, pin, audit, before } = await create();
   const port = await openDispatch(
@@ -2829,7 +2834,7 @@ async function withStudy(
       reviewRuns: true,
       reviewCheckpoints: true,
     },
-    recorded
+    recorded && recorded !== 'cancel'
       ? {
           success: (id, data, command) => {
             if (command !== recorded) throw Error('Unexpected result');
@@ -2941,6 +2946,7 @@ async function withStudy(
   const proposal = vi.spyOn(plans, 'proposeChange').mockRejectedValue(stopped);
   try {
     await run({
+      store,
       port,
       id,
       other,
@@ -2974,7 +2980,10 @@ async function withStudy(
   }
   expect(await audit()).toEqual(before);
   const items = await port.list();
-  if (recorded) {
+  if (recorded === 'cancel') {
+    expect(items).toMatchObject([{ action: 'cancel', state: 'complete' }, { state: 'cancelled' }]);
+    expect(items[0]!.subject).toBe(items[1]!.operation);
+  } else if (recorded) {
     expect(items).toMatchObject([{ action: recorded, state: 'complete' }]);
     const row = await access(store, false, async (s) => get(s, items[0]!.operation));
     if (row?.kind !== 'operation') throw Error('Missing signed operation');
@@ -3158,6 +3167,172 @@ it('rejects missing, stale and inconsistent edit approval clocks without journal
     }
   });
 });
+
+// Cancellation is a distinct protected request. Sharing the same local
+// identity, capture, and operation ID is insufficient without its read or
+// write grant. Verify both signed receipts without starting a native task.
+type CopyControl = 'env stop' | 'env remove' | 'env idle-stop' | 'env recover';
+async function cancelStudy(
+  action:
+    | CopyControl
+    | 'app logs'
+    | 'app inspect'
+    | 'db edit'
+    | 'db query'
+    | 'checkpoint create'
+    | 'rerun',
+) {
+  await withStudy(async ({ port, sign, environment, store, capture, overlay }) => {
+    if (action === 'env remove')
+      overlay((s) => {
+        s.state.work.get(environment.copy)!.phase = 'stopped';
+      });
+    if (action === 'env recover')
+      overlay((s) => {
+        s.state.work.get(environment.copy)!.phase = 'attention';
+      });
+    if (action === 'env idle-stop')
+      overlay((s) => {
+        s.state.work.get(environment.copy)!.idleMinutes = 5;
+      });
+    const intent: RequestFields = { action, environment };
+    if (action === 'db edit') intent.edit = { kind: 'update', before: 1, after: 2 };
+    if (action === 'db query')
+      intent.database = {
+        table: 'orders',
+        fields: ['status'],
+        direction: 'asc',
+        limit: 1,
+        offset: 0,
+        filter: null,
+      };
+    if (action === 'checkpoint create') intent.checkpoint = { label: 'cancel-me' };
+    if (action === 'rerun') intent.from = 'clean';
+    const ticket = await sign(intent);
+    if (action.startsWith('env '))
+      expect(ticket.challenge).toMatchObject({
+        effect: action,
+        recipient: 'existing-local-working-copy',
+        environment: {
+          ...environment,
+          action,
+          original: 'immutable',
+          manifest: input.manifest,
+          mode: 'full',
+          effect:
+            action === 'env remove' || action === 'env recover'
+              ? 'destroy-exact-working-generation'
+              : 'scoped-' + action.slice(4),
+          previous:
+            action === 'env remove'
+              ? 'stopped'
+              : action === 'env recover'
+                ? 'attention'
+                : 'running',
+        },
+      });
+    const guard = vi.fn();
+    const queued = await ticket.claim(
+      true,
+      guard,
+      action === 'db edit' ? { approved: Date.now(), monotonic: performance.now() } : undefined,
+    );
+    expect(queued).toMatchObject({
+      action,
+      state: 'queued',
+      cancellable: true,
+      sequence: 0,
+      receipt: null,
+    });
+    const cancel = {
+      action: 'cancel' as const,
+      subject: queued.operation,
+      sequence: 0,
+      session: randomUUID(),
+    };
+    const limited = await openDispatch(
+      store,
+      {
+        project: 'checkout',
+        capture,
+        history: true,
+        workingCopies: true,
+        ...(action === 'app logs' ? { reviewApplication: true as const } : {}),
+        ...(action === 'db edit' ? { reviewDatabase: true as const } : {}),
+      },
+      outcome,
+    );
+    try {
+      await expect(limited.prepare(cancel)).rejects.toMatchObject({ reason: 'denied' });
+      expect(await port.list()).toEqual([queued]);
+    } finally {
+      limited.history?.close();
+    }
+    const request = await port.prepare(cancel);
+    const receipt = await request.claim(true, guard);
+    expect(receipt).toMatchObject({
+      state: 'complete',
+      action: 'cancel',
+      subject: queued.operation,
+      receipt: { exit: 0 },
+    });
+    const investigation = vi
+      .spyOn(lab, 'investigate')
+      .mockRejectedValue(new Error('Unexpected study'));
+    try {
+      await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+      expect(investigation).not.toHaveBeenCalled();
+    } finally {
+      investigation.mockRestore();
+    }
+    await ticket.withdraw();
+    const row = await port.read(queued.operation);
+    expect(row.status).toMatchObject({
+      state: 'cancelled',
+      cancellable: false,
+      sequence: 1,
+      receipt: { exit: 130, reason: 'cancelled' },
+    });
+    expect(row.events).toEqual([expect.objectContaining({ terminal: true, stage: 'finished' })]);
+    expect(await port.list()).toEqual([receipt, row.status]);
+  }, 'cancel');
+}
+
+it('requires log disclosure even when the cancelling session can inspect the app', async () =>
+  cancelStudy('app logs'));
+it('requires the application grant to cancel live service inspection', async () =>
+  cancelStudy('app inspect'));
+it('requires edit consent to cancel an approved write from a read-only session', async () =>
+  cancelStudy('db edit'));
+it('requires the database grant to cancel a one-tab page read', async () =>
+  cancelStudy('db query'));
+it('requires checkpoint consent to cancel a snapshot before creation', async () =>
+  cancelStudy('checkpoint create'));
+it('requires run consent to cancel a queued clean-seed investigation', async () =>
+  cancelStudy('rerun'));
+
+// Use the real environment planner with a synthetic host identity. Every
+// command is history-only and must end before the execution boundary.
+async function cancelControl(action: CopyControl) {
+  const machine = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('synthetic machine'));
+  const execution = vi.spyOn(engine, 'execute').mockRejectedValue(new Error('Unexpected effect'));
+  try {
+    await cancelStudy(action);
+    expect(machine).toHaveBeenCalledWith(false, 0);
+    expect(execution).not.toHaveBeenCalled();
+  } finally {
+    execution.mockRestore();
+    machine.mockRestore();
+  }
+}
+it('ties stop cancellation to the control grant and running copy', async () =>
+  cancelControl('env stop'));
+it('ties idle-stop cancellation to the reviewed generation', async () =>
+  cancelControl('env idle-stop'));
+it('keeps a stopped volume intact when the approved removal is cancelled', async () =>
+  cancelControl('env remove'));
+it('requires management consent to cancel a destructive recovery', async () =>
+  cancelControl('env recover'));
 
 // Exercise real plan signing, claim, final guard, recording and redaction. Only
 // the in-process read result is synthetic. Never enter a database or browser.

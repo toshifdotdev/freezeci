@@ -477,6 +477,49 @@ async function changedEvidence(page: Page, primary: boolean, reader: boolean) {
     await expect(tracks).toContainText('Export finished · snapshot time unknown');
   }
   await observe(page, 'original');
+  await restoreAvailability(area, primary);
+}
+
+// Same signed manifest, different observation of local bytes. Never request
+// an approval. Check the exact mode choices and return focus after dismissal.
+async function restoreAvailability(area: Locator, missingDatabase: boolean) {
+  const page = area.page();
+  await observe(page, missingDatabase ? 'missing-database' : 'wrong-image-size');
+  await area.getByRole('tab', { name: 'Activity', exact: true }).press('Enter');
+  await expect(area).toContainText('Operation exit 0');
+  await area.getByRole('tab', { name: 'Overview', exact: true }).press('Enter');
+  await expect(area.locator('.assertion dd')).toHaveText(['Passed', 'Failed']);
+  const trigger = button(area, 'Review restore');
+  await trigger.press('Enter');
+  const review = area.locator('.restore-review');
+  const full = review.getByRole('radio', { name: /App \+ database/ });
+  const only = review.getByRole('radio', { name: /Database only/ });
+  const approval = button(review, 'Request terminal approval');
+  await expect(full).toBeDisabled();
+  await expect(approval).toBeDisabled();
+  await expect(review.locator('.restore-route')).toContainText('Test outcome · Failed');
+  await expect(review.locator('dl dd')).toHaveText([
+    'Verified',
+    missingDatabase ? 'Unavailable' : 'Present',
+    missingDatabase ? 'Present' : 'Unavailable',
+    'Private loopback only',
+    'Choose a mode',
+  ]);
+  if (missingDatabase) {
+    await expect(only).toBeDisabled();
+    await expect(review).toContainText('A database snapshot is required.');
+  } else {
+    await expect(review).toContainText('App image unavailable');
+    await expect(only).toBeEnabled();
+    await only.check();
+    await expect(approval).toBeEnabled();
+    await expect(review).toContainText('New database copy');
+    await expect(review).toContainText('512 MiB');
+  }
+  await review.getByRole('heading', { level: 1 }).press('Escape');
+  await expect(review).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await observe(page, 'original');
 }
 
 async function changedRunner(page: Page, primary: boolean) {

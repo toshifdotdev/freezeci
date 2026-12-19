@@ -1091,6 +1091,109 @@ it('Q4 distinguishes refreshable refusal from lost authority and erases the prev
   expect(vi.getTimerCount()).toBe(0);
 });
 
+// A progress hint can immediately close cancellation. Only a fresh matching
+// status may reopen it, and only while the import frame is still current.
+function pendingStream(action: Wire['Status']['action']) {
+  const h = create();
+  const queued = { ...h.item, action };
+  h.port.status.mockResolvedValueOnce(queued);
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start(controller) {
+      const frame: Wire['Frame'] = {
+        v: 1,
+        operation: queued.operation,
+        stream: queued.operation,
+        sequence: 1,
+        elapsedMs: 1400,
+        cursor: 'a'.repeat(64),
+        terminal: false,
+        stage: action === 'restore-full' ? 'import' : 'authorized',
+        receiptId: null,
+      };
+      controller.enqueue(new TextEncoder().encode('data: ' + JSON.stringify(frame) + '\n\n'));
+    },
+  });
+  h.port.watch.mockResolvedValueOnce(stream);
+  const open = async () => {
+    await h.ui.pair('synthetic');
+    await h.ui.select(queued.operation);
+    await vi.advanceTimersByTimeAsync(1);
+  };
+  const close = async () => {
+    h.ui.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(stream.locked).toBe(false);
+    expect(h.port.cancel).not.toHaveBeenCalled();
+    expect(h.port.submit).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+  };
+  return { ...h, queued, open, close };
+}
+it('closes queued cancellation on first authorization without treating progress as a receipt', async () => {
+  for (const action of [
+    'exchange export',
+    'rerun',
+    'finding list',
+    'db edit',
+    'app prepare',
+    'checkpoint create',
+    'env stop',
+  ] as const) {
+    const { open, close, last, port, queued, reset } = pendingStream(action);
+    try {
+      await open();
+      expect(last()).toMatchObject({
+        progress: { operation: queued.operation, stage: 'authorized', sequence: 1 },
+        selected: { action, state: 'started', cancellable: false, sequence: 1, receipt: null },
+      });
+      expect(port.status).toHaveBeenCalledOnce();
+      expect(reset).not.toHaveBeenCalled();
+    } finally {
+      await close();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+it('opens import cancellation only for a current status and fails closed on lost authority', async () => {
+  for (const decision of ['current', 'old', 'unavailable', 'revoked']) {
+    const { open, close, port, queued, reset, last } = pendingStream('restore-full');
+    if (decision === 'revoked' || decision === 'unavailable')
+      port.status.mockRejectedValueOnce(new wire.Refused(decision === 'revoked' ? 401 : 503));
+    else
+      port.status.mockResolvedValueOnce(
+        decision === 'old' ? queued : { ...queued, state: 'started', sequence: 1 },
+      );
+    try {
+      await open();
+      expect(port.status.mock.calls.map(([id]) => id)).toEqual([
+        queued.operation,
+        queued.operation,
+      ]);
+      if (decision === 'revoked') {
+        expect(reset).toHaveBeenCalledOnce();
+        expect(port.watch).toHaveBeenCalledOnce();
+      } else {
+        expect(reset).not.toHaveBeenCalled();
+        expect(last()).toMatchObject({
+          selected: {
+            action: 'restore-full',
+            sequence: 1,
+            state: 'started',
+            cancellable: decision === 'current',
+            receipt: null,
+          },
+          progress: { stage: 'import', sequence: 1 },
+        });
+      }
+    } finally {
+      await close();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+
 it('closes the import cancellation window on a later frame even when a previous status arrives late', async () => {
   const { ui, port, item, last } = create();
   const queued: Wire['Status'] = { ...item, action: 'restore-database' };
