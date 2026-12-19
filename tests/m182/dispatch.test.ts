@@ -577,7 +577,7 @@ it('Q4 treats foreign signed owners as invisible and rejects inconsistent dispat
 // Inject faults into the disposable ledger only. Observe the
 // real plan behind a queued ticket, retain its exact claim and model process
 // loss at specific receipt boundaries. The installed pin remains independent.
-async function interrupted() {
+async function interrupted(writer: 'running' | 'absent' = 'absent') {
   const c = await create();
   const { store, native, pin, pick } = c;
   const observe = vi.spyOn(consent, 'propose');
@@ -643,9 +643,10 @@ async function interrupted() {
     cancellable: false,
     sequence: 1,
   });
-  await change((row) => {
-    row.dispatch!.birth = '0'.repeat(64);
-  });
+  if (writer === 'absent')
+    await change((row) => {
+      row.dispatch!.birth = '0'.repeat(64);
+    });
   const event = (entry: Parameters<typeof append>[1]) =>
     access(store, true, async (s) => {
       append(s, entry);
@@ -1669,6 +1670,109 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
 // Use a real interrupted activity, authenticated journal and claim. Model
 // only the independent working-copy observation in memory. No database,
 // restore or edit is run by a reconciliation.
+// The importer owns the final receipt. A cancellation during import only
+// sets a request bit after rechecking every observed destination field.
+async function cancelImport(mode: 'database-only' | 'full') {
+  const { native, store, pick, operation, pin, change, audit, before } =
+    await interrupted('running');
+  const dest = {
+    copy: randomUUID(),
+    generation: 1,
+    mode,
+    manifest: input.manifest,
+    plan: sha(operation),
+  };
+  const action = mode === 'full' ? 'restore-full' : 'restore-database';
+  await change((row) => {
+    row.command = 'restore';
+    row.events[0]!.stage = 'import';
+    Object.assign(row.dispatch!, { action, destination: dest, claim: null, native: null });
+  });
+  const reviewer = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewRestore: true },
+    outcome,
+  );
+  const request = { ...pin, action: 'cancel' as const, subject: operation, sequence: 1 };
+  const original = records.get;
+  let patch: object = {};
+  const observe = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+    const observed = original(s, id);
+    if (id === operation)
+      s.state.work.set(dest.copy, {
+        ...dest,
+        operation,
+        capture: pick.capture,
+        intent: 'import',
+        action: 'restore',
+        result: null,
+        ...patch,
+      } as Parameters<typeof s.state.work.set>[1]);
+    return observed;
+  });
+  try {
+    const active = await reviewer.read(operation);
+    expect(active.status).toMatchObject({
+      action,
+      state: 'started',
+      sequence: 1,
+      cancellable: true,
+      receipt: null,
+    });
+    expect(active.events).toMatchObject([{ stage: 'import', terminal: false }]);
+    await expect(native.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+    const stale = await reviewer.prepare(request);
+    const guard = vi.fn();
+    for (patch of [
+      { copy: randomUUID() },
+      { slot: randomUUID() },
+      { operation: randomUUID() },
+      { intent: 'receipt' },
+      { result: 'complete' },
+      { action: 'recover' },
+      { mode: mode === 'full' ? 'database-only' : 'full' },
+      { generation: 2 },
+      { capture: randomUUID() },
+      { plan: sha('different') },
+      { manifest: sha('changed') },
+    ]) {
+      expect((await reviewer.read(operation)).status.cancellable).toBe(false);
+      await expect(reviewer.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+    }
+    await expect(stale.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard).not.toHaveBeenCalled();
+    patch = {};
+    const cancel = await reviewer.prepare(request);
+    expect(cancel.challenge).toMatchObject({
+      effect: 'cancel',
+      subject: { id: operation, phase: 'started', restore: { ...dest, command: 'restore' } },
+    });
+    const receipt = await cancel.claim(true, guard);
+    expect(receipt).toMatchObject({ state: 'complete', subject: operation, receipt: { exit: 0 } });
+    expect(guard).toHaveBeenCalled();
+    expect(await reviewer.read(operation)).toEqual({
+      ...active,
+      status: { ...active.status, cancellable: false },
+    });
+    await expect(reviewer.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
+    await access(store, false, async (s) => {
+      expect(get(s, operation)).toMatchObject({
+        cancel: true,
+        result: null,
+        dispatch: { phase: 'started' },
+      });
+    });
+    expect(await audit()).toEqual(before);
+  } finally {
+    observe.mockRestore();
+    reviewer.history?.close();
+  }
+}
+it('requests cancellation of the exact importing database without declaring rollback', async () =>
+  cancelImport('database-only'));
+it('does not mistake cancellation of a full restore for its final operation receipt', async () =>
+  cancelImport('full'));
+
 async function reconcileObserved(
   scenario: 'committed' | 'rolled-back' | 'retained' | 'removed' | 'stopped',
 ) {
@@ -2782,6 +2886,8 @@ it('rejects crossed intent fields and loses access when a list is revoked during
   ];
   for (const item of invalid) {
     intents.push({ ...pin, action: 'facts', facts: item });
+    intents.push({ ...pin, action: 'env inspect', environment: item });
+    intents.push({ ...pin, action: 'app inspect', environment: item });
   }
   try {
     const state = await port.check();
@@ -2817,7 +2923,7 @@ async function withStudy(
     capture: string;
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
-  recorded?: 'app logs' | 'db query' | 'finding list' | 'cancel',
+  recorded?: 'app logs' | 'db query' | 'finding list' | 'cancel' | 'held',
 ) {
   const { store, pick, pin, audit, before } = await create();
   const port = await openDispatch(
@@ -2834,7 +2940,7 @@ async function withStudy(
       reviewRuns: true,
       reviewCheckpoints: true,
     },
-    recorded && recorded !== 'cancel'
+    recorded && recorded !== 'cancel' && recorded !== 'held'
       ? {
           success: (id, data, command) => {
             if (command !== recorded) throw Error('Unexpected result');
@@ -2980,7 +3086,12 @@ async function withStudy(
   }
   expect(await audit()).toEqual(before);
   const items = await port.list();
-  if (recorded === 'cancel') {
+  if (recorded === 'held') {
+    expect(items).toMatchObject([
+      { state: 'abandoned', cancellable: false },
+      { state: 'uncertain', recoverable: false, cancellable: false, receipt: null },
+    ]);
+  } else if (recorded === 'cancel') {
     expect(items).toMatchObject([{ action: 'cancel', state: 'complete' }, { state: 'cancelled' }]);
     expect(items[0]!.subject).toBe(items[1]!.operation);
   } else if (recorded) {
@@ -3334,6 +3445,152 @@ it('keeps a stopped volume intact when the approved removal is cancelled', async
 it('requires management consent to cancel a destructive recovery', async () =>
   cancelControl('env recover'));
 
+// Simulate process loss *after* the real queue was signed. Only private
+// metadata is overlaid. No Docker process or database can ever be started.
+async function loseWriter(store: Parameters<typeof access>[0], operation: string) {
+  return access(store, true, async (s) => {
+    const row = get(s, operation);
+    if (row?.kind !== 'operation' || row.dispatch?.phase !== 'queued')
+      throw Error('missing writer');
+    row.dispatch.phase = 'started';
+    row.dispatch.birth = '0'.repeat(64);
+    transaction(s.db, () => put(s, row));
+    return row;
+  });
+}
+
+it('binds recovery to the exact stranded working generation even if it changes during approval', async () => {
+  const host = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('synthetic machine'));
+  try {
+    await withStudy(async ({ sign, environment, store, port, overlay }) => {
+      const stop = await sign({ action: 'env stop', environment });
+      const queued = await stop.claim(true, () => {});
+      const repair = () => sign({ action: 'env recover', environment });
+      const failed = (patch: object) =>
+        overlay((s) => {
+          Object.assign(s.state.work.get(environment.copy)!, {
+            action: 'stop',
+            phase: 'attention',
+            operation: queued.operation,
+            result: null,
+            ...patch,
+          });
+        });
+      failed({});
+      await expect(repair()).rejects.toMatchObject({ reason: 'busy' });
+      const row = await loseWriter(store, queued.operation);
+      const dest = row.dispatch?.destination;
+      if (!dest) throw Error('missing stop destination');
+      for (const patch of [
+        { plan: sha('another plan') },
+        { mode: 'database-only' },
+        { action: 'recover' },
+      ]) {
+        failed({ plan: dest.plan, ...patch });
+        await expect(repair()).rejects.toMatchObject({ reason: 'conflict' });
+      }
+      failed({ plan: dest.plan });
+      const recovery = await repair();
+      expect(recovery.challenge).toMatchObject({
+        environment: {
+          ...environment,
+          action: 'env recover',
+          previous: 'attention',
+          repairOf: { operation: queued.operation, digest: row.digest, plan: dest.plan },
+        },
+      });
+      const guard = vi.fn();
+      failed({ plan: sha('superseded') });
+      await expect(recovery.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+      expect(guard).not.toHaveBeenCalled();
+      failed({ plan: dest.plan });
+      expect((await port.read(queued.operation)).status).toMatchObject({
+        state: 'uncertain',
+        recoverable: false,
+      });
+      await recovery.withdraw();
+      const current = await repair();
+      expect(await current.claim(true, guard)).toMatchObject({
+        action: 'env recover',
+        state: 'queued',
+      });
+      expect(guard).toHaveBeenCalled();
+      await current.withdraw();
+    }, 'held');
+  } finally {
+    host.mockRestore();
+  }
+});
+
+it('allows fencing only the original pending edit and never replays it when the ticket changes', async () => {
+  await withStudy(async ({ sign, environment, store, port, overlay }) => {
+    const edit = await sign({
+      action: 'db edit',
+      environment,
+      edit: { kind: 'update', before: 1, after: 2 },
+    });
+    const queued = await edit.claim(true, () => {}, {
+      approved: Date.now(),
+      monotonic: performance.now(),
+    });
+    const target = { ...environment, revision: environment.revision + 1 };
+    const reconcile = () => sign({ action: 'db reconcile', environment: target });
+    const pending = (patch: object) =>
+      overlay((s) => {
+        const w = s.state.work.get(target.copy)!;
+        w.revision = target.revision;
+        w.pending = {
+          id: queued.operation,
+          kind: 'update',
+          revision: target.revision,
+          before: sha('before'),
+          after: sha('after'),
+          digest: sha('unknown'),
+          ...patch,
+        };
+      });
+    pending({});
+    await expect(reconcile()).rejects.toMatchObject({ reason: 'busy' });
+    const row = await loseWriter(store, queued.operation);
+    for (const patch of [
+      { digest: sha('other edit') },
+      { id: randomUUID() },
+      { revision: environment.revision },
+    ]) {
+      pending({ digest: row.digest, ...patch });
+      await expect(reconcile()).rejects.toMatchObject({ reason: 'conflict' });
+    }
+    pending({ digest: row.digest });
+    const review = await reconcile();
+    expect(review.challenge).toMatchObject({
+      mutation: {
+        ...target,
+        action: 'db reconcile',
+        pending: queued.operation,
+        edit: null,
+        window: 'Recovery only. No DML replay.',
+      },
+    });
+    pending({ id: randomUUID(), digest: row.digest });
+    const guard = vi.fn();
+    await expect(review.claim(true, guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(guard).not.toHaveBeenCalled();
+    expect((await port.read(queued.operation)).status).toMatchObject({
+      state: 'uncertain',
+      recoverable: false,
+    });
+    await review.withdraw();
+    pending({ digest: row.digest });
+    const current = await reconcile();
+    expect(await current.claim(true, guard)).toMatchObject({
+      action: 'db reconcile',
+      state: 'queued',
+    });
+    expect(guard).toHaveBeenCalled();
+    await current.withdraw();
+  }, 'held');
+});
+
 // Exercise real plan signing, claim, final guard, recording and redaction. Only
 // the in-process read result is synthetic. Never enter a database or browser.
 async function discloseStudy(
@@ -3438,6 +3695,103 @@ it('discards the result if the requesting tab closes after the final read guard'
   discloseStudy('db query', 'abort'));
 it('projects a sealed empty finding history only once', async () =>
   discloseStudy('finding list', 'once'));
+// A matching copy is insufficient: findings must agree with its exact
+// observed history. Unsigned conclusions cannot become adjudicated evidence.
+async function readFindings(substituted: boolean) {
+  await withStudy(async ({ sign, environment, capture, overlay, port }) => {
+    const runs: Note[] = experiments(true).map((n) => ({
+      ...n,
+      ...environment,
+      capture,
+      fields: {
+        ...n.fields,
+        mutableRevision: environment.revision,
+        initialEvidence: input.manifest,
+      },
+    }));
+    const experiment = runs[0]!.id,
+      other = runs[3]!.id;
+    const findings: Note[] = [
+      {},
+      { counterevidence: other, review: 'inconclusive' },
+      { experiment: randomUUID() },
+      { counterevidence: randomUUID() },
+      { counterevidence: experiment },
+      { review: 'supported', counterevidence: other },
+      { review: 'contradicted', observation: 'controlled-seed-v1', counterevidence: runs[2]!.id },
+      {
+        review: 'supported',
+        observation: 'controlled-seed-v1',
+        counterevidence: other,
+        hypothesis: 'build-sensitive',
+      },
+      { review: 'supported', observation: 'controlled-seed-v1', counterevidence: other },
+      { observation: 'passed' },
+      { hypothesis: 'unknown' },
+      { review: 'decided' },
+    ].map((patch, index) => ({
+      id: randomUUID(),
+      kind: 'finding',
+      at: 100 + index,
+      capture,
+      ...environment,
+      fields: {
+        experiment,
+        counterevidence: null,
+        hypothesis: 'seed-sensitive',
+        review: 'open',
+        observation: 'matching-failure',
+        ...patch,
+      },
+    }));
+    overlay((s) => {
+      for (const note of [...runs, ...findings]) s.state.notes.set(note.id, note);
+    });
+    const ticket = await sign({ action: 'finding list', environment });
+    const state = await ticket.claim(true, () => {});
+    const deliver = vi.fn<NonNullable<Parameters<typeof ticket.start>[6]>>();
+    const read = vi.spyOn(lab, 'investigate').mockImplementation(async (c) => {
+      if (c.action.command !== 'finding list') throw Error('Unexpected action');
+      c.check();
+      return {
+        schema: 'freezeci.study/1',
+        target: c.action.target,
+        issue: null,
+        payload: { findings: substituted ? findings.slice(1) : findings },
+      };
+    });
+    try {
+      const start = () =>
+        ticket.start(() => {}, undefined, undefined, undefined, undefined, undefined, deliver);
+      if (substituted) {
+        await expect(start()).rejects.toMatchObject({ reason: 'untrusted' });
+        expect(deliver).not.toHaveBeenCalled();
+      } else {
+        await start();
+        expect(deliver).toHaveBeenCalledOnce();
+        const projection = deliver.mock.calls[0]![0];
+        expect(projection).toMatchObject({ contrast: null, more: false, otherFindings: true });
+        expect(projection.runs).toHaveLength(4);
+        expect(projection.findings).toStrictEqual([
+          { at: 100, run: 1, other: null, hypothesis: 'seed-sensitive', review: 'open' },
+          { at: 101, run: 1, other: 4, hypothesis: 'seed-sensitive', review: 'inconclusive' },
+        ]);
+      }
+      expect((await port.read(state.operation)).status).toMatchObject({
+        state: 'complete',
+        action: 'finding list',
+      });
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      read.mockRestore();
+    }
+  }, 'finding list');
+}
+it('withholds findings with bad references, classifications and unverified conclusions', async () =>
+  readFindings(false));
+it('refuses a changed findings page even when the native operation completed', async () =>
+  readFindings(true));
+
 it('keeps residual, pending and unhealthy generations separate and suppresses unsafe controls', async () => {
   await withStudy(async ({ port, environment, overlay }) => {
     const { revision } = await port.check();

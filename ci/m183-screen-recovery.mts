@@ -578,6 +578,55 @@ async function restoreAvailability(area: Locator, missingDatabase: boolean) {
   await observe(page, 'original');
 }
 
+// A refused refresh must drop the previous list. A changed collection must
+// also lose its revision, while ordinary retries must keep their filters.
+async function historyRecovery(page: Page, primary: boolean) {
+  const area = page.locator('.discovery');
+  const rows = area.locator('.attempt-row');
+  const dialog = area.locator('.saved-project[open]');
+  const saved = button(area, 'Saved views');
+  await expect(rows).toHaveCount(2);
+  await observe(page, primary ? 'missing-organizer' : 'unavailable-organizer');
+  await saved.press('Enter');
+  await expect(dialog.getByRole('alert')).toContainText(
+    primary ? '--project-history and --organize' : 'Saved items are unavailable',
+  );
+  await expect(dialog.getByRole('textbox')).toHaveCount(0);
+  await observe(page, 'original');
+  await page.keyboard.press('Escape');
+  await expect(saved).toBeFocused();
+  if (!primary) {
+    await button(area, 'Collections').press('Enter');
+    await button(dialog, 'Checkout review · 2').press('Enter');
+    await expect(button(area, 'Remove collection filter')).toBeVisible();
+    await expect(saved).toBeEnabled();
+  }
+  const cases: [Scenario, string][] = [
+    [
+      'expired-search',
+      primary ? 'History changed or the page expired' : 'History or collection membership changed',
+    ],
+    primary
+      ? ['lost-project', 'Project history is unavailable']
+      : ['unavailable-search', 'Unable to load this page'],
+  ];
+  for (const [scenario, message] of cases) {
+    const collection = !primary && scenario === 'expired-search';
+    await observe(page, scenario);
+    await button(area, 'Refresh history').press('Enter');
+    await expect(area.getByRole('alert')).toContainText(message);
+    await expect(rows).toHaveCount(0);
+    await expect(saved).toBeDisabled();
+    await expect(area.getByRole('heading', { name: 'History unavailable' })).toBeFocused();
+    await observe(page, 'original');
+    await button(area, collection ? 'Restart without collection' : 'Restart search').press('Enter');
+    await expect(rows).toHaveCount(primary ? 2 : 7);
+    await expect(area.getByRole('alert')).toHaveCount(0);
+    await expect(button(area, 'Remove collection filter')).toHaveCount(0);
+    if (primary) await expect(rows.locator('.attempt-current')).toContainText(['Passed', 'Failed']);
+  }
+}
+
 async function changedRunner(page: Page, primary: boolean) {
   const bench = page.locator('.workbench');
   const picker = bench.getByRole('combobox', { name: 'Working copy', exact: true });
@@ -676,6 +725,7 @@ export async function exerciseRecovery(page: Page, surface: Surface, primary: bo
   }
   if (surface === 'detail' || surface === 'evidence')
     await changedEvidence(page, primary, surface === 'evidence');
+  else if (surface === 'history') await historyRecovery(page, primary);
   else if (surface === 'settings' && primary) await receiptGuidance(page);
   else if (surface === 'runner') await changedRunner(page, primary);
   else if (surface === 'restore') await restore(page, primary);

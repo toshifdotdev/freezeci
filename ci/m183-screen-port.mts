@@ -1,12 +1,18 @@
 // Hosted interaction tests only. Wrap the in-memory fixture after decoding,
 // so we can change a single observation between two valid reads. Never use
 // this module for the protected client, owner preview or synthetic frames.
-import { channel as sample, type Client } from './m183-owner-port.mts';
-export { trusted, Refused } from './m183-owner-port.mts';
+import { channel as sample, Refused, type Client } from './m183-owner-port.mts';
+export { trusted } from './m183-owner-port.mts';
+export { Refused };
 export type { Client };
 
 export type Scenario =
   | 'original'
+  | 'expired-search'
+  | 'lost-project'
+  | 'unavailable-search'
+  | 'missing-organizer'
+  | 'unavailable-organizer'
   | 'missing-database'
   | 'wrong-image-size'
   | 'missing-times'
@@ -97,6 +103,19 @@ export function channel(signal: AbortSignal): Client {
   let receipts: Status[] = [];
   return {
     ...source,
+    async saved(target, stop) {
+      const saved = await source.saved(target, stop);
+      if (applies('missing-organizer')) throw new Refused(404);
+      if (applies('unavailable-organizer')) throw new Refused(422);
+      return saved;
+    },
+    async search(target, request, stop) {
+      const results = await source.search(target, request, stop);
+      if (applies('expired-search')) throw new Refused(409);
+      if (applies('lost-project')) throw new Refused(404);
+      if (applies('unavailable-search')) throw new Refused(422);
+      return results;
+    },
     async list(cursor, stop) {
       const page = await source.list(cursor, stop);
       if (!applies('recovery-receipts')) return page;

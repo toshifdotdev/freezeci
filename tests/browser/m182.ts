@@ -1469,7 +1469,10 @@ async function historyRoute(browser: Browser) {
     await click('Back to copies');
     await expect(page.locator('.copy-row')).toContainText('Copy 01');
     assert.equal(page.url(), host.origin + '/environments/');
-    await click('Inspect copy');
+    await page
+      .locator('.copy-intro')
+      .getByRole('button', { name: 'Inspect Copy 01', exact: true })
+      .click();
     await expect(page.locator('.copy-diagram')).toContainText('PostgreSQL');
     await expect(page.locator('.environments')).not.toContainText(localCopy);
     const manage = page.getByRole('region', { name: 'Manage working copy' });

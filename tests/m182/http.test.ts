@@ -1237,35 +1237,58 @@ it('scopes investigation search, denies implicit history and burns each proof on
   expect(dto.Components.parse(JSON.parse(repeated.raw)).items).toEqual(result.items);
   expect(inspect).toHaveBeenCalledTimes(4);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
-  const pin = async (handle: string) => {
+  const plan = async (intent: object) => {
     const cap = await capabilities();
-    return call(
+    const response = await call(
       key.message(prefix + 'plans', {
         tab,
         method: 'POST',
         nonce: cap.nonces[0]!,
-        content: JSON.stringify({
-          action: 'pin',
-          attempt: handle,
-          target: cap.target,
-          epoch: cap.epoch,
-        }),
+        content: JSON.stringify({ ...intent, target: cap.target, epoch: cap.epoch }),
       }),
     );
+    expect(response.raw).not.toContain(native);
+    return response;
   };
   const preview = vi.spyOn(fixture.api, 'preview');
-  expect((await pin(attempt)).status).toBe(404);
+  const restore = { action: 'restore-full', attempt };
+  const archive = { action: 'exchange export', attempt, mode: 'database-only' };
+  const pin = { action: 'pin', attempt };
+  const change = { kind: 'add', attempt, name: 'Reviewed cases', revision: 'b'.repeat(64) };
+  const organize = { action: 'organize', change };
+  for (const intent of [pin, restore, archive]) expect((await plan(intent)).status).toBe(404);
   fixture.api.pairedCapture = (id) => id === native;
-  expect((await pin(native)).status).toBe(404);
-  expect((await pin(component)).status).toBe(404);
+  for (const intent of [pin, restore, archive]) {
+    for (const crossed of [native, component])
+      expect((await plan({ ...intent, attempt: crossed })).status).toBe(404);
+  }
+  for (const intent of [
+    restore,
+    archive,
+    { ...organize, change: { ...change, attempt: component } },
+  ])
+    expect((await plan(intent)).status).toBe(404);
+  fixture.api.exportMode = (id) => (id === native ? 'database-only' : null);
+  fixture.api.canRestore = (id) => id === native;
+  expect((await plan({ ...archive, mode: 'full' })).status).toBe(404);
   expect(preview).not.toHaveBeenCalled();
-  const pending = await pin(attempt);
-  expect(dto.Plan.parse(JSON.parse(pending.raw))).toMatchObject({
-    action: 'pin',
-    decision: 'waiting',
-    subject: null,
-  });
-  expect(preview).toHaveBeenCalledOnce();
+  for (const intent of [
+    pin,
+    restore,
+    { ...restore, action: 'restore-database' },
+    archive,
+    organize,
+  ]) {
+    const pending = await plan(intent);
+    expect(pending.status).toBe(200);
+    expect(dto.Plan.parse(JSON.parse(pending.raw))).toMatchObject({
+      action: intent.action,
+      decision: 'waiting',
+      subject: null,
+    });
+  }
+  expect(preview).toHaveBeenCalledTimes(5);
+  expect(preview.mock.calls.at(-1)![4]).toEqual({ ...change, attempt: native });
   expect(fixture.requests).toEqual([]);
 });
 
@@ -1560,6 +1583,16 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
   expect(
     (await accept({ ...target, action: 'env reset', loss: 'safety', checkpoint: handles[0] }))[6],
   ).toEqual({ id: first, loss: 'safety' });
+  expect(
+    (await accept({ ...target, action: 'env reset', loss: 'discard', checkpoint: null }))[6],
+  ).toEqual({ loss: 'discard' });
+  expect((await accept({ ...target, action: 'env duplicate' }))[6]).toEqual({});
+  expect(
+    (await accept({ ...target, action: 'checkpoint create', label: 'safety-copy' }))[6],
+  ).toEqual({ label: 'safety-copy' });
+  expect((await accept({ action: 'checkpoint verify', checkpoint: handles[0] }))[6]).toEqual({
+    id: first,
+  });
   const query = { table: 'orders', fields: ['status'], direction: 'asc', limit: 1, filter: null };
   expect((await accept({ ...target, action: 'db query', query, pageFrom: null }))[8]).toEqual({
     handle,
@@ -1579,7 +1612,7 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
   expect(updated.prepared).not.toBe(prepared);
   expect((await plan(replacement)).status).toBe(404);
   expect((await plan({ ...replacement, handle: updated.handle, revision })).status).toBe(404);
-  expect(preview).toHaveBeenCalledTimes(6);
+  expect(preview).toHaveBeenCalledTimes(10);
   expect(fixture.requests).toEqual([]);
 });
 
