@@ -976,6 +976,37 @@ it('keeps the original receipt reachable after a rotated status check is interru
   ui.stop();
 });
 
+it('ends the paired session when a rotated receipt is refused outside the recoverable set', async () => {
+  for (const error of [
+    new wire.Refused(401),
+    new wire.Refused(503),
+    new TypeError('interrupted'),
+  ]) {
+    const { port, caps, ui, reset } = create();
+    const original = row();
+    port.status.mockResolvedValueOnce(original).mockRejectedValueOnce(error);
+    try {
+      await ui.pair('synthetic');
+      await ui.select(original.operation);
+      const rotated = { ...caps, epoch: 'd'.repeat(64) };
+      port.epoch.mockReturnValue(rotated.epoch);
+      port.renew.mockResolvedValue(rotated);
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(reset).toHaveBeenCalledOnce();
+      expect(port.status.mock.calls.map(([id]) => id)).toEqual([
+        original.operation,
+        original.operation,
+      ]);
+      expect(port.submit).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      ui.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+
 it('resolves an uncertain Appearance save only against the same live tab and never repeats it', async () => {
   for (const result of ['matches', 'different', 'rotated'] as const) {
     const { ui, port, caps, reset } = create();
@@ -1328,6 +1359,37 @@ it('closes queued cancellation on first authorization without treating progress 
     }
   }
 });
+it('ignores a late import permission or refusal once the progress reader closes', async () => {
+  for (const refused of [true, false]) {
+    const { open, close, port, queued, reset, received } = pendingStream('restore-full');
+    let finish!: () => void;
+    port.status.mockImplementationOnce(
+      () =>
+        new Promise((resolve, reject) => {
+          finish = () =>
+            refused
+              ? reject(new wire.Refused(401))
+              : resolve({ ...queued, state: 'started', sequence: 1 });
+        }),
+    );
+    try {
+      await open();
+      expect(port.status).toHaveBeenCalledTimes(2);
+      await close();
+      const count = received.length;
+      finish();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(received).toHaveLength(count);
+      expect(reset).not.toHaveBeenCalled();
+      expect(port.watch).toHaveBeenCalledOnce();
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+
 it('opens import cancellation only for a current status and fails closed on lost authority', async () => {
   for (const decision of ['current', 'old', 'unavailable', 'revoked']) {
     const { open, close, port, queued, reset, last } = pendingStream('restore-full');
@@ -1616,7 +1678,16 @@ it('expires an unregistered disclosure without replaying or consuming it', async
 });
 
 it('discards a delayed disclosure when selection, rights or the active tab change', async () => {
-  for (const reason of ['navigation', 'working-copy', 'history', 'abort', 'project'] as const) {
+  for (const reason of [
+    'navigation',
+    'working-copy',
+    'history',
+    'abort',
+    'project',
+    'offline',
+    'closed',
+    'target',
+  ] as const) {
     const { ui, port, read, caps, controller, fact, reset } = await receiptContext('facts');
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -1636,6 +1707,16 @@ it('discards a delayed disclosure when selection, rights or the active tab chang
       const result = read();
       expect(port.facts).toHaveBeenCalledOnce();
       if (reason === 'navigation') await ui.refresh();
+      if (reason === 'offline') {
+        // Keep renewal pending until the one-use read has completed.
+        port.renew.mockImplementationOnce(() => new Promise(() => {}));
+        ui.offline();
+      }
+      if (reason === 'closed') ui.stop();
+      if (reason === 'target') {
+        port.renew.mockResolvedValue({ ...caps, target: 'd'.repeat(64) });
+        await vi.advanceTimersByTimeAsync(1600);
+      }
       if (reason === 'abort') controller.abort();
       if (reason === 'working-copy' || reason === 'history') {
         port.renew.mockResolvedValue({

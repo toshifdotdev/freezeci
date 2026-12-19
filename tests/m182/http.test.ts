@@ -1053,7 +1053,7 @@ it('discloses only selected diagnostic counters and consumes the preview proof o
       JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
     );
   const empty = { health: false, operations: false, copies: false, resources: false };
-  const probe = async (fields: Partial<Wire['DiagnosticSelection']>) => {
+  const probe = async (fields: Partial<Wire['DiagnosticSelection']>, active = 0) => {
     const grant = await capabilities();
     const sign = () =>
       key.message(prefix + 'diagnostics/preview', {
@@ -1083,7 +1083,7 @@ it('discloses only selected diagnostic counters and consumes the preview proof o
       review: null,
       fields: {
         health: fields.health ? 'ready' : null,
-        operations: fields.operations ? { active: 0, unknown: 0, failed: 0 } : null,
+        operations: fields.operations ? { active, unknown: 0, failed: 0 } : null,
         availableMiB: fields.resources ? 238 : null,
         copiesNeedingAttention: fields.copies ? 2 : null,
       },
@@ -1102,6 +1102,15 @@ it('discloses only selected diagnostic counters and consumes the preview proof o
     await probe({ copies: true });
     await probe({ resources: true });
     await probe({ operations: true });
+    list.mockResolvedValueOnce({
+      items: [
+        { ...row(), state: 'queued', receipt: null },
+        { ...row(), state: 'started', receipt: null },
+        row(),
+      ],
+      snapshot: 'a'.repeat(64),
+    });
+    await probe({ operations: true }, 2);
   } finally {
     state.mockRestore();
     list.mockRestore();
@@ -1454,6 +1463,20 @@ it('scopes investigation search, denies implicit history and burns each proof on
   }
   expect(preview).toHaveBeenCalledTimes(5);
   expect(preview.mock.calls.at(-1)![4]).toEqual({ ...change, attempt: native });
+  // Same revision, different search result. Do not manufacture a related link.
+  const unlinked = await capabilities();
+  searches.mockResolvedValueOnce({
+    ...page,
+    items: [
+      {
+        ...page.items[0]!,
+        related: null,
+        relationship: 'none',
+      },
+    ],
+  });
+  const plain = await call(search(unlinked.target, body, unlinked.nonces[0]!));
+  expect(dto.Investigations.parse(JSON.parse(plain.raw)).items[0]!.related).toBeNull();
   // A tab renewal invalidates both the in-flight search and the component it was inspecting.
   const grant = await capabilities();
   searches.mockImplementationOnce(async (gate) => {
@@ -1831,6 +1854,21 @@ it('discards all four in-flight library views when a paired tab advances to a ne
     expect(JSON.parse(response.raw)).toMatchObject({ scope: fresh.target, epoch: fresh.epoch });
     for (const id of [capture, copy, buildId]) expect(response.raw).not.toContain(id);
   }
+  for (const grants of [
+    { history: false, workingCopies: false },
+    { history: true, workingCopies: false },
+  ]) {
+    api.check = async () => ({ ...(await check()), ...grants });
+    for (const path of ['environments', 'checkpoints', 'storage']) {
+      const reply = await call(key.message(prefix + path, { tab, scope: fresh.target }));
+      if (path === 'storage' && grants.history) expect(reply.status).toBe(200);
+      else {
+        expect(reply.status).toBe(path === 'storage' ? 409 : 404);
+        expect(reply.raw).not.toContain('items');
+        expect(reply.raw).not.toContain(copy);
+      }
+    }
+  }
   expect(fixture.requests).toEqual([]);
 });
 
@@ -2067,6 +2105,27 @@ it('requires a renewed view and a matching completed operation for each disclosu
   expect((await read('queries', id)).status).toBe(404);
   expect(facts).not.toHaveBeenCalled();
   fixture.records.set(id, { ...sample, action: 'facts' });
+  // Revoke the grant after lookup. Neither missing permission may consume the row.
+  for (const grants of [
+    { history: false, workingCopies: false },
+    { history: true, workingCopies: false },
+  ]) {
+    const cap = await grant(id);
+    fixture.api.check = async () => ({ ...state, ...grants });
+    const denied = await call(
+      key.message(prefix + 'queries', {
+        tab,
+        method: 'POST',
+        scope: cap.target,
+        nonce: cap.nonces[0]!,
+        content: JSON.stringify({ operation: id }),
+      }),
+    );
+    expect(denied.status).toBe(404);
+    expect(denied.raw).not.toContain('amountCents');
+    expect(facts).not.toHaveBeenCalled();
+    fixture.api.check = async () => ({ ...state, history: true, workingCopies: true });
+  }
   expect(dto.QueryResult.parse(JSON.parse((await read('queries', id)).raw))).toMatchObject({
     operation: id,
     source: 'paired',

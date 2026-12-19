@@ -1125,6 +1125,76 @@ it('keeps export bound to the terminal target and withdraws a queued export on d
   expect(h.withdraw).toHaveBeenCalledOnce();
 });
 
+it('follows only the approved writer across its own commits and detaches on success or withdrawal', async () => {
+  const edit = await project({ reviewDatabase: true, editDatabase: true });
+  const transfer = await project({
+    outgoing: {
+      command: 'exchange export',
+      target: selection.capture,
+      selection: 'database-only',
+      recipient: 'age1' + 'q'.repeat(58),
+      file: 'copy.freezeci',
+    },
+  });
+  const pin = await project({});
+  const all = [edit, transfer, pin];
+  try {
+    const selected = { copy: randomUUID(), generation: 1, revision: 0 };
+    await edit.api.preview(
+      edit.gate,
+      'db edit',
+      null,
+      0,
+      undefined,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      { kind: 'update', before: 2, after: 4 },
+    );
+    await transfer.api.preview(transfer.gate, 'exchange export', null, 0);
+    await pin.plan();
+    await flush();
+    const actions = ['db edit', 'exchange export', 'pin'] as const;
+    const writes = all.map((h, i) => {
+      const head = () => String(i).repeat(64);
+      const detach = vi.fn();
+      const follow = vi.fn(() => detach);
+      h.gate.followWrite = follow;
+      h.claim.mockResolvedValueOnce({ ...h.expected, action: actions[i]! });
+      h.start.mockImplementationOnce(async (check) => {
+        check();
+        check(head);
+        check(head);
+        if (h === transfer) throw new Error('write interrupted');
+      });
+      return { head, follow, detach };
+    });
+    await Promise.all(all.map((h) => h.submit()));
+    expect(edit.claim.mock.calls[0]![2]).toEqual({
+      approved: expect.any(Number),
+      monotonic: expect.any(Number),
+    });
+    await vi.waitFor(
+      () => {
+        for (const h of all) expect(h.start).toHaveBeenCalledOnce();
+      },
+      { timeout: 15000, interval: 100 },
+    );
+    await flush();
+    for (const { head, follow, detach } of writes.slice(0, 2)) {
+      expect(follow).toHaveBeenCalledExactlyOnceWith(head);
+      expect(detach).toHaveBeenCalledOnce();
+    }
+    expect(writes[2]!.follow).not.toHaveBeenCalled();
+    expect(edit.withdraw).not.toHaveBeenCalled();
+    expect(transfer.withdraw).toHaveBeenCalledOnce();
+    expect(pin.withdraw).not.toHaveBeenCalled();
+  } finally {
+    await Promise.all(all.map((h) => h.api.close()));
+  }
+}, 20000);
+
 it('requires the matching read and edit grants even for an otherwise valid copy selection', async () => {
   const selected = { copy: randomUUID(), generation: 1, revision: 0 };
   const browse = {
@@ -1815,6 +1885,26 @@ it('discards late support previews, refuses concurrent disclosure and expires re
     expect(support.take(expired.review)).toBeUndefined();
     const ready = await preview();
     expect(support.take(ready.review)?.fields).toEqual(fields);
+    const stale = await preview();
+    h.trusted(false);
+    h.api.tick();
+    h.trusted(true);
+    expect(support.take(stale.review)).toBeUndefined();
+    const pendingCheck = h.api.check();
+    h.trusted(false);
+    await expect(pendingCheck).rejects.toMatchObject({ status: 401 });
+    h.trusted(true);
+    const gate = vi.fn(() => true);
+    h.gate.valid = gate;
+    const lost = await preview();
+    gate.mockReturnValue(false);
+    h.api.tick();
+    gate.mockReturnValue(true);
+    expect(support.take(lost.review)).toBeUndefined();
+    const aborted = await preview();
+    h.control.abort();
+    h.api.tick();
+    expect(support.take(aborted.review)).toBeUndefined();
     expect(h.port.prepare).not.toHaveBeenCalled();
   } finally {
     await h.api.close();

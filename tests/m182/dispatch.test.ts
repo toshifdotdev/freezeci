@@ -9,6 +9,7 @@ import {
 import * as space from '../../packages/storage-local/src/files.ts';
 import * as lab from '../../packages/storage-local/src/lab/operations.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
+import { organization } from '../../packages/storage-local/src/developer/organization.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
 import { success, failure, outcomeOf } from '../../packages/local/src/outcomes.ts';
 import { RestoreFault } from '../../packages/storage-local/src/restore/types.ts';
@@ -904,6 +905,24 @@ it('Q4 rechecks signed state at the final pin boundary and refuses ordinary canc
     try {
       write(started);
       expect(check()).toBeUndefined();
+      for (const patch of [
+        { scope: randomUUID() },
+        { command: 'restore' },
+        { digest: sha('another envelope') },
+        ...[
+          { action: 'cancel' },
+          { claim: randomUUID() },
+          { native: sha('different pin') },
+          { binding: sha('different approval') },
+        ].map((fields) => ({ dispatch: { ...started.dispatch!, ...fields } })),
+      ]) {
+        const crossed = Object.assign(structuredClone(started), patch);
+        write(crossed);
+        expect(check).toThrow(/^denied$/);
+        expect(get(s, id)).toEqual(crossed);
+        write(started);
+      }
+      expect(check()).toBeUndefined();
       for (const field of ['cancel', 'session', 'digest'] as const) {
         const row = structuredClone(started);
         if (field === 'cancel') row.cancel = true;
@@ -1735,6 +1754,52 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   await save.claim(true, () => {});
   const saved = await list();
   expect(saved.views).toEqual([{ name, criteria }]);
+  // Exercise admission in an isolated projection. No quota probe is persisted.
+  await access(store, false, async (s) => {
+    const receipt = get(s, accepted.operation);
+    if (receipt?.kind !== 'operation' || !receipt.owner || !receipt.dispatch)
+      throw Error('missing organization context');
+    const projected = organization(s, { actor: receipt.dispatch.actor, owner: receipt.owner });
+    const { revision } = saved;
+    expect(projected.list()).toEqual(saved);
+    const key = { name, revision };
+    const add = (attempt: string, label = name) =>
+      projected.prepare({
+        kind: 'add',
+        name: label,
+        revision,
+        attempt,
+      });
+    expect(() => projected.members(key)).toThrow(/^conflict$/);
+    const first = randomUUID();
+    add(first);
+    expect(() => projected.members({ ...key, revision: initial.revision })).toThrow(/^conflict$/);
+    const members = projected.members(key);
+    members.clear();
+    expect(projected.members(key)).toEqual(new Set([first]));
+    for (let i = 1; i < 50; i++) add(randomUUID());
+    expect(() => add(randomUUID())).toThrow(/^quota$/);
+    expect(() => projected.prepare({ ...key, kind: 'remove', attempt: randomUUID() })).toThrow(
+      /^conflict$/,
+    );
+    projected.prepare({ ...key, kind: 'remove', attempt: first });
+    expect(projected.members(key).size).toBe(49);
+    add(first);
+    for (let i = 1; i < 12; i++) {
+      const label = 'Group ' + i;
+      add(first, label);
+      projected.prepare({ kind: 'save-view', name: label, revision, criteria });
+    }
+    expect(() => add(first, 'Extra group')).toThrow(/^quota$/);
+    expect(() =>
+      projected.prepare({ kind: 'save-view', name: 'Extra view', revision, criteria }),
+    ).toThrow(/^quota$/);
+    const full = projected.list();
+    expect(full.views).toHaveLength(12);
+    expect(full.collections).toHaveLength(12);
+    expect(full.collections[0]).toEqual({ name, size: 50 });
+  });
+  expect(await list()).toEqual(saved);
   for (const change of [
     { name, kind: 'save-view', revision: saved.revision, criteria },
     {
@@ -1754,13 +1819,21 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   // Model repeated and missing authenticated rows during a read. The actual
   // journal is untouched and remains usable on the next read.
   const scan = records.scan;
-  for (const fault of ['duplicate', 'gap', 'wrong receipt'] as const) {
+  for (const fault of [
+    'duplicate',
+    'gap',
+    'wrong receipt',
+    'missing delta',
+    'missing result',
+  ] as const) {
     const read = vi.spyOn(records, 'scan').mockImplementation(function* (s) {
       for (const row of scan(s)) {
         if (row.kind === 'operation' && row.id === accepted.operation) {
           if (fault === 'gap') continue;
           if (fault === 'duplicate') yield row;
           if (fault === 'wrong receipt' && row.result) row.result.requestId = randomUUID();
+          if (fault === 'missing delta') delete row.dispatch!.delta;
+          if (fault === 'missing result') row.result = null;
         }
         yield row;
       }
@@ -2518,13 +2591,38 @@ async function repairedGeneration(lostReply: boolean) {
       expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
       Object.assign(work, saved);
     }
-    await access(store, true, async (s) => {
-      const record = get(s, retry);
-      if (record?.kind !== 'operation' || !record.dispatch?.repairOf) throw Error('missing repair');
-      record.dispatch.repairOf.digest = sha('unrelated');
-      transaction(s.db, () => put(s, record));
-    });
-    await expect(native.list()).rejects.toMatchObject({ reason: 'untrusted' });
+    // Sign each inconsistent link in isolation. A valid signature cannot turn a
+    // cycle, a crossed copy, or an unrelated action into a recovery witness.
+    const middle = await access(store, false, async (s) => get(s, retry));
+    if (middle?.kind !== 'operation' || !middle.dispatch?.repairOf) throw Error('missing repair');
+    const replace = (record: Activity) =>
+      access(store, true, async (s) => transaction(s.db, () => put(s, record)));
+    for (const patch of [
+      { digest: sha('unrelated') },
+      { command: 'env stop' },
+      { dispatch: { action: 'env stop' } },
+      { missingDestination: true },
+      { destination: { plan: sha('other plan') } },
+      { destination: { copy: randomUUID() } },
+      { destination: { mode: 'full' } },
+      { destination: { manifest: sha('other manifest') } },
+      { destination: { generation: 2 } },
+      { dispatch: { repairOf: { operation: retry, digest: middle.digest, plan: sha(retry) } } },
+    ]) {
+      const crossed = structuredClone(middle);
+      if (patch.digest) crossed.digest = patch.digest;
+      if (patch.command) Object.assign(crossed, { command: patch.command });
+      if (patch.dispatch) Object.assign(crossed.dispatch!, patch.dispatch);
+      if (patch.missingDestination) delete crossed.dispatch!.destination;
+      if (patch.destination) Object.assign(crossed.dispatch!.destination!, patch.destination);
+      await replace(crossed);
+      try {
+        await expect(native.list()).rejects.toMatchObject({ reason: 'untrusted' });
+      } finally {
+        await replace(middle);
+      }
+    }
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: true });
     expect(await audit()).toEqual(before);
   } finally {
     sample.mockRestore();
@@ -2859,6 +2957,29 @@ it('keeps seed assessments narrow and rejects unresolved comparisons', () => {
   ).toBe(false);
   expect(matchesContrast(link, rows.slice(0, 3))).toBe(false);
   expect(score(group(false))).toBe('contradicted');
+  expect(score([])).toBeNull();
+  expect(seedContrast(rows, '')).toBeNull();
+  for (const patch of [
+    { seed: null },
+    { seed: 3 },
+    { browser: '' },
+    { source: null },
+    { appChanged: null },
+    { signature: null },
+    { signature: { test: '' } },
+  ]) {
+    const changed = group(true);
+    Object.assign(changed[0]!.fields, patch);
+    expect(score(changed)).toBeNull();
+  }
+  for (const seed of [false, 42]) {
+    const changed = group(true);
+    changed[1]!.fields.seed = seed;
+    expect(score(changed)).toBeNull();
+  }
+  const wrongKind = group(true);
+  Object.assign(wrongKind[2]!, { kind: 'finding' });
+  expect(score(wrongKind)).toBeNull();
   expect(score(rows.slice(2))).toBeNull();
   expect(score([rows[0]!, rows[1]!, rows[0]!, rows[3]!])).toBeNull();
   expect(seedContrast(rows, 'another')).toBeNull();
@@ -3171,14 +3292,31 @@ it('keeps a journaled export error on hold and signs its exact disposition witho
       expect((await enrolled.check()).reason).toBe('ready');
       await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'conflict' });
       expect(send).toHaveBeenCalledTimes(1);
-      await access(store, true, async (s) => {
-        const row = get(s, operation);
-        if (row?.kind !== 'operation' || row.dispatch?.resolution?.state !== 'export')
-          throw Error('missing resolution');
-        row.dispatch.resolution.closed = sha('another transfer');
-        transaction(s.db, () => put(s, row));
-      });
-      await expect(enrolled.read(operation)).rejects.toMatchObject({ reason: 'untrusted' });
+      const source = await access(store, false, async (s) => get(s, operation));
+      if (source?.kind !== 'operation' || source.dispatch?.resolution?.state !== 'export')
+        throw Error('missing resolution');
+      const replace = (row: Activity) =>
+        access(store, true, async (s) => transaction(s.db, () => put(s, row)));
+      for (const field of ['closed', 'action', 'command', 'binding', 'phase', 'result', 'state']) {
+        const row = structuredClone(source);
+        const dispatch = row.dispatch!;
+        if (field === 'closed')
+          Object.assign(dispatch.resolution!, { closed: sha('another transfer') });
+        if (field === 'state') Object.assign(dispatch.resolution!, { state: 'removed' });
+        if (field === 'action') dispatch.action = 'env remove';
+        if (field === 'command') row.command = 'restore';
+        if (field === 'binding') delete dispatch.exportBinding;
+        if (field === 'phase') dispatch.phase = 'started';
+        if (field === 'result') row.result = null;
+        await replace(row);
+        try {
+          await expect(enrolled.read(operation)).rejects.toMatchObject({ reason: 'untrusted' });
+        } finally {
+          await replace(source);
+        }
+      }
+      expect((await enrolled.read(operation)).status).toEqual(resolved.status);
+      expect(send).toHaveBeenCalledOnce();
     } finally {
       send.mockRestore();
       inspect.mockRestore();
@@ -3299,6 +3437,21 @@ it('requires separate machine consent and includes only selected counters in a s
       await queued.withdraw();
     }
     expect((await allowed.check()).reason).toBe('ready');
+    const summary = await allowed.prepareSupport(before.head, yes, {
+      ...counters,
+      health: true,
+      operations: true,
+      copiesNeedingAttention: false,
+    });
+    expect(summary.fields).toEqual({
+      health: 'ready',
+      operations: { unknown: 0, failed: 0, active: 0 },
+      availableMiB: null,
+      copiesNeedingAttention: null,
+    });
+    await expect(
+      limited.prepareSupport(before.head, yes, { ...counters, availableMiB: true }),
+    ).rejects.toMatchObject({ reason: 'denied' });
     expect(await audit()).toEqual(before);
   } finally {
     allowed.history!.close();
@@ -3421,6 +3574,11 @@ it('rejects crossed intent fields and loses access when a list is revoked during
     { ...pin, action: 'facts' },
     { ...pin, action: 'organize' },
     { ...pin, action: 'checkpoint verify' },
+    {
+      ...pin,
+      action: 'checkpoint compare',
+      checkpoint: { ...checkpoint, selection: null } as unknown as typeof checkpoint,
+    },
     { ...pin, action: 'env stop' },
     { ...scoped, action: 'finding record' },
     { ...scoped, action: 'rerun' },
@@ -4123,6 +4281,9 @@ async function checkDispatchFences(
         row.dispatch!.phase = 'started';
         expect(() => effect(row)).toThrow(/^denied$/);
       }
+      expect(() =>
+        effect(changed({}, { phase: 'started', binding: sha('other request') })),
+      ).toThrow(/^denied$/);
       expect(guard).not.toHaveBeenCalled();
       permit.start(s, queued);
       effect(changed({}, { phase: 'started' }));
@@ -4344,6 +4505,37 @@ it('binds recovery to the exact stranded working generation even if it changes d
       const row = await loseWriter(store, queued.operation);
       const dest = row.dispatch?.destination;
       if (!dest) throw Error('missing stop destination');
+      await expect(sign({ action: 'env stop', environment })).rejects.toMatchObject({
+        reason: 'conflict',
+      });
+      await expect(sign({ action: 'app inspect', environment })).rejects.toMatchObject({
+        reason: 'conflict',
+      });
+      failed({ plan: dest.plan });
+      const replace = (item: Activity) =>
+        access(store, true, async (s) => transaction(s.db, () => put(s, item)));
+      for (const patch of [
+        { command: 'env remove' },
+        { command: 'env recover' },
+        { action: 'pin' },
+        { action: 'app inspect' },
+        { missing: true },
+        { destination: { copy: randomUUID() } },
+        { destination: { manifest: sha('foreign') } },
+        { destination: { generation: dest.generation + 1 } },
+      ]) {
+        const item = structuredClone(row);
+        if (patch.command) Object.assign(item, { command: patch.command });
+        if (patch.action) Object.assign(item.dispatch!, { action: patch.action });
+        if (patch.missing) delete item.dispatch!.destination;
+        if (patch.destination) Object.assign(item.dispatch!.destination!, patch.destination);
+        await replace(item);
+        try {
+          await expect(repair()).rejects.toMatchObject({ reason: 'conflict' });
+        } finally {
+          await replace(row);
+        }
+      }
       for (const patch of [
         { plan: sha('another plan') },
         { mode: 'database-only' },
@@ -4425,6 +4617,27 @@ it('allows fencing only the original pending edit and never replays it when the 
       await expect(reconcile()).rejects.toMatchObject({ reason: 'conflict' });
     }
     pending({ digest: row.digest });
+    const replace = (item: Activity) =>
+      access(store, true, async (s) => transaction(s.db, () => put(s, item)));
+    for (const patch of [
+      { missing: true },
+      { binding: { copy: randomUUID() } },
+      { binding: { generation: target.generation + 1 } },
+      { binding: { ticket: randomUUID() } },
+      { binding: { revision: target.revision + 1 } },
+      { command: 'db query' },
+    ]) {
+      const item = structuredClone(row);
+      if (patch.missing) delete item.dispatch!.mutation;
+      if (patch.binding) Object.assign(item.dispatch!.mutation!, patch.binding);
+      if (patch.command) Object.assign(item, { command: patch.command });
+      await replace(item);
+      try {
+        await expect(reconcile()).rejects.toMatchObject({ reason: 'conflict' });
+      } finally {
+        await replace(row);
+      }
+    }
     const review = await reconcile();
     expect(review.challenge).toMatchObject({
       mutation: {
@@ -4736,6 +4949,53 @@ it('withholds findings with bad references, classifications and unverified concl
   readFindings(false));
 it('refuses a changed findings page even when the native operation completed', async () =>
   readFindings(true));
+
+it('does not infer edit, application or control grants from the visible copy list', async () => {
+  await withStudy(async ({ store, capture, environment, overlay }) => {
+    const readOnly = await openDispatch(
+      store,
+      {
+        project: 'checkout',
+        capture,
+        history: true,
+        workingCopies: true,
+      },
+      outcome,
+    );
+    const second = randomUUID();
+    const first = environment.copy;
+    overlay((s) => {
+      const current = s.state.work.get(first)!;
+      Object.assign(current, {
+        edits: [{ kind: 'update', revision: 1, at: 122, outcome: 'committed' }],
+      });
+      s.state.work.set(second, {
+        ...current,
+        copy: second,
+        phase: 'stopped',
+        mode: 'database-only',
+      });
+    });
+    try {
+      const { revision } = await readOnly.check();
+      const view = await readOnly.environments!(revision, () => true);
+      expect(view.items.map((item) => item.copy)).toEqual([first, second].sort());
+      for (const item of view.items) {
+        expect(item).toMatchObject({
+          lastEdit: null,
+          controls: [],
+          editDatabase: false,
+          prepared: null,
+          reviewApplication: false,
+          reviewLogs: false,
+          reviewRuns: false,
+        });
+      }
+    } finally {
+      readOnly.history!.close();
+    }
+  });
+});
 
 it('keeps residual, pending and unhealthy generations separate and suppresses unsafe controls', async () => {
   await withStudy(async ({ port, environment, overlay }) => {

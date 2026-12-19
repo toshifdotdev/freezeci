@@ -517,6 +517,10 @@ it('Q4 refuses contradictory capabilities without replacing the last scoped leas
   t.tick(10);
   for (const mismatch of [
     { views: [randomUUID()] },
+    { project: 'start' },
+    { project: 'workspace' },
+    { project: 'workspace', reason: 'setup', history: true, canPin: false },
+    { reason: 'setup', canPin: false },
     { canPin: false },
     { now: cap.expires },
     { idleUntil: cap.now },
@@ -575,6 +579,20 @@ it('Q5 and Q8 bind decision changes and cancellations to the same subject and th
   }
   t.send(approved);
   expect(await t.api.decision(plan)).toEqual(approved);
+  const edit: Wire['Plan'] = { ...plan, subject: null, action: 'db edit' };
+  const shortened: Wire['Plan'] = { ...edit, decision: 'approved', expires: 60000 };
+  t.send(shortened);
+  expect(await t.api.decision(edit)).toEqual(shortened);
+  for (const reply of [
+    { ...edit, expires: 60000 },
+    { ...shortened, expires: edit.expires + 1 },
+    { ...shortened, operation: randomUUID() },
+  ]) {
+    t.send(reply);
+    await refused(t.api.decision(edit));
+  }
+  t.send({ ...shortened, expires: shortened.expires + 1 });
+  await refused(t.api.decision(shortened));
   const receipt = row();
   t.send(
     {
@@ -854,6 +872,10 @@ it('binds private history reads to their selectors and keeps criteria out of pat
   };
   t.send(parts);
   expect(await t.api.components(scope, attempt)).toEqual(parts);
+  for (const mismatch of [{ attempt: component }, { scope: key(66) }, { epoch: key(67) }]) {
+    t.send({ ...parts, ...mismatch });
+    await refused(t.api.components(scope, attempt));
+  }
   t.send({ ...parts, items: [item, item] });
   await refused(t.api.components(scope, attempt));
   t.send({ ...record, ...item });
@@ -1334,6 +1356,7 @@ it('rejects inflated storage headroom, inconsistent accounting and reserves that
   }
   for (const patch of [
     { capacity: 0 },
+    { scope: key(57) },
     { available: 30 },
     { criticalPercent: 80 },
     { criticalPercent: 101 },

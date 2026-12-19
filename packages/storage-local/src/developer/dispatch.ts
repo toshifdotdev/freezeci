@@ -3148,12 +3148,14 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
               Date.now() >= expires
             )
               fail('conflict');
+            // The authenticated activity may have changed since start. Bind every
+            // effect, including pins and one-row reads, to this approved request.
+            if (item.dispatch.binding !== record.dispatch.binding) fail('denied');
             if (
               disclosure &&
               (item.dispatch?.action !== disclosure.command ||
                 item.command !== disclosure.command ||
                 item.digest !== p.digest ||
-                item.dispatch.binding !== record.dispatch.binding ||
                 item.dispatch.exportBinding !== digest(disclosure) ||
                 canonical(p.action) !== canonical(disclosure))
             )
@@ -3163,7 +3165,6 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
               (item.dispatch.action !== study ||
                 item.command !== study ||
                 item.digest !== p.digest ||
-                item.dispatch.binding !== record.dispatch.binding ||
                 (historySeal && runBinding(s, env!) !== historySeal) ||
                 canonical(p.action) !== canonical(labRequest(s, scope, i)))
             )
@@ -3172,8 +3173,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
               if (
                 item.dispatch.action !== control ||
                 item.digest !== p.digest ||
-                item.command !== control ||
-                item.dispatch.binding !== record.dispatch.binding
+                item.command !== control
               )
                 fail('denied');
               if (
@@ -3195,11 +3195,20 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
               guard();
             } else {
               if (
+                i.action === 'pin' &&
+                (item.dispatch.action !== 'pin' ||
+                  item.command !== 'pin' ||
+                  item.digest !== p.digest ||
+                  item.scope !== pick.capture ||
+                  item.dispatch.claim !== p.owner ||
+                  item.dispatch.native !== String(p.details.digest))
+              )
+                fail('denied');
+              if (
                 mode &&
                 (item.dispatch.action !== i.action ||
                   item.command !== 'restore' ||
                   item.digest !== p.digest ||
-                  item.dispatch.binding !== record.dispatch.binding ||
                   item.dispatch.actor !== scope.actor ||
                   p.action.command !== 'restore' ||
                   p.action.mode !== mode ||
