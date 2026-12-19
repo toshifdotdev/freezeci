@@ -650,18 +650,28 @@ function Copies({
           {more ? 'Showing the first ' : ''}
           {items.length} working {items.length === 1 ? 'copy' : 'copies'} from this local capture
         </p>
-        {snapshot.history && (
-          <button
-            type="button"
-            ref={launcher}
-            className="jump"
-            onClick={() => {
-              if (performance.now() < expires) browse(true);
-            }}
-          >
-            <Glyph name="receipt" />
-            Checkpoints {current ? '· ' + name(current) : ''}
-          </button>
+        {(snapshot.history || (current && !split)) && (
+          <div className="copy-actions">
+            {snapshot.history && (
+              <button
+                type="button"
+                ref={launcher}
+                className="jump"
+                onClick={() => {
+                  if (performance.now() < expires) browse(true);
+                }}
+              >
+                <Glyph name="receipt" />
+                Checkpoints {current ? '· ' + name(current) : ''}
+              </button>
+            )}
+
+            {current && !split && (
+              <Button className="action" onPress={() => show(current, true)}>
+                <Glyph name="rail" /> Inspect {name(current)}
+              </Button>
+            )}
+          </div>
         )}
         {current &&
           (split ? (
@@ -756,7 +766,7 @@ function Copies({
                   </strong>
                   {mode(item)}
                   {(!cards || split) && item.origin === 'checkpoint' && (
-                    <span> · {ancestry(item)}</span>
+                    <span className="copy-origin">{ancestry(item)}</span>
                   )}
                 </span>
                 <Phase item={item} />
@@ -815,7 +825,7 @@ function Copies({
                   {recovery[current.recovery]} Review the operation in the paired terminal.
                 </p>
               )}
-              {split ? (
+              {split && (
                 <>
                   <Inspector
                     key={'details-' + current.handle}
@@ -881,12 +891,6 @@ function Copies({
                     </section>
                   )}
                 </>
-              ) : (
-                <div className="action-rail">
-                  <Button className="action" onPress={() => show(current, true)}>
-                    <Glyph name="rail" /> Inspect copy
-                  </Button>
-                </div>
               )}
             </section>
           ) : (

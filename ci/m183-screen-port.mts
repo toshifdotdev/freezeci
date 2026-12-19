@@ -24,6 +24,10 @@ export type Scenario =
   | 'facts-only'
   | 'no-reads'
   | 'unverified-copy'
+  | 'attention-needed'
+  | 'limited-access'
+  | 'pending-operation'
+  | 'pinned-capture'
   | 'no-copies';
 
 let scenario: Scenario = 'original';
@@ -147,6 +151,21 @@ export function channel(signal: AbortSignal): Client {
       if (part.role === 'database' && part.sha256 !== null && applies('different-digest'))
         return { ...part, sha256: 'a'.repeat(64) };
       return part;
+    },
+    async diagnostics(target, stop) {
+      const row = await source.diagnostics(target, stop);
+      if (applies('attention-needed'))
+        return { ...row, reason: 'hold' as const, attention: 2, availableMiB: 515, unknown: 1 };
+      if (applies('limited-access'))
+        return {
+          ...row,
+          attention: null,
+          availableMiB: null,
+          access: { ...row.access, sessions: 2, workingCopies: false },
+        };
+      if (applies('pending-operation')) return { ...row, reason: 'pending' as const, active: 1 };
+      if (applies('pinned-capture')) return { ...row, reason: 'pinned' as const };
+      return row;
     },
     async environments(target, stop) {
       const list = await source.environments(target, stop);

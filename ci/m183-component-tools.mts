@@ -65,6 +65,13 @@ async function copies(page: Page, primary: boolean) {
   } else {
     await expect(cards.locator('.copy-recorded').first()).toBeVisible();
     await expect(cards.locator('.copy-verified')).toHaveText('Verified');
+    const inspect = page
+      .locator('.copy-intro')
+      .getByRole('button', { name: 'Inspect Copy 01', exact: true });
+    await expect(inspect).toBeVisible();
+    await inspect.press('Enter');
+    await expect(detail.getByRole('heading', { level: 2 })).toHaveText('Copy 01');
+    await detail.getByRole('heading', { level: 2 }).press('Escape');
     await cards.getByRole('button', { name: /Copy 03/ }).press('Enter');
     await detail.getByRole('tab', { name: 'Services' }).click();
     await inspectCopy(detail, false);
@@ -338,6 +345,13 @@ async function logs(page: Page, primary: boolean) {
       'Playwright trace excluded by policy.',
     );
     await expect(details).toContainText('Reason · policy');
+    const filters = button(viewer, 'Filters');
+    await expect(viewer.getByLabel('Event service')).toBeHidden();
+    await filters.press('Enter');
+    await expect(filters).toHaveAttribute('aria-expanded', 'true');
+    await expect(viewer.getByLabel('Event service')).toBeVisible();
+    await filters.press('Enter');
+    await expect(filters).toHaveAttribute('aria-expanded', 'false');
     await viewer.getByRole('button', { name: /^Event \d+ details/ }).press('Enter');
     await expect(details.getByRole('heading', { name: 'Event details' })).toBeFocused();
     await button(viewer, 'Live').press('Enter');
@@ -377,6 +391,8 @@ async function runner(page: Page, primary: boolean) {
     await expect(desk).toContainText('open the receipt once');
     await expect(button(desk, 'Review history access')).toBeEnabled();
     await button(desk, 'Setup').press('Enter');
+    await button(desk, 'Jump to summary ↓').press('Enter');
+    await expect(desk.getByRole('heading', { name: 'What will run' })).toBeFocused();
     await desk.getByRole('radio', { name: /Clean profile seed/ }).check();
     await expect(desk.locator('aside')).toContainText('Clean profile seed');
     await copyPicker(page).selectOption({ label: 'Copy 03 · Gen 1 · Recorded stopped' });
@@ -411,6 +427,11 @@ async function storage(page: Page, primary: boolean) {
     await expect(desk).toContainText('Shared · keep');
     await expect(detail).not.toContainText('review cleanup');
   } else {
+    await expect(desk.locator('.space-map text').first()).toHaveCSS('fill', 'rgb(255, 255, 255)');
+    await expect(desk.locator('.usage-line[data-slot] > span:first-child').first()).toHaveCSS(
+      'color',
+      'rgb(255, 255, 255)',
+    );
     await desk.getByRole('button', { name: /^Database snapshots/ }).press('Enter');
     await expect(desk.getByRole('button', { name: /^Database snapshots/ })).toHaveAttribute(
       'aria-pressed',

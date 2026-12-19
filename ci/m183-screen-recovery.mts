@@ -45,6 +45,27 @@ async function storage(page: Page, primary: boolean) {
   const capacity = policy.getByLabel('Capacity (bytes)');
   if (primary) await expect(desk.locator('aside')).toContainText('Protected or not yet due');
   else {
+    for (const [field, value, reason] of [
+      ['Capacity (bytes)', '9007199254740992', 'Use positive whole numbers only.'],
+      [
+        'Free space reserve (bytes)',
+        '536870911',
+        'Keep at least 512 MiB free on the library volume.',
+      ],
+      ['Unpinned review (days)', '36501', 'The review interval cannot exceed 36,500 days.'],
+      ['First warning (%)', '95', 'Keep the first warning below the critical warning'],
+      ['Critical warning (%)', '101', 'Keep the first warning below the critical warning'],
+    ] as const) {
+      await policy.getByLabel(field, { exact: true }).fill(value);
+      await expect(policy.getByRole('alert')).toContainText(reason);
+      await expect(policy.locator('code')).toHaveCount(0);
+      await button(policy, 'Reset draft').press('Enter');
+      await expect(policy.getByRole('alert')).toHaveCount(0);
+    }
+    await capacity.fill('650000000');
+    await expect(policy.getByRole('status')).toContainText('Critical threshold reached');
+    await capacity.fill('750000000');
+    await expect(policy.getByRole('status')).toContainText('Warning threshold reached');
     await capacity.fill('650000000');
     await expect(policy.locator('code')).toContainText('review limits 650000000');
   }
@@ -82,6 +103,41 @@ async function diagnostics(page: Page) {
   await expect(issues).toHaveCount(0);
   await button(desk, 'Check history').press('Enter');
   await expect(desk.locator('.run-row')).toHaveCount(1);
+}
+
+async function changedHealth(page: Page) {
+  const desk = page.locator('.diagnostic-desk');
+  await button(desk, 'Health').press('Enter');
+  const refresh = button(desk, 'Refresh quick checks');
+  const rows = desk.locator('.health-entry .run-row');
+  await observe(page, 'attention-needed');
+  await refresh.press('Enter');
+  await expect(rows.first()).toContainText('1 uncertain');
+  await expect(rows.nth(1)).toContainText('Review required');
+  await expect(rows.nth(2)).toContainText('2 need attention');
+  await expect(rows.nth(3)).toContainText('515 MiB free');
+  await rows.first().press('Enter');
+  await expect(desk.locator('#selected-check-guidance')).toContainText('Check the signed receipt');
+  await expect(button(desk, 'Open operations')).toBeVisible();
+  await observe(page, 'original');
+  await observe(page, 'limited-access');
+  await refresh.press('Enter');
+  await expect(rows.first()).toContainText('Not inspected');
+  await expect(rows.nth(1)).toContainText('Unknown');
+  await desk.locator('summary').press('Enter');
+  await expect(desk.locator('details')).toContainText('2 paired tabs');
+  await expect(desk.locator('details')).toContainText('Working copy receipts off.');
+  await expect(desk).not.toContainText('515 MiB free');
+  await observe(page, 'original');
+  for (const [scenario, message] of [
+    ['pending-operation', 'Operation pending'],
+    ['pinned-capture', 'Pinned'],
+  ] as const) {
+    await observe(page, scenario);
+    await refresh.press('Enter');
+    await expect(rows.filter({ hasText: 'Evidence library' })).toContainText(message);
+    await observe(page, 'original');
+  }
 }
 
 async function recoverWorkbench(page: Page) {
@@ -625,7 +681,7 @@ export async function exerciseRecovery(page: Page, surface: Surface, primary: bo
   else if (surface === 'restore') await restore(page, primary);
   else if (surface === 'checkpoint') await checkpoint(page, primary);
   else if (surface === 'storage') await storage(page, primary);
-  else if (surface === 'diagnostic' && primary) await diagnostics(page);
+  else if (surface === 'diagnostic') await (primary ? diagnostics(page) : changedHealth(page));
   else if (surface === 'database' && !primary) {
     await database(page);
     await withdrawnDatabase(page);

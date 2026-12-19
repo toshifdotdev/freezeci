@@ -193,6 +193,7 @@ function Stream({
   bookmarks: string[];
   mark: (id: string) => void;
 }) {
+  const [filters, expandFilters] = useState(false);
   const [search, find] = useState(''),
     [service, filter] = useState(''),
     [only, pin] = useState(false);
@@ -321,49 +322,59 @@ function Stream({
           autoComplete="off"
           spellCheck={false}
         />
-        <select
-          aria-label="Event service"
-          value={service}
-          onChange={(e) => filter(e.currentTarget.value)}
+        <button
+          type="button"
+          className="log-options"
+          aria-expanded={filters}
+          onClick={() => expandFilters(!filters)}
         >
-          <option value="">All services</option>
-          {services.map((s) => (
-            <option value={s} key={s}>
-              {s}
-            </option>
-          ))}
-        </select>
-        <button type="button" aria-pressed={only} onClick={() => pin(!only)}>
-          Bookmarks
+          Filters{service || only || since || through ? ' · on' : ''}
         </button>
-        <details>
-          <summary>Time · UTC</summary>
-          <label>
-            From{' '}
-            <input
-              type="time"
-              step="1"
-              value={since}
-              onChange={(e) => start(e.currentTarget.value)}
-            />
-          </label>
-          <label>
-            Through{' '}
-            <input
-              type="time"
-              step="1"
-              value={through}
-              onChange={(e) => end(e.currentTarget.value)}
-            />
-          </label>
-        </details>
+        <div className="log-options-list" data-open={filters}>
+          <select
+            aria-label="Event service"
+            value={service}
+            onChange={(e) => filter(e.currentTarget.value)}
+          >
+            <option value="">All services</option>
+            {services.map((s) => (
+              <option value={s} key={s}>
+                {s}
+              </option>
+            ))}
+          </select>
+          <button type="button" aria-pressed={only} onClick={() => pin(!only)}>
+            Bookmarks
+          </button>
+          <details>
+            <summary>Time · UTC</summary>
+            <label>
+              From{' '}
+              <input
+                type="time"
+                step="1"
+                value={since}
+                onChange={(e) => start(e.currentTarget.value)}
+              />
+            </label>
+            <label>
+              Through{' '}
+              <input
+                type="time"
+                step="1"
+                value={through}
+                onChange={(e) => end(e.currentTarget.value)}
+              />
+            </label>
+          </details>
+        </div>
         {current && (
           <button className="log-jump" type="button" onClick={() => eventHeading.current?.focus()}>
             Event {matches.indexOf(current) + 1} details ↓
           </button>
         )}
         <span role="status">
-          {matches.length} of {entries.length} events shown
+          {matches.length} of {entries.length} {entries.length === 1 ? 'event' : 'events'} shown
         </span>
       </div>
       {live && (

@@ -21,7 +21,7 @@ function time(at: number) {
   const value = new Date(at).toISOString();
   return (
     <time dateTime={value}>
-      {value.slice(0, 10)} · {value.slice(11, 19)} UTC
+      {value.slice(0, 10)} <span className="run-clock">{value.slice(11, 19)} UTC</span>
     </time>
   );
 }
@@ -44,6 +44,7 @@ export function Runner({
   open: (operation?: string) => void;
 }) {
   const [tab, choose] = useState<'Setup' | 'Monitor' | 'History' | 'Compare'>('Setup');
+  const summary = useRef<HTMLHeadingElement>(null);
   const [seed, pick] = useState<keyof typeof labels>('captured');
   const restriction = !copy
     ? 'Choose a full working copy from the list above.'
@@ -84,7 +85,12 @@ export function Runner({
       {tab === 'Setup' ? (
         <div className="run-split">
           <div>
-            <h2>Test selection</h2>
+            <div className="run-selection">
+              <h2>Test selection</h2>
+              <button type="button" className="jump" onClick={() => summary.current?.focus()}>
+                Jump to summary ↓
+              </button>
+            </div>
             <div className="run-case">
               <Glyph name="receipt" />
               <strong>{attempt.test}</strong>
@@ -156,7 +162,9 @@ export function Runner({
             </details>
           </div>
           <aside>
-            <h2>What will run</h2>
+            <h2 ref={summary} tabIndex={-1}>
+              What will run
+            </h2>
             <ol className="run-path">
               <li>
                 Application<strong>{build}</strong>
@@ -231,11 +239,8 @@ export function Runner({
         <>
           <h2>{tab === 'History' ? 'Run history' : 'Compare local runs'}</h2>
           <p>
-            Parent · Attempt {attempt.retry + 1} · {attempt.status} · {time(attempt.created)}
-          </p>
-          <p>
-            Approve access in the terminal, then open the receipt once to see up to 20 runs and
-            their linked findings for this copy.{' '}
+            Approve in the terminal, then open the receipt once for up to 20 runs and linked
+            findings.{' '}
             {tab === 'Compare'
               ? 'Choose two runs to compare inputs and outcomes.'
               : 'Opening history does not run tests.'}
@@ -247,6 +252,10 @@ export function Runner({
           >
             Review history access
           </Button>
+          <p className="run-parent">
+            Parent · Attempt {attempt.retry + 1} · {attempt.status} <br />
+            {time(attempt.created)}
+          </p>
         </>
       )}
     </section>
