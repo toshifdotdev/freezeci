@@ -14,6 +14,13 @@ export const roles = {
   log: 'Log',
   screenshot: 'Screenshot',
 };
+const componentIcons = {
+  image: 'environments',
+  database: 'storage',
+  trace: 'diagnostics',
+  log: 'workbench',
+  screenshot: 'rail',
+} as const;
 export const states = {
   present: 'Present',
   missing: 'Missing',
@@ -311,6 +318,9 @@ export function Inspector({
           return (
             <button key={id} type="button" aria-pressed={source === id} onClick={() => choose(id)}>
               <span>
+                <Glyph
+                  name={el ? componentIcons[el.role] : id === 'assertion' ? 'activity' : 'receipt'}
+                />
                 {name}
                 {el && items.filter((entry) => entry.role === el.role).length > 1
                   ? ' ' +
@@ -461,7 +471,8 @@ export function Inspector({
               </div>
               {source === 'assertion' && (
                 <p className="reader-limit">
-                  Only the test outcome was saved. Assertion values were not retained.
+                  The capture records the assertion result as <strong>{record.assertion}</strong>.{' '}
+                  Assertion values were not retained.
                 </p>
               )}
               <div className="reader-tabs" role="group" aria-label="Preview format">

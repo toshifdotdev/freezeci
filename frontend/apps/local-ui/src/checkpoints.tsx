@@ -240,6 +240,12 @@ function Review({
           <dt>{reset ? 'Replace' : 'Source'}</dt>
           <dd>{snapshot ? code(snapshot) : copy && source(copy)}</dd>
         </div>
+        {action === 'checkpoint verify' && copy && (
+          <div>
+            <dt>Unchanged by verification</dt>
+            <dd>{source(copy)}</dd>
+          </div>
+        )}
         {other && (
           <div>
             <dt>Compare with</dt>
@@ -478,12 +484,17 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
           </Button>
           <Button
             className="quiet-action reset-copy"
+            aria-describedby="reset-destination"
             isDisabled={blocked}
             data-review="reset-original"
             onPress={() => start('env reset', true)}
           >
             Reset to original
           </Button>
+          <p id="reset-destination">
+            Reset replaces Copy {String(running.number).padStart(2, '0')} with the original capture
+            after terminal approval.
+          </p>
         </div>
       ) : (
         <p>Select a running copy without pending recovery to save, duplicate or reset.</p>
@@ -539,10 +550,11 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
               </div>
               {copy && (copy.revision !== item.revision || copy.generation !== item.generation) && (
                 <p>
-                  The saved generation and revision describe the source when recorded. They differ
-                  from the current copy.
+                  Saved at generation {item.generation}, revision {item.revision}. Current ·{' '}
+                  {source(copy)}.
                 </p>
               )}
+              <p>{labels['checkpoint verify'][1]}</p>
               <div className="checkpoint-columns">
                 <dl className="copy-facts">
                   <div>

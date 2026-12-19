@@ -282,7 +282,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
     <div className="welcome" data-builder={editing}>
       <div className="record-line">
         <span className="setup-count">
-          {entry ? 'Step 3 of 3' : 'Step 2 of 3'} ·{' '}
+          <span>Step {entry ? '3' : '2'} of 3</span>{' '}
           {editing ? 'Configure' : entry ? 'Review' : 'Choose a source'}
         </span>
         <ol aria-label="Setup steps">
@@ -290,8 +290,12 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
             <Glyph name="check" />
             Pair this tab
           </li>
-          <li aria-current={!entry ? 'step' : undefined}>2 · Choose a source</li>
-          <li aria-current={entry ? 'step' : undefined}>3 · {editing ? 'Configure' : 'Review'}</li>
+          <li aria-current={!entry ? 'step' : undefined}>
+            <span>2</span> Choose a source
+          </li>
+          <li aria-current={entry ? 'step' : undefined}>
+            <span>3</span> {editing ? 'Configure' : 'Review'}
+          </li>
         </ol>
         <button
           type="button"

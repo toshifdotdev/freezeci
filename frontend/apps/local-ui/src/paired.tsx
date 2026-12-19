@@ -1307,6 +1307,12 @@ export function Paired() {
               </svg>
               This machine
             </span>
+            {view?.reason === 'setup' && (
+              <span className="setup-paired">
+                <Glyph name="check" />
+                Paired tab
+              </span>
+            )}
             {!hasSession && (
               <span>
                 <LockMark />

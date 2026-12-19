@@ -72,6 +72,10 @@ function saved(item: Item) {
   return item.saved === null ? 'Unknown' : `${item.saved} saved`;
 }
 
+function evidence(item: Item) {
+  return item.availability === 'unavailable' ? 'Unavailable' : saved(item);
+}
+
 function stamp(value: number) {
   const iso = new Date(value).toISOString();
   return <time dateTime={iso}>{iso.replace('T', ' ').split('.')[0]} UTC</time>;
@@ -189,7 +193,10 @@ export function Attempts({
                         )}
                         <code>Run {item.run ?? 'unknown'}</code>
                         <span className="attempt-compact">
-                          PR {item.pullRequest ?? 'unknown'} · {stamp(item.created)}
+                          PR {item.pullRequest ?? 'unknown'} ·{' '}
+                          <code>{item.revision?.slice(0, 8) ?? 'Unknown commit'}</code>
+                          {' · '}Evidence {evidence(item)}
+                          {stamp(item.created)}
                         </span>
                       </span>
                       <span className="attempt-pr">
@@ -206,7 +213,7 @@ export function Attempts({
                       </span>
                       <span className="attempt-evidence">
                         <span className="attempt-label">Evidence </span>
-                        {item.availability === 'unavailable' ? 'Unavailable' : saved(item)}
+                        {evidence(item)}
                       </span>
                       <span className="attempt-time">
                         <span className="attempt-label">Created </span>

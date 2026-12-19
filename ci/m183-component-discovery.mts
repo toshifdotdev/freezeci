@@ -84,6 +84,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('← Choose a source').click();
       await expect(result).toHaveCount(0);
       await expect(page.locator('.source-option')).toHaveCount(3);
+      await expect(page.locator('.session-scope span').first()).toBeVisible();
       const adoption = page.locator('.welcome .exchange-panel');
       const header = adoption.locator('summary');
       await header.press('Enter');
@@ -118,6 +119,14 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
         await expect(area.locator('.attempt-current').first()).toContainText('Passed');
         await button('Remove Outcome filter').click();
       } else {
+        await page.setViewportSize({ width: 768, height: 960 });
+        const compact = area.locator('.attempt-row .attempt-compact').first();
+        await expect(compact).toBeVisible();
+        await expect(compact.locator('code')).toHaveText(/^[a-f0-9]{8}$/);
+        await expect(compact).toContainText(/Evidence \d+ saved/);
+        await page.setViewportSize({ width: 320, height: 640 });
+        await expect(button('Refresh history').locator('span')).toBeVisible();
+        await page.setViewportSize({ width: 390, height: 844 });
         const term = page.getByRole('searchbox', { name: 'Search investigations' });
         await term.fill('no-such-build');
         await term.press('Enter');
@@ -135,6 +144,11 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await tab.press('Home');
       await expect(tab).toHaveText('Overview');
       await expect(tab).toBeFocused();
+      if (!primary) {
+        await page.setViewportSize({ width: 320, height: 640 });
+        await expect(page.getByRole('tab', { name: 'Findings' })).toBeInViewport({ ratio: 0.98 });
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
       await expect(page.locator('.assertion [data-result="failed"]')).toContainText('Failed');
       await button('Bookmark event').click();
       await expect(page.locator('.source-marks summary')).toContainText('Bookmarks · 1');
@@ -168,6 +182,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const inspector = page.locator('.inspector');
       if (primary) await button('Fields').click();
       const status = inspector.locator('[data-observed="failed"]');
+      await expect(inspector.locator('.reader-limit strong')).toHaveText('mismatch');
       await expect(status).toContainText('failed');
       if (primary) await status.click();
       await button('JSON').click();
@@ -189,6 +204,10 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const full = 'New app and database copy';
       const database = 'New database copy';
       await expect(route).toContainText(primary ? database : full);
+      await expect(route).toContainText('Plaintext volume');
+      await expect(page.locator('.restore-modes label:has(:checked)')).toContainText(
+        primary ? '512 MiB peak' : '1 GiB peak',
+      );
       await page
         .getByRole('radio', { name: primary ? /App \+ database/ : /Database only/ })
         .check();
@@ -204,6 +223,15 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
     case 'config': {
       if (primary) await button('Builder').click();
       const nav = page.getByRole('navigation', { name: 'Configuration settings' });
+      if (!primary) {
+        await expect(page.locator('.policy-grid .host-warning')).toContainText(
+          'Image identity is unverified',
+        );
+        await page.setViewportSize({ width: 320, height: 640 });
+        await expect(nav.getByRole('button')).toHaveCount(10);
+        expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await page.setViewportSize({ width: 390, height: 844 });
+      }
       await nav.getByRole('button', { name: 'Storage' }).click();
       const days = page.getByRole('spinbutton', { name: /Unpinned review age/ });
       await days.fill(primary ? '8' : '0');
@@ -279,6 +307,9 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
         await expect(request).toBeEnabled();
       } else {
         await button('Back to checkpoints').click();
+        await expect(button('Reset to original')).toHaveAccessibleDescription(
+          /Reset replaces Copy 01 with the original capture/,
+        );
         await button('Reset to original').click();
         const discard = page.getByRole('radio', { name: /Discard uncheckpointed/ });
         await discard.check();

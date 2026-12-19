@@ -364,6 +364,11 @@ export function Configuration({
               )}
               {section === 'Application' && (
                 <>
+                  <p className="host-warning">
+                    <Glyph name="warning" />
+                    Image identity is unverified. Check the application image on the host before
+                    running a capture.
+                  </p>
                   <dl className="service-profile">
                     <div>
                       <dt>Project</dt>
@@ -382,10 +387,6 @@ export function Configuration({
                       <dd>{entry.policy?.mocks ?? 0}</dd>
                     </div>
                   </dl>
-                  <p>
-                    Image identity is unverified. Check the application image on the host before
-                    running a capture.
-                  </p>
                 </>
               )}
               {section === 'Testing' && (
@@ -526,7 +527,7 @@ export function Configuration({
               <dd>{draft.ci === 'disabled' ? 'Off' : 'Unexpected failures'}</dd>
             </div>
           </dl>
-          <h3>Review eligibility</h3>
+          <h3>Review unpinned captures after</h3>
           <p className="policy-days">
             {draft.days === base.days ? (
               <>
@@ -539,6 +540,7 @@ export function Configuration({
               </>
             )}
           </p>
+          <p>Nothing is deleted automatically.</p>
           {!valid && (
             <p role="status">
               Check the public alias in General and limits in Storage and Advanced.

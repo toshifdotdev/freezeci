@@ -315,6 +315,7 @@ function AttemptSheet({
   return (
     <section>
       <h2>Recorded attempts</h2>
+      <p>Assertion results come from the capture. The compared values were not retained.</p>
       {checking && <p role="status">Checking the related attempt…</p>}
       <table className="attempt-sheet" aria-label="Recorded outcomes">
         <thead>
@@ -436,7 +437,9 @@ function RestoreReview({
                 <span>
                   App + database
                   <small>
-                    {image ? 'Run the saved app with PostgreSQL' : 'App image unavailable'}
+                    {image
+                      ? 'Run the saved app with PostgreSQL · 1 GiB peak'
+                      : 'App image unavailable'}
                   </small>
                 </span>
               </label>
@@ -450,7 +453,7 @@ function RestoreReview({
                   onChange={() => choose('database-only')}
                 />
                 <span>
-                  Database only<small>PostgreSQL without the app</small>
+                  Database only<small>PostgreSQL without the app · 512 MiB peak</small>
                 </span>
               </label>
             </div>
@@ -478,7 +481,9 @@ function RestoreReview({
                   : mode === 'database-only'
                     ? 'New database copy'
                     : 'New local copy'}
-                <small>Separate plaintext volume · Kept until removed</small>
+                <small>
+                  <strong>Plaintext volume</strong> · Kept until removed
+                </small>
               </div>
             </li>
           </ol>
@@ -517,7 +522,10 @@ function RestoreReview({
         </div>
       </div>
       <div className="restore-footer">
-        <p>Compare the reference in your terminal. Only submit after approval.</p>
+        <p>
+          Request approval first. When a reference appears, match it in the paired terminal before
+          submitting.
+        </p>
         <Button
           className="action"
           isDisabled={!ready}
@@ -1071,7 +1079,7 @@ export function Investigation({
             aria-pressed={focus}
             onClick={() => toggle(!focus)}
           >
-            {focus ? 'Exit focus' : 'Focus'}
+            {focus ? 'Exit focus' : 'Focus on outcome'}
           </button>
         )}
       </div>
@@ -1267,7 +1275,7 @@ export function Investigation({
                   {record.status !== record.expected
                     ? 'The recorded status differs from the expected status.'
                     : 'Status from the signed manifest.'}{' '}
-                  Assertion values were not recorded.
+                  Recorded assertion result: {record.assertion}. Assertion values were not recorded.
                 </p>
                 <Events record={record} selected={selected} pick={pick} />
                 <button
