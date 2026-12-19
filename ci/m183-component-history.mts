@@ -23,7 +23,7 @@ async function inspectUnlinked(page: Page, partial: boolean) {
   await area.getByRole('tab', { name: 'Attempts' }).press('Enter');
   await expect(area).toContainText('No unique signed comparison');
   const sheet = area.getByRole('table', { name: 'Recorded outcomes' });
-  await expect(sheet.getByRole('columnheader')).toHaveText(['Observation', 'Original · Failed']);
+  await expect(sheet.getByRole('columnheader')).toHaveText(['Field', 'Original · Failed']);
   await expect(outcomes(sheet, 'Capture')).toHaveText(partial ? 'partial' : 'complete');
   await button(sheet, 'Inspect evidence').press('Enter');
   const inspector = area.locator('.inspector');
@@ -132,7 +132,7 @@ async function compareAttempts(page: Page) {
   const sheet = area.getByRole('table', { name: 'Recorded outcomes' });
   await button(area, 'Attempts').press('Enter');
   await expect(sheet.getByRole('columnheader')).toHaveText([
-    'Observation',
+    'Field',
     'Original · Failed',
     'Retry 1 · Passed',
   ]);

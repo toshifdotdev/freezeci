@@ -530,8 +530,15 @@ export function Investigations({
                 </button>
               </>
             )}
-            <button type="button" className="jump" onClick={() => search(query)}>
-              Refresh history
+            <button
+              type="button"
+              className="jump refresh-history"
+              aria-label="Refresh history"
+              title="Refresh history"
+              onClick={() => search(query)}
+            >
+              <Glyph name="reconcile" />
+              <span>Refresh history</span>
             </button>
           </div>
         </div>

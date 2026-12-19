@@ -161,12 +161,14 @@ async function checkpoint(page: Page, primary: boolean) {
   await expect(review).toContainText('Verification receipt only');
   await expect(send).toBeEnabled();
   await cancel.press('Enter');
+  await expect(button(list, 'Verify checkpoint')).toBeFocused();
   await button(list, primary ? 'Review branch' : 'Restore as new copy').press('Enter');
   await expect(review).toContainText('New working copy · Generation 1');
   await expect(review.getByRole('heading', { level: 2 })).toHaveText(
     primary ? 'Branch from checkpoint' : 'Restore as new copy',
   );
   await cancel.press('Enter');
+  await expect(button(list, primary ? 'Review branch' : 'Restore as new copy')).toBeFocused();
   // Acknowledging the old deletion must not consent to a new request.
   await button(list, 'Review deletion').press('Enter');
   const consent = review.getByRole('checkbox');
@@ -510,6 +512,8 @@ async function changedEvidence(page: Page, primary: boolean, reader: boolean) {
     await expect(outcome).toHaveText(['Passed', 'Failed']);
     await expect(page).toHaveURL(/\/investigation\/$/);
     await expect(tab('Overview')).toHaveAttribute('aria-selected', 'true');
+    await expect(tab('Overview')).toBeFocused();
+    await expect(tab('Overview')).toBeInViewport({ ratio: 0.98 });
     await expect(area.locator('.source-marks')).toHaveCount(0);
   }
   if (reader) {

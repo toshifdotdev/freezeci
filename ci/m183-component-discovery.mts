@@ -218,6 +218,9 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('Keep editing').click();
       await button('Builder').click();
       await expect(days).toHaveValue('3');
+      const storage = nav.getByRole('button', { name: 'Storage' });
+      await expect(storage).toHaveAttribute('aria-current', 'true');
+      await expect(storage).toBeInViewport({ ratio: 0.98 });
       const studio = page.locator('.policy-studio');
       const aside = studio.locator('aside');
       await nav.getByRole('button', { name: 'Privacy' }).click();

@@ -380,13 +380,17 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
   const [peer, compare] = useState<string>();
   const other = items.find((row) => row.handle === peer && row.handle !== selected);
   const [tree, expand] = useState(false);
-  const origin = useRef<HTMLButtonElement | null>(null);
+  const origin = useRef<Action | 'reset-original' | null>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const returning = useRef(false);
   useLayoutEffect(() => {
     if (!review) {
-      if (returning.current && origin.current?.isConnected) origin.current.focus();
-      else title.current?.focus();
+      const trigger =
+        origin.current &&
+        title.current
+          ?.closest('section')
+          ?.querySelector<HTMLButtonElement>(`button[data-review="${origin.current}"]:enabled`);
+      origin.current = null;
+      (trigger || title.current)?.focus();
     }
   }, [review]);
   const running = copy?.phase === 'running' && copy.recovery === 'none' ? copy : undefined;
@@ -406,9 +410,6 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
   }, [stale]);
   function start(action: Action, original = false) {
     if (blocked || performance.now() >= expires) return;
-    origin.current =
-      document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
-    returning.current = true;
     const fromCopy = action === 'checkpoint create' || action === 'env duplicate';
     const needsCopy = fromCopy || action === 'env reset';
     const fromCheckpoint = !original && !fromCopy;
@@ -436,7 +437,11 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
         expires={expires}
         blocked={blocked}
         request={request}
-        close={() => open(undefined)}
+        close={() => {
+          origin.current =
+            review.action === 'env reset' && !review.checkpoint ? 'reset-original' : review.action;
+          open(undefined);
+        }}
       />
     );
   return (
@@ -458,6 +463,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
           <Button
             className="quiet-action"
             isDisabled={blocked}
+            data-review="checkpoint create"
             onPress={() => start('checkpoint create')}
           >
             Save checkpoint
@@ -465,6 +471,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
           <Button
             className="quiet-action"
             isDisabled={blocked}
+            data-review="env duplicate"
             onPress={() => start('env duplicate')}
           >
             Duplicate copy
@@ -472,6 +479,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
           <Button
             className="quiet-action reset-copy"
             isDisabled={blocked}
+            data-review="reset-original"
             onPress={() => start('env reset', true)}
           >
             Reset to original
@@ -517,8 +525,24 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   <Glyph name="receipt" />
                   {item.label}
                 </h3>
-                <span>Recorded · Verification on request</span>
+                <div className="action-rail">
+                  <span>Recorded</span>
+                  <Button
+                    className="quiet-action"
+                    isDisabled={blocked}
+                    data-review="checkpoint verify"
+                    onPress={() => start('checkpoint verify')}
+                  >
+                    Verify checkpoint
+                  </Button>
+                </div>
               </div>
+              {copy && (copy.revision !== item.revision || copy.generation !== item.generation) && (
+                <p>
+                  The saved generation and revision describe the source when recorded. They differ
+                  from the current copy.
+                </p>
+              )}
               <div className="checkpoint-columns">
                 <dl className="copy-facts">
                   <div>
@@ -609,6 +633,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   <Button
                     className="quiet-action"
                     isDisabled={!other || blocked}
+                    data-review="checkpoint compare"
                     onPress={() => start('checkpoint compare')}
                   >
                     Review comparison
@@ -625,13 +650,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                 <Button
                   className="quiet-action"
                   isDisabled={blocked}
-                  onPress={() => start('checkpoint verify')}
-                >
-                  Verify checkpoint
-                </Button>
-                <Button
-                  className="quiet-action"
-                  isDisabled={blocked}
+                  data-review="checkpoint branch"
                   onPress={() => start('checkpoint branch')}
                 >
                   Review branch
@@ -639,6 +658,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                 <Button
                   className="quiet-action"
                   isDisabled={blocked}
+                  data-review="checkpoint restore"
                   onPress={() => start('checkpoint restore')}
                 >
                   Restore as new copy
@@ -647,6 +667,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   <Button
                     className="quiet-action"
                     isDisabled={blocked}
+                    data-review="env reset"
                     onPress={() => start('env reset')}
                   >
                     Reset selected copy
@@ -655,6 +676,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                 <Button
                   className="quiet-action"
                   isDisabled={blocked || item.dependents > 0}
+                  data-review="checkpoint remove"
                   onPress={() => start('checkpoint remove')}
                 >
                   Review deletion

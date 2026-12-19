@@ -71,9 +71,12 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
           </Item>
         )}
         <Item label="Runtime isolation" source="Host">
-          Unverified
+          <span className="host-warning">
+            <Glyph name="warning" /> Unverified
+          </span>
         </Item>
       </dl>
+      <p>Check isolation on the host before running a capture.</p>
       <h2>Data and privacy</h2>
       <p>
         Static inspection only. No tests, service connections or writes. Raw configuration and
@@ -278,6 +281,10 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
   return (
     <div className="welcome" data-builder={editing}>
       <div className="record-line">
+        <span className="setup-count">
+          {entry ? 'Step 3 of 3' : 'Step 2 of 3'} ·{' '}
+          {editing ? 'Configure' : entry ? 'Review' : 'Choose a source'}
+        </span>
         <ol aria-label="Setup steps">
           <li>
             <Glyph name="check" />

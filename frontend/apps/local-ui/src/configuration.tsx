@@ -180,6 +180,7 @@ export function Configuration({
   const [stale, block] = useState(false);
   const current = useRef(true);
   const heading = useRef<HTMLHeadingElement>(null);
+  const activeSection = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     current.current = true;
     return () => {
@@ -187,6 +188,7 @@ export function Configuration({
     };
   }, []);
   useLayoutEffect(() => {
+    activeSection.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     heading.current?.focus();
   }, [tab, section]);
   const dirty =
@@ -301,6 +303,7 @@ export function Configuration({
               <button
                 type="button"
                 key={name}
+                ref={section === name ? activeSection : undefined}
                 aria-current={section === name ? 'true' : undefined}
                 onClick={() => choose(name)}
               >
@@ -361,10 +364,27 @@ export function Configuration({
               )}
               {section === 'Application' && (
                 <>
-                  <p>Service · {entry.application}</p>
+                  <dl className="service-profile">
+                    <div>
+                      <dt>Project</dt>
+                      <dd>{entry.name}</dd>
+                    </div>
+                    <div>
+                      <dt>Service</dt>
+                      <dd>{entry.application}</dd>
+                    </div>
+                    <div>
+                      <dt>Outbound traffic</dt>
+                      <dd>Denied by policy</dd>
+                    </div>
+                    <div>
+                      <dt>Mock declarations</dt>
+                      <dd>{entry.policy?.mocks ?? 0}</dd>
+                    </div>
+                  </dl>
                   <p>
-                    Outbound traffic denied. {entry.policy?.mocks ?? 0} mock declarations. Image
-                    identity needs separate verification.
+                    Image identity is unverified. Check the application image on the host before
+                    running a capture.
                   </p>
                 </>
               )}
@@ -526,7 +546,7 @@ export function Configuration({
           )}
           {tab !== 'Review' && (
             <Button
-              className="action"
+              className={dirty ? 'action' : 'quiet-action'}
               isDisabled={!valid || pending || stale}
               onPress={() => void preview()}
             >

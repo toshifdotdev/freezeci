@@ -319,7 +319,7 @@ function AttemptSheet({
       <table className="attempt-sheet" aria-label="Recorded outcomes">
         <thead>
           <tr>
-            <th scope="col">Observation</th>
+            <th scope="col">Field</th>
             {attempts.map(({ record: r }) => (
               <th scope="col" key={r.attempt}>
                 {mark(r.status, r.retry)}
@@ -422,6 +422,7 @@ function RestoreReview({
         <div>
           <fieldset>
             <legend>What to restore</legend>
+            {database && <p>Choose a mode to review disk space before terminal approval.</p>}
             <div className="restore-modes">
               <label>
                 <input
@@ -1174,7 +1175,7 @@ export function Investigation({
               onClick={() => {
                 choose(0);
                 point('detectedAt');
-                select('Overview');
+                change('Overview');
                 retry(version + 1);
               }}
             >
