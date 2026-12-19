@@ -359,6 +359,37 @@ function repairChain(s: Session, scope: ReceiptScope, latest: Scoped) {
     current = prior;
   }
 }
+function terminalMatches(row: Scoped, result: Response) {
+  const last = row.events.at(-1);
+  return (
+    last?.terminal === true &&
+    last.stage === 'finished' &&
+    last.sequence === row.events.length &&
+    last.operation === row.id &&
+    last.stream === row.id &&
+    result.requestId === row.id &&
+    canonical(last.result) === canonical(result)
+  );
+}
+function completedRepair(row: Scoped) {
+  const result = row.result;
+  return (
+    row.dispatch.phase === 'settled' &&
+    result?.ok === true &&
+    result.command === row.command &&
+    result.status === 'complete' &&
+    result.exit === 0 &&
+    terminalMatches(row, result)
+  );
+}
+function confirms(row: Scoped, subject: string) {
+  return (
+    row.command === 'operation reconcile' &&
+    row.dispatch.action === 'reconcile' &&
+    row.dispatch.subject === subject &&
+    completedRepair(row)
+  );
+}
 function disposition(s: Session, r: Scoped, consistent = () => witness(s, r.owner)) {
   const t = r.dispatch;
   if (t.action === 'exchange export' && (t.phase === 'started' || exportHold(s, r))) {
@@ -474,24 +505,10 @@ function disposition(s: Session, r: Scoped, consistent = () => witness(s, r.owne
         const confirmation = byId(s, scope, d.resolution.operation);
         if (
           d.resolution.state !== (w.phase === 'stopped' ? 'restored' : 'removed') ||
-          confirmation.dispatch.action !== 'reconcile' ||
-          confirmation.dispatch.subject !== repair.id ||
-          confirmation.dispatch.phase !== 'settled' ||
-          confirmation.result?.requestId !== confirmation.id ||
-          !confirmation.result.ok ||
-          confirmation.result.status !== 'complete' ||
-          confirmation.result.exit !== 0
+          !confirms(confirmation, repair.id)
         )
           return null;
-      } else if (
-        !repair.result?.ok ||
-        repair.result.status !== 'complete' ||
-        repair.result.exit !== 0 ||
-        repair.result.requestId !== repair.id ||
-        !repair.events.at(-1)?.terminal ||
-        canonical(repair.events.at(-1)?.result) !== canonical(repair.result)
-      )
-        return null;
+      } else if (!completedRepair(repair)) return null;
       if (w.phase === 'stopped' && w.sealed && !w.deleting) return 'restored';
       return w.phase === 'removed' && w.volumeCleared ? 'removed' : null;
     }
@@ -551,16 +568,7 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
   const t = r.dispatch;
   const answer = r.result;
   const last = r.events.at(-1);
-  if (
-    answer &&
-    (!last?.terminal ||
-      last.sequence !== r.events.length ||
-      last.operation !== r.id ||
-      last.stream !== r.id ||
-      canonical(last.result) !== canonical(answer) ||
-      answer.requestId !== r.id)
-  )
-    fail('untrusted');
+  if (answer && !terminalMatches(r, answer)) fail('untrusted');
   const dest = t.destination;
   const work = dest && s.state.work.get(dest.copy);
   const importing =
@@ -616,16 +624,7 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
       { owner: r.owner, actor: t.actor, scope: t.scope },
       t.resolution.operation,
     );
-    if (
-      recovery.dispatch.action !== 'reconcile' ||
-      recovery.dispatch.subject !== r.id ||
-      recovery.dispatch.phase !== 'settled' ||
-      !recovery.result?.ok ||
-      recovery.result.exit !== 0 ||
-      recovery.result.status !== 'complete' ||
-      recovery.result.requestId !== t.resolution.operation
-    )
-      fail('untrusted');
+    if (!confirms(recovery, r.id)) fail('untrusted');
     if (t.resolution.state === 'export') {
       const closed = t.resolution.closed;
       if (
@@ -635,9 +634,6 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
         t.phase !== 'settled' ||
         !answer ||
         answer.ok ||
-        recovery.command !== 'operation reconcile' ||
-        !recovery.events.at(-1)?.terminal ||
-        canonical(recovery.events.at(-1)?.result) !== canonical(recovery.result) ||
         s.state.settled.get(r.id) !== closed ||
         (closed !== 'aborted' && !/^[0-9a-f]{64}$/.test(closed))
       )
@@ -666,7 +662,7 @@ function expose(s: Session, r: Scoped, consistent = () => witness(s, r.owner)): 
             : retained
               ? 'reconciled-retained'
               : 'reconciled-removed',
-      receipt: { id: recovery.id, exit: recovery.result.exit, result: 'complete', reason: 'none' },
+      receipt: { id: recovery.id, exit: 0, result: 'complete', reason: 'none' },
     };
   }
   if (
@@ -2409,6 +2405,13 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
     const instant = Date.now();
     const table = pick.project === 'checkout' ? ('orders' as const) : ('inventory' as const);
     const selection = i.facts;
+    const factsRead = selection
+      ? ({
+          command: 'db rows',
+          target: selection.copy,
+          query: { table, limit: 1, direction: 'asc' },
+        } as const)
+      : null;
     const changeRequest = study
       ? await snapshot((s) => {
           const scope = current(s);
@@ -2416,8 +2419,8 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
           return labRequest(s, scope, i);
         })
       : undefined;
-    if (mode || control || disclosure) await snapshot((s) => subjectAt(s, current(s), i));
-    if (selection) await snapshot((s) => reviewCopy(s, current(s), selection));
+    if (mode || control || disclosure || selection)
+      await snapshot((s) => subjectAt(s, current(s), i));
     const p: Envelope | null =
       mode || control || changeRequest || disclosure
         ? await proposeChange(
@@ -2440,21 +2443,17 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
           })
         : i.action === 'pin'
           ? await proposeChange(o, { command: 'pin', target: pick.capture }, operation)
-          : selection
-            ? await proposeChange(
-                o,
-                {
-                  command: 'db rows',
-                  target: selection.copy,
-                  query: { table, limit: 1, direction: 'asc' },
-                },
-                operation,
-              )
+          : factsRead
+            ? await proposeChange(o, structuredClone(factsRead), operation)
             : null;
     const { a, subject, change, historySeal, contrastIds, repairOf } = await snapshot((s) => {
       const a = current(s);
       if (p) {
         validate(s, p);
+        // A valid signature alone does not bind a proposal to this tab's request.
+        if (p.id !== operation) fail('denied');
+        if (i.action === 'pin' && (p.action.command !== 'pin' || p.action.target !== pick.capture))
+          fail('denied');
         if (
           disclosure &&
           (canonical(p.action) !== canonical(disclosure) ||
@@ -2494,6 +2493,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
           (p.action.command !== 'restore' ||
             p.action.mode !== mode ||
             p.action.target !== pick.capture ||
+            p.action.idleMinutes !== 0 ||
             p.details.copy !== p.scope ||
             p.details.generation !== 1 ||
             p.details.capture !== pick.capture ||
@@ -2507,7 +2507,7 @@ export async function openDispatch(store: Store, selection: Selection, outcome: 
           fail('denied');
         if (
           selection &&
-          (p.action.command !== 'db rows' ||
+          (canonical(p.action) !== canonical(factsRead) ||
             p.details.capture !== a.owner.target ||
             p.scope !== selection.copy)
         )

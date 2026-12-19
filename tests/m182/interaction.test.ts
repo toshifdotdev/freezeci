@@ -10,7 +10,7 @@ import {
   defaults,
   related,
 } from '../../frontend/apps/local-ui/src/query.ts';
-import { row } from './fixture.ts';
+import { appearance, row } from './fixture.ts';
 
 // Virtual time checks the complete retry schedule without asking the host to
 // extend a real lease. Real sockets, signatures and revocation run separately.
@@ -974,6 +974,88 @@ it('keeps the original receipt reachable after a rotated status check is interru
   expect(port.status.mock.calls.map((call) => call[0])).toEqual(Array(3).fill(original.operation));
   expect(port.submit).not.toHaveBeenCalled();
   ui.stop();
+});
+
+it('resolves an uncertain Appearance save only against the same live tab and never repeats it', async () => {
+  for (const result of ['matches', 'different', 'rotated'] as const) {
+    const { ui, port, caps, reset } = create();
+    const original = appearance();
+    const values = { ...original.values, theme: 'Carbon' as const };
+    port.preferences.mockResolvedValueOnce(original);
+    port.validate.mockImplementationOnce(async (_, draft) => ({
+      ...draft,
+      validation: 'a'.repeat(64),
+      changed: ['theme'],
+    }));
+    port.save.mockRejectedValueOnce(new TypeError('response lost'));
+    try {
+      await ui.pair('synthetic');
+      await expect(ui.reconcileAppearance()).rejects.toMatchObject({ status: 409 });
+      const workspace = ui.access();
+      await workspace.preferences();
+      workspace.preview(values);
+      await workspace.validate();
+      await expect(workspace.save()).rejects.toThrow(TypeError);
+      expect(ui.alive(caps.epoch)).toBe(false);
+      await expect(workspace.save()).rejects.toMatchObject({ status: 409 });
+      if (result === 'rotated') {
+        const updated = { ...caps, epoch: 'd'.repeat(64) };
+        port.epoch.mockReturnValue(updated.epoch);
+        port.renew.mockResolvedValue(updated);
+        await vi.advanceTimersByTimeAsync(1600);
+        expect(reset).toHaveBeenCalledExactlyOnceWith(
+          'The session changed. Pair again to check Appearance.',
+        );
+        expect(port.preferences).toHaveBeenCalledOnce();
+      } else {
+        const record = result === 'matches' ? { ...original, values } : original;
+        port.preferences.mockResolvedValueOnce(record);
+        expect(await ui.reconcileAppearance()).toEqual({ outcome: result, record });
+        expect(ui.alive(caps.epoch)).toBe(true);
+        expect(reset).not.toHaveBeenCalled();
+      }
+      await expect(ui.reconcileAppearance()).rejects.toMatchObject({ status: 409 });
+      expect(port.save).toHaveBeenCalledOnce();
+    } finally {
+      ui.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+
+it('limits held database sessions to reconciliation and keeps facts bound to a ready copy', async () => {
+  for (const held of [true, false]) {
+    const { ui, port, caps, plan, last } = create();
+    Object.assign(caps, { history: true, workingCopies: true, reason: held ? 'hold' : 'ready' });
+    const copy = { handle: randomUUID(), generation: 2, revision: 4 };
+    try {
+      await ui.pair('synthetic');
+      const action = held ? 'db reconcile' : 'facts';
+      port.preview.mockResolvedValueOnce({ ...plan, action });
+      if (held) {
+        await ui.plan(null, { kind: 'facts', ...copy });
+        await ui.plan(null, {
+          kind: 'mutation',
+          request: { ...copy, action: 'db edit', edit: { kind: 'update', before: 3, after: 5 } },
+        });
+        expect(port.preview).not.toHaveBeenCalled();
+        await ui.plan(null, { kind: 'mutation', request: { ...copy, action: 'db reconcile' } });
+      } else await ui.plan(null, { kind: 'facts', ...copy });
+      expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+        ...copy,
+        target: caps.target,
+        epoch: caps.epoch,
+        action,
+      });
+      expect(last().plan?.action).toBe(action);
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
 });
 
 it('allows a held session to request exact copy recovery, without opening ordinary controls', async () => {

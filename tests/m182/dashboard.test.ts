@@ -1247,6 +1247,147 @@ it('rejects a request with a stale review context before native preparation', as
   }
 });
 
+it('expires unclaimed reads, field approvals and database continuations without losing completed receipts', async () => {
+  // Only advance the disclosure clock. All five native starts still wait the real cancellation window.
+  vi.useFakeTimers({ toFake: ['performance'] });
+  const selected = { copy: randomUUID(), generation: 1, revision: 0 };
+  const handle = randomUUID();
+  const logs = await project(activity);
+  const pair = await project(activity);
+  const runs = await project(activity);
+  const field = { file: 'field.freezeci', recipient: 'age1' + 'q'.repeat(58) };
+  const pages = [
+    await project({ reviewDatabase: true, field }),
+    await project({ reviewDatabase: true, field }),
+  ];
+  const all = [logs, pair, runs, ...pages];
+  const browse = (h: typeof logs, next: boolean) =>
+    h.api.preview(h.gate, 'db query', null, 0, undefined, selected, undefined, undefined, {
+      handle,
+      query: { table: 'orders', fields: ['status'], limit: 1, filter: null, direction: 'asc' },
+      pageFrom: next ? { operation: h.request.operation, move: 'next' } : null,
+    });
+  try {
+    await logs.api.preview(logs.gate, 'app logs', null, 0, undefined, selected);
+    await pair.api.preview(pair.gate, 'checkpoint compare', null, 0, undefined, undefined, {
+      id: randomUUID(),
+      other: randomUUID(),
+    });
+    await runs.api.preview(
+      runs.gate,
+      'finding list',
+      null,
+      0,
+      undefined,
+      selected,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        action: 'finding list',
+        target: 'a'.repeat(64),
+        epoch: 'b'.repeat(64),
+        handle,
+        generation: 1,
+        revision: 0,
+      },
+    );
+    logs.start.mockImplementationOnce(async (check, _signal, _facts, _pair, send) => {
+      check();
+      send!({ at: 12, generation: 1, revision: 0, events: [] });
+    });
+    pair.start.mockImplementationOnce(async (check, _signal, _facts, send) => {
+      check();
+      send!({ tables: [], detail: null });
+    });
+    runs.start.mockImplementationOnce(
+      async (check, _signal, _facts, _pair, _events, _page, send) => {
+        check();
+        send!({
+          runs: [],
+          findings: [],
+          more: false,
+          otherFindings: false,
+          contrast: null,
+          ids: [],
+          historySeal: 'a'.repeat(64),
+        });
+      },
+    );
+    for (const h of pages) {
+      await browse(h, false);
+      h.start.mockImplementationOnce(async (check, _signal, _facts, _pair, _events, send) => {
+        check();
+        send!({
+          at: 12,
+          total: 2,
+          rows: [['pending']],
+          next: randomUUID(),
+          offer: {
+            ...field,
+            command: 'exchange report',
+            kind: 'field',
+            request: randomUUID(),
+            target: selection.capture,
+            proof: 'a'.repeat(128),
+            checkedAt: Date.now(),
+            fields: { table: 'orders', field: 'status', value: 'pending' },
+          },
+        });
+      });
+    }
+    await flush();
+    await Promise.all(all.map((h) => h.submit()));
+    const actions = [
+      'app logs',
+      'checkpoint compare',
+      'finding list',
+      'db query',
+      'db query',
+    ] as const;
+    await Promise.all(
+      all.map(async (h, i) => {
+        const id = h.request.operation;
+        const status = {
+          ...row(),
+          action: actions[i]!,
+          operation: id,
+          receipt: { id, result: 'complete' as const, reason: 'none' as const, exit: 0 },
+        };
+        vi.mocked(h.port.read).mockResolvedValue({ status, events: [] });
+        expect(await h.api.latest(id)).toEqual(status);
+        expect(h.start).toHaveBeenCalledOnce();
+      }),
+    );
+    const consumed = pages[0]!;
+    const untouched = pages[1]!;
+    const { review } = consumed.api.takePage(consumed.gate, consumed.request.operation);
+    expect(review).toMatch(/^[a-f0-9]{12}$/);
+    vi.advanceTimersByTime(60000);
+    for (const h of all) h.api.tick();
+    for (const [h, take] of [
+      [logs, logs.api.takeEvents],
+      [pair, pair.api.takeComparison],
+      [runs, runs.api.takeHistory],
+      [untouched, untouched.api.takePage],
+    ] as const)
+      expect(() => take(h.gate, h.request.operation)).toThrow(
+        expect.objectContaining({ status: 404 }),
+      );
+    expect(consumed.api.support!.take(review!)).toBeUndefined();
+    await expect(browse(consumed, true)).rejects.toMatchObject({ status: 409 });
+    for (const h of all) {
+      expect((await h.api.latest(h.request.operation)).state).toBe('complete');
+      expect(h.withdraw).not.toHaveBeenCalled();
+      expect(h.port.prepare).toHaveBeenCalledOnce();
+    }
+  } finally {
+    for (const h of all) h.control.abort();
+    await Promise.all(all.map((h) => h.api.close()));
+  }
+}, 20000);
+
 it('isolates the three disclosure channels and resolves a finding only from consumed history', async () => {
   // Use independent synthetic ports so the real cancellation windows can overlap.
   const logs = await project(activity);

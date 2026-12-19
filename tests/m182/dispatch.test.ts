@@ -2101,7 +2101,7 @@ it('refuses mismatched signed restore plans and limits preflight errors before c
       proposal.mockRejectedValueOnce(new plans.Rejection(reason));
       await expect(port.prepare(request)).rejects.toMatchObject({ reason: expected });
     }
-    for (const mismatch of ['operation', 'capture', 'mode'] as const) {
+    for (const mismatch of ['operation', 'capture', 'mode', 'idle'] as const) {
       proposal.mockImplementationOnce((o, a, id) => {
         if (a.command !== 'restore') throw Error('unexpected command');
         return propose(
@@ -2110,13 +2110,22 @@ it('refuses mismatched signed restore plans and limits preflight errors before c
             ...a,
             target: mismatch === 'capture' ? randomUUID() : a.target,
             mode: mismatch === 'mode' ? 'full' : a.mode,
+            idleMinutes: mismatch === 'idle' ? 5 : a.idleMinutes,
           },
           mismatch === 'operation' ? randomUUID() : id,
         );
       });
       await expect(port.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
     }
-    expect(check).toHaveBeenCalledTimes(3);
+    proposal.mockImplementationOnce((o, _, id) =>
+      propose(
+        o,
+        { command: 'restore', target: pick.capture, mode: 'database-only', idleMinutes: 0 },
+        id,
+      ),
+    );
+    await expect(port.prepare(pin)).rejects.toMatchObject({ reason: 'denied' });
+    expect(check).toHaveBeenCalledTimes(5);
     expect(await port.list()).toEqual([]);
     expect(await audit()).toEqual(before);
   } finally {
@@ -2193,8 +2202,10 @@ async function reconcileObserved(
   );
   const getRecord = records.get;
   let observation: object | null = null;
+  let substitute: { id: string; alter: (row: Activity) => void } | undefined;
   const snapshot = vi.spyOn(records, 'get').mockImplementation((s, id) => {
     const record = getRecord(s, id);
+    if (record?.kind === 'operation' && substitute?.id === id) substitute.alter(record);
     if (id === operation && observation)
       s.state.work.set(copy, { ...work, ...observation } as Parameters<typeof s.state.work.set>[1]);
     return record;
@@ -2280,6 +2291,62 @@ async function reconcileObserved(
     expect(decision.state).toBe('complete');
     expect(decision.operation).not.toBe(operation);
     observation = null;
+    if (scenario === 'committed' || scenario === 'removed') {
+      // The original and the confirmation are different signed rows. Even a decoded
+      // confirmation must agree with its own final event and the requested repair.
+      const substitutions: ((row: Activity) => void)[] = [
+        (r) => {
+          r.command = 'operation cancel';
+        },
+        (r) => {
+          r.dispatch!.action = 'pin';
+        },
+        (r) => {
+          r.dispatch!.subject = randomUUID();
+        },
+        (r) => {
+          r.dispatch!.phase = 'started';
+        },
+        (r) => {
+          r.result = null;
+        },
+        (r) => {
+          r.result!.command = 'pin';
+        },
+        (r) => {
+          r.result!.status = 'degraded';
+        },
+        (r) => {
+          r.result!.exit = 1;
+        },
+        (r) => {
+          r.result!.requestId = randomUUID();
+        },
+        (r) => {
+          r.events = [];
+        },
+        (r) => {
+          r.events.at(-1)!.stage = 'authorized';
+        },
+        (r) => {
+          r.events.at(-1)!.stream = randomUUID();
+        },
+        (r) => {
+          r.events.at(-1)!.operation = randomUUID();
+        },
+        (r) => {
+          r.events.at(-1)!.sequence++;
+        },
+        (r) => {
+          r.events.at(-1)!.result = null;
+        },
+      ];
+      for (const alter of substitutions) {
+        substitute = { id: decision.operation, alter };
+        await expect(read()).rejects.toMatchObject({ reason: 'untrusted' });
+      }
+      substitute = undefined;
+    }
     expect(await read()).toMatchObject({
       state: 'reconciled-' + (scenario === 'stopped' ? 'retained' : scenario),
       recoverable: false,
@@ -3297,6 +3364,20 @@ it('offers only one eligible cell without keys, filters or adjacent fields', () 
     field: 'delta',
     value: '-1',
   });
+  for (const [table, field, value] of [
+    ['orders', 'amount_cents', '1299'],
+    ['inventory', 'available', '0'],
+    ['payments', 'status', 'paid'],
+    ['reservations', 'status', 'held'],
+    ['reservations', 'qty', '3'],
+  ] as const)
+    expect(exportField({ table, fields: [field], limit: 1 }, [[value]])).toStrictEqual({
+      table,
+      field,
+      value,
+    });
+  for (const table of ['deliveries', 'inventory', 'adjustments'])
+    expect(exportField({ ...query, table }, [['pending']])).toBeNull();
   for (const field of ['id', 'delivery', 'entry', 'sku', 'marker', 'qty', 'unknown'])
     expect(exportField({ ...query, fields: [field] }, [['42']])).toBeNull();
   for (const values of [[], [['pending', '42']], [['pending'], ['paid']], [['field with spaces']]])
@@ -3319,6 +3400,9 @@ it('rejects crossed intent fields and loses access when a list is revoked during
       reviewApplication: true,
       reviewDatabase: true,
       reviewRuns: true,
+      editDatabase: true,
+      organize: true,
+      reviewRestore: true,
     },
     outcome,
   );
@@ -3334,6 +3418,10 @@ it('rejects crossed intent fields and loses access when a list is revoked during
     { ...scoped, action: 'app replace' },
     { ...scoped, action: 'app inspect', build: randomUUID() },
     { ...scoped, action: 'db query' },
+    { ...pin, action: 'facts' },
+    { ...pin, action: 'organize' },
+    { ...pin, action: 'checkpoint verify' },
+    { ...pin, action: 'env stop' },
     { ...scoped, action: 'finding record' },
     { ...scoped, action: 'rerun' },
     {
@@ -3358,6 +3446,42 @@ it('rejects crossed intent fields and loses access when a list is revoked during
     const state = await port.check();
     for (const action of intents)
       await expect(port.prepare(action)).rejects.toMatchObject({ reason: 'denied' });
+    // An activity subject or cursor is meaningful only for an operation on an existing receipt.
+    // Reject crossed fields before resolving the (well-formed but absent) copy.
+    const fresh: RequestFields[] = [
+      {
+        action: 'db query',
+        environment,
+        database: {
+          table: 'orders',
+          fields: ['status'],
+          direction: 'asc',
+          offset: 0,
+          limit: 1,
+          filter: null,
+        },
+      },
+      { action: 'db edit', environment, edit: { kind: 'update', before: 1, after: 2 } },
+      { action: 'app inspect', environment },
+      { action: 'rerun', environment, from: 'clean' },
+      { action: 'checkpoint verify', checkpoint },
+      {
+        action: 'organize',
+        change: { kind: 'add', name: 'example', revision: state.revision, attempt: pick.capture },
+      },
+      { action: 'env stop', environment },
+      { action: 'restore-full' },
+      { action: 'facts', facts: environment },
+    ];
+    for (const request of fresh) {
+      const reason = ['env stop', 'restore-full', 'facts'].includes(request.action)
+        ? 'conflict'
+        : 'denied';
+      for (const patch of [{ sequence: 1 }, { subject: randomUUID() }])
+        await expect(port.prepare({ ...pin, ...request, ...patch })).rejects.toMatchObject({
+          reason,
+        });
+    }
     for (const list of [port.checkpoints!, port.environments!]) {
       const valid = vi.fn(() => false).mockReturnValueOnce(true);
       await expect(list(state.revision, valid)).rejects.toMatchObject({ reason: 'revoked' });
@@ -3388,7 +3512,7 @@ async function withStudy(
     capture: string;
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
-  recorded?: 'app logs' | 'db query' | 'finding list' | 'facts' | 'cancel' | 'held',
+  recorded?: 'app logs' | 'db query' | 'finding list' | 'facts' | 'cancel' | 'held' | 'contrast',
   field?: { file: string; recipient: string },
 ) {
   const { store, pick, pin, audit, before } = await create();
@@ -3411,6 +3535,11 @@ async function withStudy(
     recorded && recorded !== 'cancel' && recorded !== 'held'
       ? {
           success: (id, data, command) => {
+            if (
+              recorded === 'contrast' &&
+              (command === 'rerun' || command === 'finding record' || command === 'finding list')
+            )
+              return outcomeOf(command, id, data);
             const expected = recorded === 'facts' ? 'db rows' : recorded;
             if (command !== expected) throw Error('Unexpected result');
             return success(expected, id, data, 'complete');
@@ -3555,7 +3684,16 @@ async function withStudy(
   }
   expect(await audit()).toEqual(before);
   const items = await port.list();
-  if (recorded === 'held') {
+  if (recorded === 'contrast') {
+    expect(items).toHaveLength(6);
+    expect(items.every((r) => r.state === 'complete')).toBe(true);
+    for (const item of items) {
+      const row = await access(store, false, async (s) => get(s, item.operation));
+      if (row?.kind !== 'operation') throw Error('Missing contrast receipt');
+      expect(row.result?.data).toStrictEqual({ redacted: true });
+      expect(row.events.at(-1)?.result?.data).toStrictEqual({ redacted: true });
+    }
+  } else if (recorded === 'held') {
     expect(items).toMatchObject([
       { state: 'abandoned', cancellable: false },
       { state: 'uncertain', recoverable: false, cancellable: false, receipt: null },
@@ -3682,14 +3820,25 @@ it('refuses a valid signed plan for a different command or operation before aski
           propose(store, { command: 'app inspect', target: environment.copy }, id),
         );
         await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
-        if (request.action !== 'facts') {
-          proposal.mockImplementationOnce((store, action) => propose(store, action, randomUUID()));
-          await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
+        proposal.mockImplementationOnce((store, action) => propose(store, action, randomUUID()));
+        await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
+        if (request.action === 'facts') {
+          for (const patch of [
+            { limit: 2 },
+            { direction: 'desc' },
+            { table: 'payments' },
+          ] as const) {
+            proposal.mockImplementationOnce((store, action, id) => {
+              if (action.command !== 'db rows') throw Error('Unexpected query');
+              return propose(store, { ...action, query: { ...action.query, ...patch } }, id);
+            });
+            await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
+          }
         }
         const current = await sign(request);
         expect(current.challenge.effect).toBe(request.action);
       }
-      expect(proposal).toHaveBeenCalledTimes(8);
+      expect(proposal).toHaveBeenCalledTimes(12);
       expect(await port.list()).toEqual([]);
     });
   } finally {
@@ -3878,7 +4027,7 @@ type CopyControl = 'env stop' | 'env remove' | 'env idle-stop' | 'env recover';
 async function checkDispatchFences(
   store: Parameters<typeof access>[0],
   ticket: Awaited<ReturnType<Awaited<ReturnType<typeof openDispatch>>['prepare']>>,
-  action: 'db edit' | 'env stop' | 'restore-database' | 'facts' | 'exchange export',
+  action: 'db edit' | 'env stop' | 'env recover' | 'restore-database' | 'facts' | 'exchange export',
 ) {
   const hold = new Error('Foreground tab withdrew');
   const guard = vi.fn().mockImplementationOnce(() => {
@@ -3947,6 +4096,20 @@ async function checkDispatchFences(
         } finally {
           time.mockRestore();
           guard.mockClear();
+        }
+      }
+      if (action === 'env recover') {
+        const previous = queued.dispatch.repairOf;
+        if (!previous) throw Error('Missing interrupted operation');
+        for (const patch of [
+          { operation: randomUUID() },
+          { digest: sha('other') },
+          { plan: sha('different') },
+        ]) {
+          const switched = changed({}, { repairOf: { ...previous, ...patch } });
+          expect(() => permit.start(s, switched)).toThrow(/^conflict$/);
+          switched.dispatch!.phase = 'started';
+          expect(() => effect(switched)).toThrow(/^conflict$/);
         }
       }
       for (const row of [
@@ -4215,6 +4378,7 @@ it('binds recovery to the exact stranded working generation even if it changes d
         state: 'queued',
       });
       expect(guard).toHaveBeenCalled();
+      await checkDispatchFences(store, current, 'env recover');
       await current.withdraw();
     }, 'held');
   } finally {
@@ -4842,6 +5006,126 @@ it('binds a finding to the current isolated experiments and refuses unsupported 
     await check(intent, proposal);
   });
 }, 15000);
+
+it('requires four owned rerun receipts in order and never reopens a reviewed contrast', async () => {
+  await withStudy(async ({ sign, environment, capture, overlay, port }) => {
+    const runs: Note[] = [];
+    const findings: Note[] = [];
+    overlay((s) => {
+      for (const row of [...runs, ...findings]) s.state.notes.set(row.id, row);
+    });
+    // Replace only the isolated worker. Keep signing, consent, dispatch, exit handling,
+    // redacted receipt storage and one-tab delivery on the actual local path.
+    const worker = vi.spyOn(lab, 'investigate').mockImplementation(async (c) => {
+      c.check();
+      const action = c.action;
+      if (
+        action.command !== 'rerun' &&
+        action.command !== 'finding record' &&
+        action.command !== 'finding list'
+      )
+        throw Error('Unexpected study command');
+      return {
+        schema: 'freezeci.study/1',
+        target: action.target,
+        issue: null,
+        payload:
+          action.command === 'rerun'
+            ? { exit: { kind: 'exit', code: action.from === 'captured' ? 1 : 0 } }
+            : { findings },
+      };
+    });
+    try {
+      for (const sample of experiments(true)) {
+        const from = sample.fields.startedFrom === 'clean' ? 'clean' : 'captured';
+        const ticket = await sign({ action: 'rerun', from, environment });
+        const { operation: id } = await ticket.claim(true, () => {});
+        await ticket.start(() => {});
+        expect((await port.read(id)).status).toMatchObject({
+          state: 'complete',
+          action: 'rerun',
+          receipt: { exit: from === 'captured' ? 1 : 0 },
+        });
+        runs.push({
+          ...sample,
+          ...environment,
+          capture,
+          id,
+          fields: {
+            ...sample.fields,
+            owner: id,
+            mutableRevision: environment.revision,
+            initialEvidence: input.manifest,
+          },
+        });
+      }
+      const seal = () => sha(canonical({ runs, findings, more: false, older: false }));
+      const orderedRuns = runs.map((n) => n.id);
+      const lead = {
+        experiment: orderedRuns[0]!,
+        counterevidence: orderedRuns[3]!,
+        hypothesis: 'seed-sensitive',
+        review: 'supported',
+      } as const;
+      const decide = () =>
+        sign({ action: 'finding record', environment, lead: { ...lead, historySeal: seal() } });
+      const read = records.get;
+      // Only alter detached receipt views. None of these substitutions may enable a decision.
+      for (const patch of [
+        { action: 'app logs' as const },
+        { phase: 'denied' as const },
+        { actor: sha('foreign actor') },
+        { scope: sha('foreign library') },
+      ]) {
+        const changed = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+          const row = read(s, id);
+          if (id !== orderedRuns[1] || row?.kind !== 'operation' || !row.dispatch) return row;
+          return { ...row, dispatch: { ...row.dispatch, ...patch } };
+        });
+        try {
+          await expect(decide()).rejects.toMatchObject({ reason: 'denied' });
+        } finally {
+          changed.mockRestore();
+        }
+      }
+      const ticket = await decide();
+      expect(ticket.challenge).toMatchObject({
+        run: {
+          historySeal: seal(),
+          orderedRuns,
+          request: { command: 'finding record', observation: 'controlled-seed-v1', ...lead },
+        },
+      });
+      const { operation: id } = await ticket.claim(true, () => {});
+      await ticket.start(() => {});
+      findings.push({
+        kind: 'finding',
+        id,
+        at: 5,
+        capture,
+        ...environment,
+        fields: {
+          ...lead,
+          observation: 'controlled-seed-v1',
+        },
+      });
+      await expect(decide()).rejects.toMatchObject({ reason: 'denied' });
+      const list = await sign({ action: 'finding list', environment });
+      await list.claim(true, () => {});
+      const deliver = vi.fn<NonNullable<Parameters<typeof list.start>[6]>>();
+      await list.start(() => {}, undefined, undefined, undefined, undefined, undefined, deliver);
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(deliver.mock.calls[0]![0]).toMatchObject({
+        contrast: null,
+        otherFindings: false,
+        findings: [{ at: 5, run: 1, other: 4, hypothesis: 'seed-sensitive', review: 'supported' }],
+      });
+      expect(worker).toHaveBeenCalledTimes(6);
+    } finally {
+      worker.mockRestore();
+    }
+  }, 'contrast');
+}, 30000);
 
 it('allows only the newest different image from the same capture for a replacement proposal', async () => {
   await withStudy(async ({ check, environment, overlay }) => {

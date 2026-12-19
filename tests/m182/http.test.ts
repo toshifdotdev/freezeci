@@ -1,6 +1,8 @@
 import { openWelcome } from '@freezeci/local/dashboard';
 import { it, expect, afterEach, vi } from 'vitest';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { connect } from 'node:net';
 import { request, type IncomingMessage, type IncomingHttpHeaders } from 'node:http';
@@ -34,7 +36,7 @@ afterEach(async () => {
   while (hosts.length) await hosts.pop()!.close();
   vi.restoreAllMocks();
 });
-async function host(port: 0 | 4747 = 0, setup = false) {
+async function host(port: 0 | 4747 = 0, setup: boolean | string = false) {
   const data = Buffer.from('local');
   const assets = {
     build,
@@ -49,7 +51,9 @@ async function host(port: 0 | 4747 = 0, setup = false) {
   };
   const fixture = sample(Array.from({ length: 52 }, row));
   const server = await start(
-    setup ? await openWelcome(undefined, () => true) : fixture.api,
+    setup
+      ? await openWelcome(typeof setup === 'string' ? setup : undefined, () => true)
+      : fixture.api,
     assets,
     port,
   );
@@ -423,7 +427,37 @@ it('Q4 filters opaque pages, cursors, operation details, stream resumes and view
   expect(
     (await get('operations/' + list.items[1]!.operation + '/events', frames[0]!.cursor)).status,
   ).toBe(409);
-  const msg = key.message(prefix + 'session', { tab, method: 'DELETE', nonce: tab.nonces[0]! });
+  const events = 'operations/' + id + '/events';
+  const cursor = frames[1]!.cursor;
+  expect(await get(events, cursor)).toMatchObject({ status: 200, raw: '' });
+  const foreign = await call(other.message(prefix + events, { tab: second, cursor }));
+  expect(foreign.status).toBe(409);
+  failure(foreign.raw, 409);
+  // A resumed read cannot silently skip a truncated event history.
+  const read = fixture.api.read;
+  const reads = vi.spyOn(fixture.api, 'read').mockImplementationOnce(async (operation) => {
+    const current = await read(operation);
+    return { ...current, events: current.events.slice(0, 1) };
+  });
+  const gap = await get(events, cursor);
+  expect(gap.status).toBe(409);
+  failure(gap.raw, 409);
+  // Finish a signed renewal between the native read and publication of its first frame.
+  reads.mockImplementationOnce(async (operation) => {
+    const current = await read(operation);
+    fixture.advance();
+    expect((await get('capabilities')).status).toBe(200);
+    return current;
+  });
+  const stale = await get(events, frames[0]!.cursor);
+  expect(stale.status).toBe(409);
+  failure(stale.raw, 409);
+  expect(stale.raw).not.toContain(id);
+  expect((await get(events, cursor)).status).toBe(409);
+  const fresh = dto.Capabilities.parse(JSON.parse((await get('capabilities')).raw));
+  expect(fresh.epoch).not.toBe(tab.epoch);
+  expect((await get(events)).headers['content-type']).toBe('text/event-stream');
+  const msg = key.message(prefix + 'session', { tab, method: 'DELETE', nonce: fresh.nonces[0]! });
   expect((await call(msg)).status).toBe(204);
   expect((await call(msg)).status).toBe(401);
   expect(server.ids()).toEqual([second.session]);
@@ -1184,12 +1218,12 @@ it('scopes investigation search, denies implicit history and burns each proof on
     limit: 25,
     cursor: null,
   };
-  const search = (scope = first.target, content: unknown = body) =>
+  const search = (scope = first.target, content: unknown = body, nonce = first.nonces.shift()!) =>
     key.message(prefix + 'investigations/search', {
       tab,
       scope,
       method: 'POST',
-      nonce: first.nonces.shift()!,
+      nonce,
       content: JSON.stringify(content),
     });
   const denied = search();
@@ -1199,7 +1233,8 @@ it('scopes investigation search, denies implicit history and burns each proof on
   expect((await call(search(first.target, { ...body, override: true }))).status).toBe(400);
   const current = await fixture.api.check();
   const native = randomUUID();
-  vi.spyOn(fixture.api, 'search').mockResolvedValue({
+  const retry = randomUUID();
+  const page: Awaited<ReturnType<typeof fixture.api.search>> = {
     revision: current.revision,
     observedAt: Date.now(),
     items: [
@@ -1211,8 +1246,8 @@ it('scopes investigation search, denies implicit history and burns each proof on
         created: new Date().toISOString(),
         reviewAt: Date.now() + 60000,
         saved: 2,
-        relationship: 'none',
-        related: null,
+        relationship: 'linked',
+        related: { id: retry, status: 'passed', retry: 1 },
         comparisonOf: null,
         repository: null,
         branch: null,
@@ -1229,17 +1264,31 @@ it('scopes investigation search, denies implicit history and burns each proof on
       },
     ],
     next: null,
-  });
+  };
+  const searches = vi
+    .spyOn(fixture.api, 'search')
+    .mockImplementation(async (gate, epoch, revision, query, connected) => {
+      expect(gate.valid() && connected()).toBe(true);
+      expect({ epoch, revision, query }).toEqual({
+        epoch: first.epoch,
+        revision: current.revision,
+        query: body,
+      });
+      return page;
+    });
   const response = await call(search());
   expect(response.status).toBe(200);
   expect(response.raw).not.toContain(native);
+  expect(response.raw).not.toContain(retry);
   expect(response.raw).not.toContain('c'.repeat(64));
   expect(dto.Investigations.parse(JSON.parse(response.raw)).items[0]).toMatchObject({
     status: 'failed',
     test: 'checkout',
   });
 
-  const { attempt } = dto.Investigations.parse(JSON.parse(response.raw)).items[0]!;
+  const { attempt, related } = dto.Investigations.parse(JSON.parse(response.raw)).items[0]!;
+  expect(related).toMatchObject({ status: 'passed', retry: 1 });
+  expect(related!.attempt).not.toBe(attempt);
   const get = (path: string) => call(key.message(prefix + path, { tab, scope: first.target }));
   expect((await get('investigations/saved')).status).toBe(404);
   expect((await get('investigations/' + native)).status).toBe(404);
@@ -1284,7 +1333,16 @@ it('scopes investigation search, denies implicit history and burns each proof on
     signer: 'd'.repeat(64),
     components: [entry, { ...entry, id: randomUUID(), role: 'image', requiredFor: 'full' }],
   };
-  const inspect = vi.spyOn(fixture.api, 'inspect').mockResolvedValue(observation);
+  const inspect = vi
+    .spyOn(fixture.api, 'inspect')
+    .mockImplementation(async (gate, revision, capture, connected) => {
+      expect(gate.valid() && connected()).toBe(true);
+      expect(revision).toBe(current.revision);
+      if (capture === retry)
+        return { ...observation, manifest: 'a'.repeat(64), retry: 1, status: 'passed' as const };
+      expect(capture).toBe(native);
+      return observation;
+    });
   const detail = await get('investigations/' + attempt);
   expect(detail.status).toBe(200);
   expect(dto.Investigation.parse(JSON.parse(detail.raw))).toMatchObject({
@@ -1308,10 +1366,32 @@ it('scopes investigation search, denies implicit history and burns each proof on
   expect(dto.Components.parse(JSON.parse(repeated.raw)).items).toEqual(result.items);
   expect(inspect).toHaveBeenCalledTimes(4);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
+  // The retry reuses the same internal component IDs. Neither attempt may alias the other.
+  const retryList = await get('captures/' + related!.attempt + '/components');
+  const retryComponent = dto.Components.parse(JSON.parse(retryList.raw)).items[0]!.component;
+  expect(retryComponent).not.toBe(component);
+  const retried = await get('components/' + retryComponent);
+  expect(dto.Component.parse(JSON.parse(retried.raw))).toMatchObject({
+    component: retryComponent,
+    attempt: related!.attempt,
+    manifest: 'a'.repeat(64),
+  });
+  expect(inspect.mock.calls.at(-1)![2]).toBe(retry);
   // A component handle is only a reference to this entry in this manifest.
+  inspect.mockResolvedValueOnce({ ...observation, manifest: 'b'.repeat(64) });
+  const refreshed = await get('captures/' + attempt + '/components');
+  const replacement = dto.Components.parse(JSON.parse(refreshed.raw)).items[0]!.component;
+  expect([component, retryComponent]).not.toContain(replacement);
   inspect.mockResolvedValueOnce({ ...observation, manifest: 'b'.repeat(64) });
   const replaced = await get('components/' + component);
   expect(replaced.status).toBe(409);
+  inspect.mockResolvedValueOnce({ ...observation, manifest: 'b'.repeat(64) });
+  const resolved = await get('components/' + replacement);
+  expect(dto.Component.parse(JSON.parse(resolved.raw))).toMatchObject({
+    component: replacement,
+    attempt,
+    manifest: 'b'.repeat(64),
+  });
   inspect.mockResolvedValueOnce({
     ...observation,
     components: observation.components.filter((item) => item.id !== source),
@@ -1374,6 +1454,30 @@ it('scopes investigation search, denies implicit history and burns each proof on
   }
   expect(preview).toHaveBeenCalledTimes(5);
   expect(preview.mock.calls.at(-1)![4]).toEqual({ ...change, attempt: native });
+  // A tab renewal invalidates both the in-flight search and the component it was inspecting.
+  const grant = await capabilities();
+  searches.mockImplementationOnce(async (gate) => {
+    fixture.advance();
+    expect((await capabilities()).epoch).not.toBe(grant.epoch);
+    expect(gate.valid()).toBe(false);
+    return page;
+  });
+  inspect.mockImplementationOnce(async (gate) => {
+    const staleSearch = await call(search(grant.target, body, grant.nonces[0]!));
+    expect(staleSearch.status).toBe(409);
+    failure(staleSearch.raw, 409, false);
+    expect(gate.valid()).toBe(false);
+    return observation;
+  });
+  const late = await get('components/' + component);
+  expect(late.status).toBe(409);
+  failure(late.raw, 409);
+  const fresh = await capabilities();
+  const expiredRead = await call(
+    key.message(prefix + 'components/' + component, { tab, scope: fresh.target }),
+  );
+  expect(expiredRead.status).toBe(404);
+  failure(expiredRead.raw, 404);
   expect(fixture.requests).toEqual([]);
 });
 
@@ -1424,6 +1528,88 @@ it('scopes discovery to a paired setup tab and never accepts a browser path', as
   expect(
     (await call(key.message(prefix + 'overview', { tab, scope: current.target }))).status,
   ).toBe(404);
+});
+
+it('previews a workspace draft only in the discovering setup tab and never writes it', async () => {
+  const root = 'setup-' + randomUUID().slice(0, 16);
+  mkdirSync(root, { mode: 0o700 });
+  try {
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'checkout', devDependencies: { '@playwright/test': '1', pg: '1' } }),
+    );
+    writeFileSync(
+      join(root, 'compose.yaml'),
+      'services:\n  orders:\n    image: postgres:17\n  store:\n    build: .\n',
+    );
+    const { key, call, pair, origin, challenge, server } = await host(0, root);
+    const tab = await pair();
+    const capabilities = async (session = tab, sign = key, send = call) =>
+      dto.Capabilities.parse(
+        JSON.parse((await send(sign.message(prefix + 'capabilities', { tab: session }))).raw),
+      );
+    const current = await capabilities();
+    const post = (path: string, body: object, grant = current, session = tab, sign = key) =>
+      sign.message(prefix + path, {
+        tab: session,
+        method: 'POST',
+        scope: grant.target,
+        nonce: grant.nonces.shift()!,
+        content: JSON.stringify(body),
+      });
+    const source = { source: 'workspace' };
+    const found = await call(post('projects/discovery', source));
+    const candidate = dto.Candidate.parse(JSON.parse(found.raw));
+    expect(candidate).toMatchObject({ source: 'workspace', config: 'absent', supported: true });
+    const draft: Wire['Configuration'] = {
+      handle: candidate.handle,
+      selector: 'submit-order',
+      ci: 'disabled',
+      trace: 'excluded',
+      days: 3,
+      limit: 240000000,
+      timeout: 10000,
+      retry: false,
+    };
+    const route = 'configuration/preview';
+    const other = signer(origin, challenge);
+    const peer = dto.Session.parse(JSON.parse((await call(other.exchange(server.issue()).m)).raw));
+    const peerGrant = await capabilities(peer, other);
+    const crossed = await call(post(route, draft, peerGrant, peer, other));
+    expect(crossed.status).toBe(404);
+    failure(crossed.raw, 404, false);
+    const signed = post(route, draft);
+    const reply = await call(signed);
+    expect(reply.status).toBe(200);
+    expect(dto.ConfigurationReview.parse(JSON.parse(reply.raw))).toMatchObject({
+      ...draft,
+      scope: current.target,
+      epoch: current.epoch,
+      effect: 'create',
+    });
+    expect(reply.raw).not.toContain(root);
+    expect((await call(signed)).status).toBe(409);
+    const replacement = await call(post('projects/discovery', source));
+    expect(dto.Candidate.parse(JSON.parse(replacement.raw)).handle).not.toBe(draft.handle);
+    const obsolete = await call(post(route, draft));
+    expect(obsolete.status).toBe(404);
+    failure(obsolete.raw, 404, false);
+
+    const library = await host();
+    const paired = await library.pair();
+    const grant = await capabilities(paired, library.key, library.call);
+    for (const request of [
+      post('projects/discovery', source, grant, paired, library.key),
+      post(route, draft, grant, paired, library.key),
+    ]) {
+      const denied = await library.call(request);
+      expect(denied.status).toBe(404);
+      failure(denied.raw, 404, false);
+    }
+    expect(existsSync(join(root, 'freezeci.yaml'))).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 function supplyEnvironment(
@@ -1747,6 +1933,13 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
     buildId,
   ]);
   expect((await accept(compare))[6]).toEqual({ id: first, other: second, selection });
+  const summary = { ...compare, checkpoint: handles[1], other: handles[0], selection: null };
+  expect((await accept(summary))[6]).toStrictEqual({ id: second, other: first });
+  for (const page of [0, 12]) {
+    const invalid = await plan({ ...compare, selection: { ...selection, page } });
+    expect(invalid.status).toBe(400);
+    failure(invalid.raw, 400, false);
+  }
   expect(
     (await accept({ ...target, action: 'env reset', loss: 'safety', checkpoint: handles[0] }))[6],
   ).toEqual({ id: first, loss: 'safety' });
@@ -1779,7 +1972,37 @@ it('binds prepared builds, selected generations and checkpoint pairs to current 
   expect(updated.prepared).not.toBe(prepared);
   expect((await plan(replacement)).status).toBe(404);
   expect((await plan({ ...replacement, handle: updated.handle, revision })).status).toBe(404);
-  expect(preview).toHaveBeenCalledTimes(10);
+  const environments = fixture.api.environments;
+  let activeCopy = copy;
+  fixture.api.environments = async (...args) => {
+    const data = await environments(...args);
+    return {
+      ...data,
+      items: data.items.map((row) => ({ ...row, copy: activeCopy, generation: 2 })),
+    };
+  };
+  const regenerated = await environment();
+  expect(regenerated.handle).not.toBe(updated.handle);
+  expect(regenerated.prepared).not.toBe(updated.prepared);
+  activeCopy = randomUUID();
+  const swapped = await environment();
+  expect(swapped.handle).not.toBe(regenerated.handle);
+  expect(swapped.prepared).not.toBe(regenerated.prepared);
+  const current = { ...replacement, handle: swapped.handle, generation: 2, revision };
+  expect((await plan({ ...current, build: regenerated.prepared })).status).toBe(404);
+  expect((await accept({ ...current, build: swapped.prepared })).slice(5, 8)).toEqual([
+    { copy: activeCopy, generation: 2, revision },
+    undefined,
+    buildId,
+  ]);
+  const checkpoints = fixture.api.checkpoints;
+  fixture.api.checkpoints = async (...args) => {
+    const data = await checkpoints(...args);
+    return { ...data, items: data.items.filter((item) => item.id === first) };
+  };
+  expect(await archived()).toEqual([handles[0]]);
+  for (const stale of [compare, summary]) expect((await plan(stale)).status).toBe(404);
+  expect(preview).toHaveBeenCalledTimes(12);
   expect(fixture.requests).toEqual([]);
 });
 
