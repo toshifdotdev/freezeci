@@ -584,6 +584,97 @@ it('Q4 stops overlapping navigation and late renewal or list rejection from repo
   }
 });
 
+it('checks deep links against the newly paired scope before fetching the first activity page', async () => {
+  const setup = ['/start/', '/projects/'];
+  const paired = ['/overview/'];
+  const history = [
+    '/settings/',
+    '/storage/',
+    '/diagnostics/',
+    '/investigations/',
+    '/investigation/',
+    '/evidence/',
+    '/restore/',
+  ];
+  const copies = ['/environments/', '/workbench/', '/database/', '/runner/', '/logs/'];
+  const paths = [...setup, ...paired, ...history, ...copies, '/unrecognized/'];
+  for (const scope of ['setup', 'paired', 'history', 'copies'] as const) {
+    const permitted = new Set(scope === 'setup' ? setup : paired);
+    if (scope === 'history' || scope === 'copies') for (const path of history) permitted.add(path);
+    if (scope === 'copies') for (const path of copies) permitted.add(path);
+    for (const path of paths) {
+      const { ui, caps, port, reset, received } = create();
+      if (scope === 'setup')
+        Object.assign(caps, { reason: 'setup', project: 'start', canPin: false });
+      caps.history = scope === 'history' || scope === 'copies';
+      caps.workingCopies = scope === 'copies';
+      try {
+        expect(ui.menu()).toEqual([]);
+        await ui.pair('synthetic', path);
+        const entered = permitted.has(path);
+        expect(port.list).toHaveBeenCalledTimes(Number(entered));
+        expect(port.close).toHaveBeenCalledTimes(Number(!entered));
+        expect(received).toHaveLength(Number(entered));
+        if (!entered) {
+          expect(reset).toHaveBeenCalledExactlyOnceWith(
+            'Page unavailable. Use the address and a fresh code from your terminal.',
+          );
+          expect(() => ui.access()).toThrow(wire.Refused);
+        } else expect(reset).not.toHaveBeenCalled();
+        expect(port.preview).not.toHaveBeenCalled();
+        expect(port.submit).not.toHaveBeenCalled();
+      } finally {
+        ui.stop();
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    }
+  }
+});
+
+it('refuses a delayed receipt after rotation loses authority or a newer selection takes ownership', async () => {
+  for (const superseded of [false, true]) {
+    const { ui, port, caps, reset, last } = create();
+    const old = row(),
+      next = row();
+    let reject!: (e: Error) => void;
+    try {
+      await ui.pair('synthetic');
+      port.status.mockResolvedValueOnce(old);
+      await ui.select(old.operation);
+      const updated = { ...caps, epoch: 'd'.repeat(64) };
+      port.epoch.mockReturnValue(updated.epoch);
+      port.renew.mockResolvedValue(updated);
+      port.status.mockImplementationOnce(
+        () =>
+          new Promise((_, fail) => {
+            reject = fail;
+          }),
+      );
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(port.status).toHaveBeenLastCalledWith(old.operation);
+      if (superseded) {
+        port.status.mockResolvedValueOnce(next);
+        await ui.select(next.operation);
+      }
+      reject(new wire.Refused(superseded ? 409 : 401));
+      await vi.advanceTimersByTimeAsync(1);
+      if (superseded) {
+        expect(last()).toMatchObject({ selected: next, unresolved: null });
+        expect(reset).not.toHaveBeenCalled();
+      } else {
+        expect(reset).toHaveBeenCalledOnce();
+        expect(() => ui.access()).toThrow(wire.Refused);
+      }
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.stop();
+      vi.restoreAllMocks();
+      vi.useRealTimers();
+    }
+  }
+});
+
 it('Q4 closes a session whose deadline has already passed and ignores delayed pairing and refresh', async () => {
   const { ui, port, reset, received } = create();
   port.deadline.mockReturnValue(0);

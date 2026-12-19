@@ -818,6 +818,54 @@ it('Q4 refuses changed stream, operation and stage on authenticated activity row
   }
   expect(await audit()).toEqual(before);
 });
+it('discloses only progress stages appropriate to the signed command and never the native result', async () => {
+  const { native, store, before, audit, operation } = await interrupted('running');
+  const original = await access(store, false, async (s) => get(s, operation));
+  if (original?.kind !== 'operation' || !original.dispatch) throw Error('Missing operation');
+  const write = (item: Activity) =>
+    access(store, true, async (s) => transaction(s.db, () => put(s, item)));
+  const stages: [
+    records.Dispatch['action'],
+    Activity['events'][number]['stage'][],
+    Activity['events'][number]['stage'],
+  ][] = [
+    ['exchange export', ['encrypt', 'commit'], 'editing'],
+    ['env stop', ['readiness', 'stop', 'safe-stop'], 'encrypt'],
+    ['rerun', ['browser', 'rerun'], 'witness'],
+    ['app preview', ['browser'], 'rerun'],
+    ['db edit', ['editing', 'witness'], 'browser'],
+    ['facts', ['authentication', 'decryption'], 'commit'],
+  ];
+  try {
+    for (const [action, valid, disallowed] of stages) {
+      const record = structuredClone(original);
+      record.command = action === 'facts' ? 'db rows' : action;
+      Object.assign(record.dispatch!, { action, claim: null, native: null });
+      if (action === 'exchange export') record.dispatch!.exportBinding = sha('selected');
+      const event = record.events[0]!;
+      record.events = valid.map((stage, index) => ({ ...event, sequence: index + 1, stage }));
+      await write(record);
+      const current = await native.read(operation);
+      expect(current.status).toMatchObject({ action, receipt: null, cancellable: false });
+      expect(current.events).toEqual(
+        valid.map((stage, index) => ({
+          stage,
+          sequence: index + 1,
+          terminal: false,
+          elapsedMs: event.elapsedMs,
+        })),
+      );
+      record.events[0]!.stage = disallowed;
+      await write(record);
+      await expect(native.read(operation)).rejects.toMatchObject({ reason: 'untrusted' });
+    }
+  } finally {
+    await write(original);
+  }
+  expect((await native.read(operation)).events[0]?.stage).toBe('authorized');
+  expect(await audit()).toEqual(before);
+});
+
 it('Q4 rechecks signed state at the final pin boundary and refuses ordinary cancellation of a dispatched operation', async () => {
   const { store, native, pin, before, audit } = await create();
   const ticket = await native.prepare(pin);
@@ -1984,6 +2032,7 @@ async function restoreHandoff(changedHost: boolean) {
       expect(execute).not.toHaveBeenCalled();
       expect((await port.read(queued.operation)).events).toEqual([]);
     } else {
+      await checkDispatchFences(store, ticket, 'restore-database');
       await ticket.start(guard);
       expect(guard).toHaveBeenCalled();
       expect(execute).toHaveBeenCalledOnce();
@@ -2805,6 +2854,48 @@ it('requires a fixed terminal destination and denies target or option substituti
   const enrolled = await openDispatch(store, { ...pick, history: true, outgoing }, outcome);
   const substituted = { ...request, file: 'other.freezeci' };
   await expect(enrolled.prepare(substituted)).rejects.toMatchObject({ reason: 'denied' });
+  const field = { recipient: outgoing.recipient, file: 'field.freezeci' };
+  const support = { ...field, file: 'support.freezeci' };
+  const read = { history: true, workingCopies: true, reviewDatabase: true } as const;
+  for (const conflict of [
+    { field },
+    { history: true, field },
+    { ...read, outgoing, field },
+    { ...read, support, field },
+    { ...read, field: { ...field, file: '../field.freezeci' } },
+    { support },
+    { history: true, outgoing, support },
+    { history: true, support: { ...support, recipient: 'missing' } },
+  ] as const) {
+    await expect(openDispatch(store, { ...pick, ...conflict }, outcome)).rejects.toMatchObject({
+      reason: 'denied',
+    });
+  }
+  const details = {
+    capture: pick.capture,
+    restoration: outgoing.selection,
+    format: 'freezeci.archive/1',
+    recipient: sha(outgoing.recipient),
+  };
+  const inspect = vi.spyOn(exchange, 'inspectChange');
+  try {
+    for (const patch of [
+      { capture: randomUUID() },
+      { restoration: 'full' },
+      { recipient: sha('unselected') },
+      { format: 'freezeci.archive/2' },
+    ]) {
+      inspect.mockResolvedValueOnce({
+        project: projects.checkout.definition.projectId,
+        details: { ...details, ...patch },
+      });
+      await expect(enrolled.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+    }
+    expect(inspect).toHaveBeenCalledTimes(4);
+  } finally {
+    inspect.mockRestore();
+    enrolled.history?.close();
+  }
   expect(await audit()).toEqual(before);
   expect(await native.list()).toEqual([]);
 });
@@ -2927,6 +3018,11 @@ it('keeps a journaled export error on hold and signs its exact disposition witho
       const { operation } = await ticket.claim(true, () => {});
       const count = () => access(store, false, async (s) => records.capacity(s).outstanding);
       expect(await count()).toBe(2);
+      if (fault === 'before-journal') {
+        await checkDispatchFences(store, ticket, 'exchange export');
+        expect(send).not.toHaveBeenCalled();
+        expect(await count()).toBe(2);
+      }
       await ticket.start(() => {});
       expect(send).toHaveBeenCalledTimes(1);
       const original = await events(store, operation);
@@ -3293,6 +3389,7 @@ async function withStudy(
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
   recorded?: 'app logs' | 'db query' | 'finding list' | 'facts' | 'cancel' | 'held',
+  field?: { file: string; recipient: string },
 ) {
   const { store, pick, pin, audit, before } = await create();
   const port = await openDispatch(
@@ -3309,6 +3406,7 @@ async function withStudy(
       reviewLogs: true,
       reviewRuns: true,
       reviewCheckpoints: true,
+      ...(field ? { field } : {}),
     },
     recorded && recorded !== 'cancel' && recorded !== 'held'
       ? {
@@ -3540,11 +3638,13 @@ it('returns the approved facts once and stores only redacted receipt data', asyn
     };
   });
   try {
-    await withStudy(async ({ sign, port, environment }) => {
+    await withStudy(async ({ sign, port, environment, store }) => {
       const ticket = await sign({ action: 'facts', facts: environment });
       const guard = vi.fn(),
         deliver = vi.fn();
       const queued = await ticket.claim(true, guard);
+      await checkDispatchFences(store, ticket, 'facts');
+      expect(read).not.toHaveBeenCalled();
       await ticket.start(guard, undefined, deliver);
       expect(deliver).toHaveBeenCalledWith({
         table: 'orders',
@@ -3567,6 +3667,35 @@ it('returns the approved facts once and stores only redacted receipt data', asyn
   }
 });
 
+it('refuses a valid signed plan for a different command or operation before asking the owner', async () => {
+  const propose = plans.proposeChange;
+  const machine = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('synthetic machine'));
+  try {
+    await withStudy(async ({ sign, environment, port }) => {
+      const proposal = vi.mocked(plans.proposeChange);
+      for (const request of [
+        { action: 'facts', facts: environment },
+        { action: 'env stop', environment },
+        { action: 'app logs', environment },
+      ] as const) {
+        proposal.mockImplementationOnce((store, _, id) =>
+          propose(store, { command: 'app inspect', target: environment.copy }, id),
+        );
+        await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
+        if (request.action !== 'facts') {
+          proposal.mockImplementationOnce((store, action) => propose(store, action, randomUUID()));
+          await expect(sign(request)).rejects.toMatchObject({ reason: 'denied' });
+        }
+        const current = await sign(request);
+        expect(current.challenge.effect).toBe(request.action);
+      }
+      expect(proposal).toHaveBeenCalledTimes(8);
+      expect(await port.list()).toEqual([]);
+    });
+  } finally {
+    machine.mockRestore();
+  }
+});
 it('separates application inspection, build retention and one-tab log disclosure in signed decisions', async () => {
   await withStudy(async ({ sign, environment }) => {
     for (const action of [
@@ -3746,22 +3875,20 @@ it('rejects missing, stale and inconsistent edit approval clocks without journal
 type CopyControl = 'env stop' | 'env remove' | 'env idle-stop' | 'env recover';
 // Stop inside the start transaction. Capture the real approval checks and
 // exercise them on detached reads without committing a start or any effect.
-async function checkWriterFences(
+async function checkDispatchFences(
   store: Parameters<typeof access>[0],
   ticket: Awaited<ReturnType<Awaited<ReturnType<typeof openDispatch>>['prepare']>>,
-  action: 'db edit' | 'env stop',
+  action: 'db edit' | 'env stop' | 'restore-database' | 'facts' | 'exchange export',
 ) {
   const hold = new Error('Foreground tab withdrew');
   const guard = vi.fn().mockImplementationOnce(() => {
     throw hold;
   });
   const start = vi.spyOn(records, 'start');
-  const native = vi.spyOn(lab, 'investigate').mockRejectedValue(new Error('Unexpected write'));
   try {
     await expect(ticket.start(guard)).rejects.toBe(hold);
     expect(start).toHaveBeenCalledOnce();
     expect(guard).toHaveBeenCalledOnce();
-    expect(native).not.toHaveBeenCalled();
     const permit = start.mock.calls[0]![3]!;
     const id = ticket.request.operation;
     await access(store, false, async (s) => {
@@ -3801,26 +3928,47 @@ async function checkWriterFences(
         }
       };
       expect(() => effect(queued)).toThrow(/^conflict$/);
-      expect(() => effect(changed({}, { phase: 'started', session: randomUUID() }))).toThrow(
-        /^conflict$/,
-      );
+      for (const stale of [
+        changed({}, { phase: 'started', session: randomUUID() }),
+        changed({}, { phase: 'started', digest: sha('superseded approval') }),
+        changed({ cancel: true }, { phase: 'started' }),
+        changed({ result: success('pin', id, {}, 'complete') }, { phase: 'started' }),
+      ])
+        expect(() => effect(stale)).toThrow(/^conflict$/);
+      if (action === 'exchange export') {
+        const redirected = changed({}, { exportBinding: sha('another recipient') });
+        expect(() => permit.start(s, redirected)).toThrow(/^denied$/);
+        redirected.dispatch!.phase = 'started';
+        expect(() => effect(redirected)).toThrow(/^denied$/);
+        const time = vi.spyOn(Date, 'now').mockReturnValue(ticket.challenge.expires);
+        try {
+          expect(() => permit.beforePublication!()).toThrow(/^expired$/);
+          expect(guard).toHaveBeenCalledOnce();
+        } finally {
+          time.mockRestore();
+          guard.mockClear();
+        }
+      }
       for (const row of [
         changed({ digest: sha('different request') }),
         changed({ command: 'pin' }),
         changed({}, { action: 'pin' }),
       ]) {
-        expect(() => permit.start(s, row)).toThrow(/^denied$/);
+        if (action !== 'restore-database') expect(() => permit.start(s, row)).toThrow(/^denied$/);
+        else if (row.command === queued.command)
+          expect(() => permit.start(s, row)).toThrow(/^conflict$/);
         row.dispatch!.phase = 'started';
         expect(() => effect(row)).toThrow(/^denied$/);
       }
       expect(guard).not.toHaveBeenCalled();
       permit.start(s, queued);
       effect(changed({}, { phase: 'started' }));
-      expect(guard).toHaveBeenCalledTimes(action === 'db edit' ? 3 : 2);
+      expect(guard).toHaveBeenCalledTimes(
+        action === 'db edit' || action === 'exchange export' ? 3 : 2,
+      );
       expect(get(s, id)).toEqual(queued);
     });
   } finally {
-    native.mockRestore();
     start.mockRestore();
   }
 }
@@ -3898,7 +4046,13 @@ async function cancelStudy(
       receipt: null,
     });
     if (action === 'db edit' || action === 'env stop') {
-      await checkWriterFences(store, ticket, action);
+      const native = vi.spyOn(lab, 'investigate').mockRejectedValue(new Error('Unexpected write'));
+      try {
+        await checkDispatchFences(store, ticket, action);
+        expect(native).not.toHaveBeenCalled();
+      } finally {
+        native.mockRestore();
+      }
       expect((await port.read(queued.operation)).status).toEqual(queued);
     }
     const cancel = {
@@ -4142,6 +4296,7 @@ it('allows fencing only the original pending edit and never replays it when the 
 async function discloseStudy(
   action: 'app logs' | 'db query' | 'finding list',
   mode: 'once' | 'abort' | 'wrong-copy',
+  field?: { file: string; recipient: string },
 ) {
   const checks = [{ name: 'isolation', status: 'pass', ms: 3, reason: null }];
   const payload =
@@ -4170,63 +4325,95 @@ async function discloseStudy(
     };
   });
   try {
-    await withStudy(async ({ port, sign, environment, overlay }) => {
-      overlay((s) => Object.assign(s.state.work.get(environment.copy)!, { checks }));
-      const ticket = await sign({
-        action,
-        environment,
-        ...(action === 'db query'
-          ? {
-              database: {
-                table: 'orders',
-                fields: ['status'],
-                direction: 'asc' as const,
-                limit: 1,
-                offset: 0,
-                filter: null,
-              },
+    await withStudy(
+      async ({ port, sign, environment, overlay, capture, store }) => {
+        overlay((s) => Object.assign(s.state.work.get(environment.copy)!, { checks }));
+        const ticket = await sign({
+          action,
+          environment,
+          ...(action === 'db query'
+            ? {
+                database: {
+                  table: 'orders',
+                  fields: ['status'],
+                  direction: 'asc' as const,
+                  limit: 1,
+                  offset: 0,
+                  filter: null,
+                },
+              }
+            : {}),
+        });
+        const guard = vi.fn();
+        const state = await ticket.claim(true, guard);
+        expect(state.state).toBe('queued');
+        const events = vi.fn(),
+          page = vi.fn<NonNullable<Parameters<typeof ticket.start>[5]>>(),
+          history = vi.fn();
+        const start = () =>
+          ticket.start(guard, abort.signal, undefined, undefined, events, page, history);
+        if (mode === 'wrong-copy')
+          await expect(start()).rejects.toMatchObject({ reason: 'untrusted' });
+        else await start();
+        const receipt = await port.read(state.operation);
+        expect(receipt.status).toMatchObject({ action, state: 'complete', sequence: 2 });
+        if (mode !== 'abort') await expect(start()).rejects.toMatchObject({ reason: 'conflict' });
+        expect(read).toHaveBeenCalledOnce();
+        const deliver = mode === 'once';
+        expect(events).toHaveBeenCalledTimes(Number(deliver && action === 'app logs'));
+        expect(page).toHaveBeenCalledTimes(Number(deliver && action === 'db query'));
+        expect(history).toHaveBeenCalledTimes(Number(deliver && action === 'finding list'));
+        if (deliver) {
+          if (action === 'app logs')
+            expect(events).toHaveBeenCalledWith({
+              generation: 2,
+              revision: 1,
+              at: 123,
+              events: [{ stage: 'isolation', state: 'pass', ms: 3 }],
+            });
+          else if (action === 'db query') {
+            const result = { rows: [['pending']], at: 123, total: 1, next: null };
+            if (!field) expect(page).toHaveBeenCalledWith(result);
+            else {
+              expect(ticket.challenge.database?.disclosure).toContain('No export is approved');
+              expect(page).toHaveBeenCalledWith({
+                ...result,
+                offer: expect.objectContaining({
+                  ...field,
+                  command: 'exchange report',
+                  kind: 'field',
+                  target: capture,
+                  fields: { table: 'orders', field: 'status', value: 'pending' },
+                }),
+              });
+              const { offer } = page.mock.calls[0]![0];
+              if (!offer) throw Error('Missing field review');
+              expect(JSON.stringify(offer)).not.toContain('amount_cents');
+              await access(store, false, async (s) => {
+                verifySupport(s, offer, offer.request);
+                expect(() =>
+                  verifySupport(
+                    s,
+                    { ...offer, fields: { ...offer.fields, value: 'paid' } },
+                    offer.request,
+                  ),
+                ).toThrow(/^denied$/);
+                expect(JSON.stringify(get(s, state.operation))).not.toContain(offer.proof);
+              });
             }
-          : {}),
-      });
-      const guard = vi.fn();
-      const state = await ticket.claim(true, guard);
-      expect(state.state).toBe('queued');
-      const events = vi.fn(),
-        page = vi.fn(),
-        history = vi.fn();
-      const start = () =>
-        ticket.start(guard, abort.signal, undefined, undefined, events, page, history);
-      if (mode === 'wrong-copy')
-        await expect(start()).rejects.toMatchObject({ reason: 'untrusted' });
-      else await start();
-      const receipt = await port.read(state.operation);
-      expect(receipt.status).toMatchObject({ action, state: 'complete', sequence: 2 });
-      if (mode !== 'abort') await expect(start()).rejects.toMatchObject({ reason: 'conflict' });
-      expect(read).toHaveBeenCalledOnce();
-      const deliver = mode === 'once';
-      expect(events).toHaveBeenCalledTimes(Number(deliver && action === 'app logs'));
-      expect(page).toHaveBeenCalledTimes(Number(deliver && action === 'db query'));
-      expect(history).toHaveBeenCalledTimes(Number(deliver && action === 'finding list'));
-      if (deliver) {
-        if (action === 'app logs')
-          expect(events).toHaveBeenCalledWith({
-            generation: 2,
-            revision: 1,
-            at: 123,
-            events: [{ stage: 'isolation', state: 'pass', ms: 3 }],
-          });
-        else if (action === 'db query')
-          expect(page).toHaveBeenCalledWith({ rows: [['pending']], at: 123, total: 1, next: null });
-        else
-          expect(history).toHaveBeenCalledWith(
-            expect.objectContaining({
-              runs: [],
-              findings: [],
-              historySeal: expect.stringMatching(/^[a-f0-9]{64}$/),
-            }),
-          );
-      }
-    }, action);
+          } else
+            expect(history).toHaveBeenCalledWith(
+              expect.objectContaining({
+                runs: [],
+                findings: [],
+                historySeal: expect.stringMatching(/^[a-f0-9]{64}$/),
+              }),
+            );
+        }
+      },
+      action,
+      field,
+    );
   } finally {
     read.mockRestore();
   }
@@ -4237,6 +4424,11 @@ it('withholds a mismatched service summary without rewriting a completed operati
   discloseStudy('app logs', 'wrong-copy'));
 it('discloses only the requested database column and redacts the native receipt', async () =>
   discloseStudy('db query', 'once'));
+it('binds a separate field review to exactly one signed cell without exporting it', async () =>
+  discloseStudy('db query', 'once', {
+    file: 'field.freezeci',
+    recipient: 'age1' + 'q'.repeat(58),
+  }));
 it('discards the result if the requesting tab closes after the final read guard', async () =>
   discloseStudy('db query', 'abort'));
 it('projects a sealed empty finding history only once', async () =>
@@ -4475,6 +4667,9 @@ it('requires intact checkpoint ancestry and protects a checkpoint with dependent
       { command: 'checkpoint create', target: environment.copy, label: 'before-edit' },
     );
     await check({ ...compare, checkpoint: { id, other: id } }, 'denied');
+    await check({ ...compare, checkpoint: { id } }, 'denied');
+    await check({ ...compare, checkpoint: { other } }, 'denied');
+    await check({ ...compare, checkpoint: { id, other, loss: 'discard' } }, 'denied');
     await check({ ...compare, environment }, 'denied');
     await check({ ...compare, checkpoint: { id, other, label: 'ambiguous' } }, 'denied');
     await check({ action: 'env duplicate', environment, checkpoint: { id } }, 'denied');
@@ -4483,6 +4678,29 @@ it('requires intact checkpoint ancestry and protects a checkpoint with dependent
       'denied',
     );
     const verify = { action: 'checkpoint verify', checkpoint: { id: other } } as const;
+    await check(
+      { action: 'env reset', environment, checkpoint: { loss: 'safety' } },
+      { command: 'env reset', target: environment.copy, source: 'original', loss: 'safety' },
+    );
+    for (const intent of [
+      { action: 'env reset', checkpoint: { id, loss: 'discard' } },
+      { action: 'env reset', environment, checkpoint: { id, loss: 'safety', label: 'ambiguous' } },
+      { action: 'env duplicate', environment, checkpoint: { label: 'ambiguous' } },
+      { action: 'env duplicate', environment, checkpoint: { loss: 'discard' } },
+      { action: 'checkpoint create', environment, checkpoint: {} },
+      { ...verify, environment },
+      { ...verify, checkpoint: { id, other } },
+      { ...verify, checkpoint: { id, label: 'unexpected' } },
+      { ...verify, checkpoint: { id, loss: 'safety' } },
+    ] satisfies RequestFields[])
+      await check(intent, 'denied');
+    overlay((s) => {
+      s.state.snapshots.get(id)!.mode = 'database-only';
+    });
+    await check(
+      { action: 'env reset', environment, checkpoint: { id, loss: 'discard' } },
+      'denied',
+    );
     overlay((s) => {
       s.state.snapshots.delete(id);
     });
@@ -4531,6 +4749,10 @@ it('rejects stale or ineligible working copies before runtime, rerun and databas
         { command: 'rerun', target, browser: 'chromium', from },
       );
     const inspect = { action: 'app inspect', environment } as const;
+    await check(
+      { action: 'db edit', environment, edit: { kind: 'update', before: 11, after: 11 } },
+      'denied',
+    );
     for (const patch of [{ generation: 1 }, { revision: 0 }, { copy: randomUUID() }])
       await check({ ...inspect, environment: { ...environment, ...patch } }, 'unavailable');
     for (const patch of [
