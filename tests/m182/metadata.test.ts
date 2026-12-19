@@ -8,6 +8,8 @@ import { sample } from '../fixtures/library-sample.ts';
 import { initialize } from '../../packages/storage-local/src/index.ts';
 import { access } from '../../packages/storage-local/src/developer/plans.ts';
 import { metadata } from '../../packages/storage-local/src/developer/metadata.ts';
+import { projectHistory } from '../../packages/storage-local/src/developer/project-history.ts';
+import { rebuild } from '../../packages/storage-local/src/catalog.ts';
 import type { Session } from '../../packages/storage-local/src/ledger.ts';
 import type { Capture } from '../../packages/storage-local/src/model.ts';
 import { pair, sha, signature } from '../../packages/storage-local/src/keys.ts';
@@ -119,6 +121,109 @@ async function synthetic(s: Session, failed: boolean) {
   s.state.captures.set(c.id, c);
   return { c, doc };
 }
+
+it('keeps history search and inspection bound to the project, trust and library revision throughout a read', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'fz-history-'));
+  const o = { home: join(root, 'private'), provider: 'disposable' as const };
+  try {
+    await initialize(o, async () => true);
+    // Construct an isolated catalogue for the same in-memory adoption as the
+    // metadata checks below. No fixture is enrolled into the signed ledger.
+    const { c, exchange, trusted, path } = await access(o, false, async (s) => {
+      const { c } = await synthetic(s, false);
+      rebuild(s.root, s.state);
+      const db = c.parts.find((p) => p.role === 'database')!;
+      return {
+        c,
+        exchange: s.ring.exchange!,
+        trusted: [...s.state.trusted],
+        path: join(s.root, 'objects', db.file),
+      };
+    });
+    let drift: 'head' | 'trust' | 'project' | undefined;
+    let observed: Session | undefined;
+    const scope = (s: Session) => {
+      const repeated = observed === s;
+      observed = s;
+      s.ring.exchange = exchange;
+      s.state.captures.set(c.id, c);
+      for (const tag of trusted) s.state.trusted.add(tag);
+      return {
+        project: repeated && drift === 'project' ? randomUUID() : c.project,
+        head: repeated && drift === 'head' ? sha('changed') : s.state.hash,
+        trust: repeated && drift === 'trust' ? sha('changed trust') : sha('trusted'),
+      };
+    };
+    const history = projectHistory(
+      o,
+      scope,
+      (_, key) => new Set(key.name === 'Selected' ? [c.id] : []),
+    );
+    const request = {
+      valid: () => true,
+      session: randomUUID(),
+      epoch: sha('launch'),
+      terms: {},
+      limit: 10,
+      cursor: null,
+    };
+    const collection = { name: 'Selected', revision: sha('collection') };
+    try {
+      const first = history.search(request);
+      await expect(history.search(request)).rejects.toMatchObject({ reason: 'busy' });
+      const page = await first;
+      expect(page.items).toMatchObject([
+        { id: c.id, trust: 'verified', availability: 'database-only', relationship: 'unknown' },
+      ]);
+      expect(await history.search({ ...request, collection })).toEqual(page);
+      expect(
+        (await history.search({ ...request, collection: { ...collection, name: 'Empty' } })).items,
+      ).toEqual([]);
+      expect(await history.inspect(request, c.id)).toMatchObject({
+        revision: page.revision,
+        record: { selection: 'database-only' },
+      });
+      for (const changed of ['head', 'trust', 'project'] as const) {
+        drift = changed;
+        await expect(history.search(request)).rejects.toMatchObject({ reason: 'conflict' });
+        await expect(history.inspect(request, c.id)).rejects.toMatchObject({ reason: 'conflict' });
+      }
+      drift = undefined;
+      await expect(
+        history.inspect({ ...request, connected: () => false }, c.id),
+      ).rejects.toMatchObject({ reason: 'conflict' });
+      await expect(history.inspect({ ...request, valid: () => false }, c.id)).rejects.toMatchObject(
+        { reason: 'revoked' },
+      );
+      await expect(history.search({ ...request, cursor: sha('foreign') })).rejects.toMatchObject({
+        reason: 'conflict',
+      });
+      unlinkSync(path);
+      expect((await history.search(request)).items).toMatchObject([
+        { trust: 'verified', availability: 'unavailable' },
+      ]);
+      history.revoke(request.session);
+      c.signature = '0'.repeat(128);
+      expect((await history.search(request)).items).toMatchObject([
+        {
+          trust: 'unverified',
+          availability: 'unavailable',
+          test: null,
+          branch: null,
+          status: 'unknown',
+          saved: null,
+          retry: null,
+          related: null,
+        },
+      ]);
+    } finally {
+      history.close();
+    }
+    await expect(history.inspect(request, c.id)).rejects.toMatchObject({ reason: 'revoked' });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 it.each([false, true])('projects a signed attempt with image failure %s', async (failed) => {
   const root = mkdtempSync(join(tmpdir(), 'fz-metadata-'));

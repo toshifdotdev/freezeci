@@ -147,6 +147,60 @@ it('preserves signed history after payload loss and still rejects full verificat
   }
 });
 
+it('withholds ambiguous, untrusted and incompatible retry comparisons in either direction', () => {
+  const base = example(1);
+  const retry = example(2);
+  const unknown = { relationship: 'unknown', related: null };
+  const variants: [Entry, Entry][] = [
+    [base, { ...retry, trust: 'unverified' }],
+    [{ ...base, trust: 'unverified' }, retry],
+    [base, { ...retry, test: 'reservation' }],
+    [{ ...base, retry: 1 }, retry],
+    [base, { ...retry, retry: 0 }],
+    [{ ...base, comparisonOf: retry.id }, retry],
+  ];
+  for (const [left, right] of variants) {
+    const index = new DiscoveryIndex(project, 'pairs', [left, right], now);
+    try {
+      expect(index.relation(left)).toEqual(unknown);
+      expect(index.relation(right)).toEqual(unknown);
+    } finally {
+      index.close();
+    }
+  }
+  const self = { ...example(4), comparisonOf: id(4) };
+  const index = new DiscoveryIndex(project, 'ambiguous', [base, retry, example(3), self], now);
+  try {
+    expect(index.relation(base)).toEqual(unknown);
+    expect(index.relation(self)).toEqual(unknown);
+    expect(index.relation(retry)).toMatchObject({
+      relationship: 'linked',
+      related: { id: base.id },
+    });
+  } finally {
+    index.close();
+  }
+  expect(index.relation(retry)).toEqual(unknown);
+});
+
+it('uses inclusive time bounds and rejects old cursors after clock rollback', () => {
+  const newest = { ...example(1), created: new Date(now - 1).toISOString() };
+  const oldest = { ...example(3), created: new Date(now - 10000).toISOString() };
+  const index = new DiscoveryIndex(project, 'dates', [oldest, newest, example(2)], now);
+  try {
+    expect(
+      index.search(project, 'dates', { from: created, through: created }, 3, null, now).items,
+    ).toEqual([example(2)]);
+    const first = index.search(project, 'dates', {}, 1, null, now + 10);
+    expect(first.items).toEqual([newest]);
+    expect(first.next).toBeTruthy();
+    expect(() => index.search(project, 'dates', {}, 1, first.next, now + 9)).toThrow('conflict');
+    expect(() => index.search(project, 'dates', {}, 1, first.next, now + 11)).toThrow('conflict');
+  } finally {
+    index.close();
+  }
+});
+
 it('only links signed comparisons and binds substring search to its own cursor', () => {
   const base = example(1);
   const retry = { ...example(2), comparisonOf: base.id, status: 'passed' as const };

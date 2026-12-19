@@ -1484,6 +1484,110 @@ it('discards a delayed disclosure when selection, rights or the active tab chang
   }
 });
 
+it('keeps copy previews behind working-copy permission and sends only the selected operation and revision', async () => {
+  const copy = { handle: randomUUID(), generation: 3, revision: 8 };
+  type Change = NonNullable<Parameters<ReturnType<typeof session>['plan']>[1]>;
+  const changes = [
+    {
+      kind: 'mutation',
+      request: { ...copy, action: 'db edit', edit: { kind: 'update', before: 400, after: 200 } },
+    },
+    {
+      kind: 'database',
+      request: {
+        ...copy,
+        action: 'db query',
+        pageFrom: null,
+        query: { table: 'inventory', fields: ['sku'], filter: null, direction: 'asc', limit: 1 },
+      },
+    },
+    { kind: 'runner', request: { ...copy, action: 'rerun', from: 'clean' } },
+    { kind: 'logs', request: { ...copy, action: 'app logs' } },
+    { kind: 'application', request: { ...copy, action: 'app inspect' } },
+    {
+      kind: 'checkpoint',
+      request: { ...copy, action: 'env reset', checkpoint: null, loss: 'safety' },
+    },
+  ] satisfies Change[];
+  const restricted = create();
+  restricted.caps.history = true;
+  try {
+    await restricted.ui.pair('synthetic');
+    for (const change of [...changes, { kind: 'facts' as const, ...copy }]) {
+      await restricted.ui.plan(null, change);
+      expect(restricted.last().message).toContain('record changed');
+      expect(restricted.last().plan).toBeNull();
+    }
+    expect(restricted.port.preview).not.toHaveBeenCalled();
+    expect(restricted.port.submit).not.toHaveBeenCalled();
+  } finally {
+    restricted.ui.stop();
+  }
+  for (const change of changes) {
+    const { ui, port, caps, plan, last } = create();
+    caps.history = true;
+    caps.workingCopies = true;
+    const preview = { ...plan, action: change.request.action };
+    port.preview.mockResolvedValueOnce(preview);
+    try {
+      await ui.pair('synthetic');
+      await ui.plan(null, change);
+      expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+        ...change.request,
+        epoch: caps.epoch,
+        target: caps.target,
+      });
+      expect(last().plan).toEqual(preview);
+      await ui.submit();
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.stop();
+    }
+  }
+});
+
+it('discards a late export proposal after tab closure or library rotation without exposing the old approval', async () => {
+  for (const reason of ['close', 'rotate'] as const) {
+    const { ui, port, caps, plan, last, received } = create();
+    caps.history = true;
+    caps.canPin = false;
+    const attempt = randomUUID();
+    let done!: (p: Wire['Plan']) => void;
+    port.preview.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          done = resolve;
+        }),
+    );
+    try {
+      await ui.pair('synthetic');
+      await ui.plan(null, { kind: 'pin', attempt });
+      expect(port.preview).not.toHaveBeenCalled();
+      const pending = ui.plan(null, { kind: 'exchange', attempt, mode: 'database-only' });
+      expect(port.preview).toHaveBeenCalledExactlyOnceWith({
+        action: 'exchange export',
+        target: caps.target,
+        epoch: caps.epoch,
+        attempt,
+        mode: 'database-only',
+      });
+      if (reason === 'close') ui.stop();
+      else port.epoch.mockReturnValue('d'.repeat(64));
+      const count = received.length;
+      done({ ...plan, action: 'exchange export' });
+      await pending;
+      if (reason === 'close') expect(received).toHaveLength(count);
+      else expect(last().message).toContain('library changed during review');
+      expect(last().plan).toBeNull();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(port.decision).not.toHaveBeenCalled();
+      expect(port.submit).not.toHaveBeenCalled();
+    } finally {
+      ui.stop();
+    }
+  }
+});
+
 it('binds each restore mode to the selected attempt with no automatic submission', async () => {
   for (const mode of ['full', 'database-only'] as const) {
     const { ui, port, caps, plan } = create();

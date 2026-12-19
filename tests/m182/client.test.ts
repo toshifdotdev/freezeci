@@ -786,6 +786,22 @@ it('binds private history reads to their selectors and keeps criteria out of pat
   });
   expect(await t.api.search(scope, filter)).toEqual(page);
   expect(t.requests.at(-1)).toBe('POST /local/v1/investigations/search');
+  const saved: Wire['Saved'] = {
+    ...project,
+    revision: key(79),
+    collections: [{ name: 'Recent failures', size: 3 }],
+    views: [],
+  };
+  t.send(saved);
+  expect(await t.api.saved(scope)).toEqual(saved);
+  for (const patch of [
+    { scope: key(80) },
+    { epoch: key(81) },
+    { collections: [...saved.collections, { name: 'Recent failures', size: 2 }] },
+  ]) {
+    t.send({ ...saved, ...patch });
+    await refused(t.api.saved(scope));
+  }
   const summary = {
     ...project,
     attempt,
@@ -1199,6 +1215,29 @@ it('refuses inconsistent copy permissions, state and controls before a paired ta
   const allowed = { ...view, items: [granted] };
   t.send(allowed);
   expect(await read()).toEqual(allowed);
+  const prepared = {
+    ...granted,
+    revision: 2,
+    edits: 1,
+    modified: true,
+    verified: false,
+    prepared: randomUUID(),
+    lastEdit: { revision: 2, kind: 'update', outcome: 'committed', at: 40 },
+  };
+  t.send({ ...view, items: [prepared] });
+  expect((await read()).items).toEqual([prepared]);
+  for (const patch of [
+    { scope: key(818) },
+    { epoch: key(819) },
+    { more: true },
+    { items: [{ ...prepared, number: 2 }] },
+    { items: [{ ...prepared, mode: 'database-only' }] },
+    { items: [{ ...prepared, revision: 1 }] },
+    { items: [{ ...prepared, phase: 'stopped', controls: ['env idle-stop'] }] },
+  ]) {
+    t.send({ ...view, ...patch });
+    await refused(read());
+  }
   for (const patch of [
     { reviewLogs: true },
     { editDatabase: true },

@@ -1571,6 +1571,15 @@ it('expands read scope only on terminal opt-in and fences in-flight revocation',
   };
   const result = await history.search(search);
   expect(result).toMatchObject({ items: [], next: null, revision: before.head });
+  const readers = Array.from({ length: 3 }, () => randomUUID());
+  for (const session of readers) await history.search({ ...search, session });
+  const extra = { ...search, session: randomUUID() };
+  await expect(history.search(extra)).rejects.toMatchObject({ reason: 'quota' });
+  for (const session of readers) history.revoke(session);
+  await expect(history.search(extra)).resolves.toMatchObject({ items: [] });
+  await expect(
+    history.search({ ...extra, collection: { name: 'Private', revision: sha('revision') } }),
+  ).rejects.toMatchObject({ reason: 'unavailable' });
   await expect(history.search({ ...search, connected: () => false })).rejects.toMatchObject({
     reason: 'conflict',
   });
@@ -2247,7 +2256,7 @@ it('requires the same restore plan and verified generation before acknowledging 
   await reconcileObserved('stopped');
 }, 30000);
 
-it('recognizes a repaired generation only through its matching signed recovery chain', async () => {
+async function repairedGeneration(lostReply: boolean) {
   const { native, store, pick, change, operation, audit, before } = await interrupted();
   const copy = randomUUID(),
     retry = randomUUID(),
@@ -2291,7 +2300,7 @@ it('recognizes a repaired generation only through its matching signed recovery c
         },
       };
       transaction(s.db, () => put(s, repair));
-      if (id === last)
+      if (id === last && !lostReply)
         push(s, {
           schema: 'freezeci.progress/1',
           stream: id,
@@ -2316,6 +2325,8 @@ it('recognizes a repaired generation only through its matching signed recovery c
     action: 'recover',
     phase: 'removed',
     volumeCleared: true,
+    sealed: true,
+    deleting: false,
   };
   const sample = vi.spyOn(records, 'scan').mockImplementation((s) => {
     s.state.work.set(copy, { ...work } as Parameters<typeof s.state.work.set>[1]);
@@ -2323,7 +2334,55 @@ it('recognizes a repaired generation only through its matching signed recovery c
   });
   try {
     const status = async () => (await native.list()).find((row) => row.operation === operation);
+    if (lostReply) {
+      // The last repair completed but did not write its terminal event.
+      // Reconcile that operation first, then check the ancestor's disposition.
+      expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+      const granted = await openDispatch(
+        store,
+        { ...pick, history: true, workingCopies: true, manageCopies: true, reviewRestore: true },
+        outcome,
+      );
+      const originalGet = records.get;
+      const observed = vi.spyOn(records, 'get').mockImplementation((s, id) => {
+        if (id === last)
+          s.state.work.set(copy, { ...work } as Parameters<typeof s.state.work.set>[1]);
+        return originalGet(s, id);
+      });
+      try {
+        const review = await granted.prepare({
+          session: randomUUID(),
+          action: 'reconcile',
+          subject: last,
+          sequence: 0,
+        });
+        expect(review.challenge.subject?.disposition).toBe('removed');
+        const receipt = await review.claim(true, () => {});
+        expect(receipt.state).toBe('complete');
+        expect((await granted.read(last)).status).toMatchObject({
+          state: 'reconciled-removed',
+          receipt: { id: receipt.operation },
+        });
+        expect(await status()).toMatchObject({ state: 'uncertain', recoverable: true });
+        work.phase = 'stopped';
+        expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+        expect(await audit()).toEqual(before);
+      } finally {
+        observed.mockRestore();
+        granted.history?.close();
+      }
+      return;
+    }
     expect(await status()).toMatchObject({ state: 'uncertain', recoverable: true, receipt: null });
+    work.phase = 'stopped';
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: true });
+    work.sealed = false;
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+    work.sealed = true;
+    work.deleting = true;
+    expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+    work.deleting = false;
+    work.phase = 'removed';
     work.generation++;
     expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
     work.generation--;
@@ -2333,6 +2392,16 @@ it('recognizes a repaired generation only through its matching signed recovery c
     work.volumeCleared = false;
     expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
     work.volumeCleared = true;
+    for (const change of [
+      { operation: randomUUID() },
+      { action: 'restore' },
+      { result: 'failed' },
+    ]) {
+      const saved = { ...work };
+      Object.assign(work, change);
+      expect(await status()).toMatchObject({ state: 'uncertain', recoverable: false });
+      Object.assign(work, saved);
+    }
     await access(store, true, async (s) => {
       const record = get(s, retry);
       if (record?.kind !== 'operation' || !record.dispatch?.repairOf) throw Error('missing repair');
@@ -2344,7 +2413,11 @@ it('recognizes a repaired generation only through its matching signed recovery c
   } finally {
     sample.mockRestore();
   }
-});
+}
+it('recognizes a repaired generation only through its matching signed recovery chain', async () =>
+  repairedGeneration(false));
+it('requires a separate reconciliation receipt when a repair loses its terminal response', async () =>
+  repairedGeneration(true));
 
 it('reserves cancellation, native repair and both reconciliation rows through a degraded restore', async () => {
   const { store, native, pin } = await create();
@@ -3671,6 +3744,87 @@ it('rejects missing, stale and inconsistent edit approval clocks without journal
 // identity, capture, and operation ID is insufficient without its read or
 // write grant. Verify both signed receipts without starting a native task.
 type CopyControl = 'env stop' | 'env remove' | 'env idle-stop' | 'env recover';
+// Stop inside the start transaction. Capture the real approval checks and
+// exercise them on detached reads without committing a start or any effect.
+async function checkWriterFences(
+  store: Parameters<typeof access>[0],
+  ticket: Awaited<ReturnType<Awaited<ReturnType<typeof openDispatch>>['prepare']>>,
+  action: 'db edit' | 'env stop',
+) {
+  const hold = new Error('Foreground tab withdrew');
+  const guard = vi.fn().mockImplementationOnce(() => {
+    throw hold;
+  });
+  const start = vi.spyOn(records, 'start');
+  const native = vi.spyOn(lab, 'investigate').mockRejectedValue(new Error('Unexpected write'));
+  try {
+    await expect(ticket.start(guard)).rejects.toBe(hold);
+    expect(start).toHaveBeenCalledOnce();
+    expect(guard).toHaveBeenCalledOnce();
+    expect(native).not.toHaveBeenCalled();
+    const permit = start.mock.calls[0]![3]!;
+    const id = ticket.request.operation;
+    await access(store, false, async (s) => {
+      const queued = get(s, id);
+      if (queued?.kind !== 'operation' || queued.dispatch?.phase !== 'queued')
+        throw Error('Start did not roll back');
+      expect(queued.dispatch.action).toBe(action);
+      expect(queued.events).toEqual([]);
+      const changed = (
+        patch: Partial<Activity>,
+        fields: Partial<records.Dispatch> = {},
+      ): Activity => ({ ...queued, ...patch, dispatch: { ...queued.dispatch!, ...fields } });
+      guard.mockClear();
+      for (const fields of [
+        { session: randomUUID() },
+        { binding: sha('different plan') },
+        { actor: sha('other actor') },
+        { scope: sha('other library') },
+      ]) {
+        expect(() => permit.start(s, changed({}, fields))).toThrow(/^conflict$/);
+      }
+      if (action === 'db edit') {
+        expect(permit.editDecision?.deadline).toBe(queued.expires);
+        expect(() => permit.start(s, changed({ expires: queued.expires + 1 }))).toThrow(
+          /^conflict$/,
+        );
+      }
+      const read = records.get;
+      const effect = (row: Activity) => {
+        const snapshot = vi
+          .spyOn(records, 'get')
+          .mockImplementation((ctx, key) => (key === id ? row : read(ctx, key)));
+        try {
+          permit.effect(s);
+        } finally {
+          snapshot.mockRestore();
+        }
+      };
+      expect(() => effect(queued)).toThrow(/^conflict$/);
+      expect(() => effect(changed({}, { phase: 'started', session: randomUUID() }))).toThrow(
+        /^conflict$/,
+      );
+      for (const row of [
+        changed({ digest: sha('different request') }),
+        changed({ command: 'pin' }),
+        changed({}, { action: 'pin' }),
+      ]) {
+        expect(() => permit.start(s, row)).toThrow(/^denied$/);
+        row.dispatch!.phase = 'started';
+        expect(() => effect(row)).toThrow(/^denied$/);
+      }
+      expect(guard).not.toHaveBeenCalled();
+      permit.start(s, queued);
+      effect(changed({}, { phase: 'started' }));
+      expect(guard).toHaveBeenCalledTimes(action === 'db edit' ? 3 : 2);
+      expect(get(s, id)).toEqual(queued);
+    });
+  } finally {
+    native.mockRestore();
+    start.mockRestore();
+  }
+}
+
 async function cancelStudy(
   action:
     | CopyControl
@@ -3743,6 +3897,10 @@ async function cancelStudy(
       sequence: 0,
       receipt: null,
     });
+    if (action === 'db edit' || action === 'env stop') {
+      await checkWriterFences(store, ticket, action);
+      expect((await port.read(queued.operation)).status).toEqual(queued);
+    }
     const cancel = {
       action: 'cancel' as const,
       subject: queued.operation,

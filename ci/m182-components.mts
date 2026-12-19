@@ -593,7 +593,15 @@ export async function exercise(sources: Map<string, string>, counter: string) {
           await button('Refresh activity').click();
           const choose = async (id: string) => {
             await page.locator('.open-commands').click();
-            await page.locator('#cmd-' + id).click();
+            await expect(search).toBeFocused();
+            const option = commandList.locator('#cmd-' + id);
+            await expect(option).toHaveAttribute('aria-disabled', 'false');
+            // Hover changes the detail panel and can scroll the active option.
+            // Observe that transition before committing a single pointer click.
+            await option.hover();
+            await expect(search).toHaveAttribute('aria-activedescendant', 'cmd-' + id);
+            await expect(option).toHaveAttribute('aria-selected', 'true');
+            await option.click();
             await expect(search).toHaveCount(0);
           };
           await expect(button('New pin request')).toBeEnabled();
