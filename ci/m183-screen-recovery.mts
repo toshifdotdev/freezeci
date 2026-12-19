@@ -708,6 +708,50 @@ async function receiptGuidance(page: Page) {
     ).toHaveCount(0);
   }
   await observe(page, 'original');
+  const hints = [
+    'Do not reapply the edit',
+    'Do not reapply the edit',
+    'Do not resend the archive',
+    'Inspect this generation',
+    'Inspect this generation',
+    'Do not submit again',
+    'This will never repeat the request',
+  ];
+  await observe(page, 'uncertain-records');
+  await refresh.press('Enter');
+  await expect(rows).toHaveCount(hints.length);
+  for (const [index, hint] of hints.entries()) {
+    const row = rows.nth(index);
+    const operation = await row.locator('code').innerText();
+    await row.press('Enter');
+    await expect(receipt.locator('code').first()).toHaveText(operation);
+    await expect(receipt).toContainText(hint);
+    await expect(receipt.locator('.receipt-result')).toHaveCount(0);
+    await expect(button(receipt, 'Review reconciliation')).toHaveCount(
+      index === hints.length - 1 ? 1 : 0,
+    );
+  }
+  const id = await receipt.locator('code').first().innerText();
+  await observe(page, 'original');
+  await observe(page, 'unavailable-record');
+  await button(receipt, 'Check this operation').press('Enter');
+  const pending = page.locator('.decision').filter({ hasText: 'Pending outcome' });
+  const retry = button(pending, 'Check outcome');
+  await expect(pending).toContainText(id);
+  await expect(receipt).toHaveCount(0);
+  await expect(refresh).toBeDisabled();
+  await retry.press('Enter');
+  await expect(page.locator('.feedback')).toContainText('Outcome still unknown');
+  await expect(pending).toContainText(id);
+  await expect(refresh).toBeDisabled();
+  await observe(page, 'original');
+  await observe(page, 'uncertain-records');
+  await retry.press('Enter');
+  await expect(receipt).toContainText(id);
+  await expect(receipt).toContainText(hints.at(-1)!);
+  await expect(pending).toHaveCount(0);
+  await expect(refresh).toBeEnabled();
+  await observe(page, 'original');
   await refresh.press('Enter');
   await expect(receipt).toHaveCount(0);
   await expect(rows.first()).toContainText('Browse database page');

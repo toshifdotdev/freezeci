@@ -25,6 +25,8 @@ export type Scenario =
   | 'new-generation'
   | 'new-revision'
   | 'recovery-receipts'
+  | 'uncertain-records'
+  | 'unavailable-record'
   | 'pending-writer'
   | 'pending-reader'
   | 'facts-only'
@@ -78,6 +80,17 @@ const dispositions: ReadonlyArray<[Status['action'], Status['state']]> = [
   ['rerun', 'complete'],
 ];
 
+// No synthetic grants or live streams. The local journal has no final result.
+const unresolved: Status['action'][] = [
+  'db edit',
+  'db reconcile',
+  'exchange export',
+  'restore-full',
+  'env remove',
+  'rerun',
+  'pin',
+];
+
 function disposition(row: Status, index: number): Status {
   const [action, state] = dispositions[index]!;
   const id = state.startsWith('reconciled-')
@@ -118,13 +131,24 @@ export function channel(signal: AbortSignal): Client {
     },
     async list(cursor, stop) {
       const page = await source.list(cursor, stop);
+      if (applies('uncertain-records')) {
+        receipts = page.items.slice(0, unresolved.length).map((row, index) => ({
+          ...row,
+          action: unresolved[index]!,
+          state: 'uncertain' as const,
+          receipt: null,
+          recoverable: index === unresolved.length - 1,
+        }));
+        return { ...page, items: receipts };
+      }
       if (!applies('recovery-receipts')) return page;
       receipts = page.items.slice(0, dispositions.length).map(disposition);
       return { ...page, items: receipts };
     },
     async status(key, stop) {
       const row = await source.status(key, stop);
-      if (!applies('recovery-receipts')) return row;
+      if (applies('unavailable-record')) throw new Refused(404);
+      if (!applies('recovery-receipts') && !applies('uncertain-records')) return row;
       const receipt = receipts.find((entry) => entry.operation === row.operation);
       if (!receipt) throw new Error('Missing test disposition');
       return receipt;

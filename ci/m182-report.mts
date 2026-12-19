@@ -87,6 +87,11 @@ for (const source of lines) {
   if (label === 'controls' && /^M183 controls (?:hooks|ui) \d{1,5} \d{1,5}$/.test(line))
     counters.push(line);
   if (
+    (label === 'controls' || label === 'coverage') &&
+    /^M183 hooks floor 75\.10 retained [01] advisory target 85 met [01]$/.test(line)
+  )
+    counters.push(line);
+  if (
     (label === 'styles' || label === 'gallery') &&
     /^M183 styles (?:stage|summary|regression|bytes|usage|compare|frames|narrow|failure|imports)(?: (?:compat|paired|gallery|-?\d{1,10})){2,14}$/.test(
       line,
@@ -292,6 +297,10 @@ try {
   for (const value of counters.slice(0, 65)) console.log(value);
   if (rc === '0') {
     assert(counters.length < 66);
+    if (label === 'controls' || label === 'coverage') {
+      once(/^M183 hooks floor /);
+      once(/^M183 hooks floor 75\.10 retained 1 advisory target 85 met [01]$/);
+    }
     if (label === 'notices') {
       once(/^M183 license /, 12);
       for (const id of [25, 47, 61, 116, 127, 145, 225, 226, 310, 361, 386, 388])

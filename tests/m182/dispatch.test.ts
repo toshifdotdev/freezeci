@@ -1773,6 +1773,155 @@ it('requests cancellation of the exact importing database without declaring roll
 it('does not mistake cancellation of a full restore for its final operation receipt', async () =>
   cancelImport('full'));
 
+// Only host eligibility and the authenticated evidence view are synthetic.
+// Generate the native plan, sign it, and persist cancellation through the real port.
+async function restoreQueue(mode: 'full' | 'database-only') {
+  const { pick, store, pin, native, audit, before } = await create();
+  const port = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewRestore: true },
+    outcome,
+  );
+  const full = mode === 'full';
+  const action = full ? ('restore-full' as const) : ('restore-database' as const);
+  const peakBytes = full ? 1073741824 : 536870912;
+  const host = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('disposable host'));
+  const check = vi.spyOn(eligibility, 'preflight').mockResolvedValue({
+    doc: { policy: { project: pick.project }, attempt: { retry: 0 } },
+    image: full ? 'sha256:' + sha('image') : '',
+  } as eligibility.Evidence);
+  const execute = vi.spyOn(engine, 'execute').mockRejectedValue(new Error('Unexpected restore'));
+  try {
+    const ticket = await port.prepare({ ...pin, action });
+    expect(host).toHaveBeenCalledWith(true, peakBytes);
+    expect(check).toHaveBeenCalledWith(expect.anything(), pick.capture, mode, peakBytes);
+    expect(ticket.challenge).toMatchObject({
+      recipient: 'new-local-working-copy',
+      effect: action,
+      resources: [pick.capture],
+      restore: {
+        mode,
+        generation: 1,
+        peakBytes,
+        manifest: input.manifest,
+        effect: 'persist-until-explicit-removal',
+        storage: 'dedicated-plaintext-docker-volume',
+        network: 'loopback-only-private-namespace',
+        original: 'immutable',
+        idleMinutes: 0,
+        services: full ? ['postgres', 'application'] : ['postgres'],
+        resources: { application: full ? { memoryBytes: 201326592 } : null },
+      },
+    });
+    const guard = vi.fn();
+    const queued = await ticket.claim(true, guard);
+    expect(queued).toMatchObject({
+      action,
+      state: 'queued',
+      sequence: 0,
+      cancellable: true,
+      receipt: null,
+    });
+    const request = { ...pin, action: 'cancel' as const, subject: queued.operation };
+    await expect(native.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+    expect(await port.list()).toEqual([queued]);
+    const cancel = await port.prepare(request);
+    expect(cancel.challenge).toMatchObject({
+      subject: {
+        id: queued.operation,
+        phase: 'queued',
+        restore: {
+          copy: ticket.challenge.restore!.copy,
+          command: 'restore',
+          generation: 1,
+          manifest: input.manifest,
+          mode,
+        },
+      },
+    });
+    const receipt = await cancel.claim(true, guard);
+    expect(receipt).toMatchObject({
+      state: 'complete',
+      subject: queued.operation,
+      receipt: { exit: 0 },
+    });
+    await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+    await ticket.withdraw();
+    const { status } = await port.read(queued.operation);
+    expect(status).toMatchObject({
+      state: 'cancelled',
+      cancellable: false,
+      receipt: { exit: 130, reason: 'cancelled' },
+    });
+    expect(await port.list()).toEqual([receipt, status]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(await audit()).toEqual(before);
+  } finally {
+    execute.mockRestore();
+    check.mockRestore();
+    host.mockRestore();
+    port.history?.close();
+  }
+}
+it('cancels the signed full restore before either service can start', async () =>
+  restoreQueue('full'));
+it('binds database-only cancellation to the reviewed destination without authorizing an app', async () =>
+  restoreQueue('database-only'));
+
+it('refuses mismatched signed restore plans and limits preflight errors before creating a queue entry', async () => {
+  const { store, pick, pin, audit, before } = await create();
+  const port = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewRestore: true },
+    outcome,
+  );
+  const propose = plans.proposeChange;
+  const proposal = vi.spyOn(plans, 'proposeChange');
+  const host = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('disposable host'));
+  const check = vi.spyOn(eligibility, 'preflight').mockResolvedValue({
+    doc: { policy: { project: pick.project }, attempt: { retry: 0 } },
+    image: '',
+  } as eligibility.Evidence);
+  const request = { ...pin, action: 'restore-database' as const };
+  try {
+    for (const [reason, expected] of [
+      ['capacity', 'reserve'],
+      ['busy', 'busy'],
+      ['authority', 'denied'],
+      ['ownership', 'denied'],
+      ['untrusted', 'denied'],
+      ['revoked', 'denied'],
+      ['image', 'unavailable'],
+    ] as const) {
+      proposal.mockRejectedValueOnce(new plans.Rejection(reason));
+      await expect(port.prepare(request)).rejects.toMatchObject({ reason: expected });
+    }
+    for (const mismatch of ['operation', 'capture', 'mode'] as const) {
+      proposal.mockImplementationOnce((o, a, id) => {
+        if (a.command !== 'restore') throw Error('unexpected command');
+        return propose(
+          o,
+          {
+            ...a,
+            target: mismatch === 'capture' ? randomUUID() : a.target,
+            mode: mismatch === 'mode' ? 'full' : a.mode,
+          },
+          mismatch === 'operation' ? randomUUID() : id,
+        );
+      });
+      await expect(port.prepare(request)).rejects.toMatchObject({ reason: 'denied' });
+    }
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(await port.list()).toEqual([]);
+    expect(await audit()).toEqual(before);
+  } finally {
+    proposal.mockRestore();
+    check.mockRestore();
+    host.mockRestore();
+    port.history?.close();
+  }
+});
+
 async function reconcileObserved(
   scenario: 'committed' | 'rolled-back' | 'retained' | 'removed' | 'stopped',
 ) {
@@ -2923,7 +3072,7 @@ async function withStudy(
     capture: string;
     overlay: (apply: (s: Session) => void) => void;
   }) => Promise<void>,
-  recorded?: 'app logs' | 'db query' | 'finding list' | 'cancel' | 'held',
+  recorded?: 'app logs' | 'db query' | 'finding list' | 'facts' | 'cancel' | 'held',
 ) {
   const { store, pick, pin, audit, before } = await create();
   const port = await openDispatch(
@@ -2933,6 +3082,7 @@ async function withStudy(
       history: true,
       workingCopies: true,
       manageCopies: true,
+      reviewFacts: true,
       reviewDatabase: true,
       editDatabase: true,
       reviewApplication: true,
@@ -2943,8 +3093,9 @@ async function withStudy(
     recorded && recorded !== 'cancel' && recorded !== 'held'
       ? {
           success: (id, data, command) => {
-            if (command !== recorded) throw Error('Unexpected result');
-            return success(recorded, id, data, 'complete');
+            const expected = recorded === 'facts' ? 'db rows' : recorded;
+            if (command !== expected) throw Error('Unexpected result');
+            return success(expected, id, data, 'complete');
           },
           failure: idle,
         }
@@ -3106,6 +3257,96 @@ type RequestFields = Omit<
   Parameters<Awaited<ReturnType<typeof openDispatch>>['prepare']>[0],
   'session' | 'subject' | 'sequence'
 >;
+it('rechecks the exact sealed copy for a one-row disclosure before signing and at consent', async () => {
+  await withStudy(async ({ environment, overlay, sign, port }) => {
+    const request = { action: 'facts' as const, facts: environment };
+    const ticket = await sign(request);
+    expect(ticket.challenge).toMatchObject({
+      effect: 'facts',
+      recipient: 'requesting-paired-tab',
+      facts: { ...environment, table: 'orders', limit: 1, fields: ['status', 'amount_cents'] },
+    });
+    const guard = vi.fn();
+    for (const patch of [
+      { copy: randomUUID() },
+      { slot: randomUUID() },
+      { capture: randomUUID() },
+      { manifest: sha('other') },
+      { generation: 3 },
+      { revision: 2 },
+      { revision: undefined },
+      { phase: 'stopped' },
+      { result: 'failed' },
+      { verified: false },
+      { verifiedAt: null },
+      { dirty: true },
+      { pending: { id: randomUUID() } },
+      { build: sha('changed') },
+      { sealed: false },
+      { deleting: true },
+      { detach: randomUUID() },
+    ]) {
+      overlay((s) => Object.assign(s.state.work.get(environment.copy)!, patch));
+      await expect(sign(request)).rejects.toMatchObject({ reason: 'unavailable' });
+      await expect(ticket.claim(true, guard)).rejects.toMatchObject({ reason: 'unavailable' });
+    }
+    overlay((s) => {
+      const copy = s.state.work.get(environment.copy)!;
+      const slot = randomUUID();
+      s.state.work.set(slot, { ...copy, slot });
+    });
+    await expect(sign(request)).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(guard).not.toHaveBeenCalled();
+    expect(await port.list()).toEqual([]);
+  });
+});
+
+it('returns the approved facts once and stores only redacted receipt data', async () => {
+  const read = vi.spyOn(lab, 'investigate').mockImplementation(async (c) => {
+    if (c.action.command !== 'db rows') throw Error('Unexpected read');
+    expect(c.action.query).toMatchObject({ table: 'orders', limit: 1, direction: 'asc' });
+    c.check();
+    return {
+      schema: 'freezeci.study/1',
+      target: c.action.target,
+      issue: null,
+      payload: {
+        table: 'orders',
+        total: 1,
+        next: null,
+        asOf: 123,
+        items: [{ values: { marker: '[masked]', amount_cents: '2400', status: 'pending' } }],
+      },
+    };
+  });
+  try {
+    await withStudy(async ({ sign, port, environment }) => {
+      const ticket = await sign({ action: 'facts', facts: environment });
+      const guard = vi.fn(),
+        deliver = vi.fn();
+      const queued = await ticket.claim(true, guard);
+      await ticket.start(guard, undefined, deliver);
+      expect(deliver).toHaveBeenCalledWith({
+        table: 'orders',
+        status: 'pending',
+        amountCents: 2400,
+        at: 123,
+      });
+      await expect(ticket.start(guard, undefined, deliver)).rejects.toMatchObject({
+        reason: 'conflict',
+      });
+      expect(read).toHaveBeenCalledOnce();
+      expect(deliver).toHaveBeenCalledOnce();
+      expect((await port.read(queued.operation)).status).toMatchObject({
+        action: 'facts',
+        state: 'complete',
+      });
+    }, 'facts');
+  } finally {
+    read.mockRestore();
+  }
+});
+
 it('separates application inspection, build retention and one-tab log disclosure in signed decisions', async () => {
   await withStudy(async ({ sign, environment }) => {
     for (const action of [
