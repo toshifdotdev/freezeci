@@ -1074,6 +1074,76 @@ it('discloses only selected diagnostic counters and consumes the preview proof o
   }
 });
 
+it('withholds the terminal support reference after a revision change and during recovery hold', async () => {
+  const { key, pair, fixture, call } = await host();
+  const api = fixture.api;
+  const check = api.check;
+  let held = false;
+  api.check = async () => {
+    const state = await check();
+    return { ...state, history: true, reason: held ? 'hold' : state.reason };
+  };
+  const tab = await pair();
+  const selection = { health: true, operations: false, resources: false, copies: false };
+  const reference = 'abcdef012345';
+  const fields = {
+    health: 'ready' as const,
+    operations: null,
+    availableMiB: null,
+    copiesNeedingAttention: null,
+  };
+  let change = true;
+  const take = vi.fn(() => undefined);
+  api.support = {
+    mode: 'support',
+    take,
+    async preview(gate, _revision, filter, connected) {
+      expect(gate.valid() && connected()).toBe(true);
+      expect(filter).toEqual(selection);
+      if (change) fixture.advance();
+      return { review: reference, fields };
+    },
+  };
+  const preview = vi.spyOn(api.support, 'preview');
+  const request = async () => {
+    const cap = dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+    );
+    return call(
+      key.message(prefix + 'diagnostics/preview', {
+        tab,
+        scope: cap.target,
+        nonce: cap.nonces[0]!,
+        method: 'POST',
+        content: JSON.stringify(selection),
+      }),
+    );
+  };
+  const stale = await request();
+  expect(stale.status).toBe(409);
+  expect(stale.raw).not.toContain(reference);
+  expect(preview).toHaveBeenCalledOnce();
+  change = false;
+  held = true;
+  const restricted = await request();
+  expect(restricted.status).toBe(200);
+  expect(dto.DiagnosticReport.parse(JSON.parse(restricted.raw))).toMatchObject({
+    review: null,
+    fields: { ...fields, health: 'hold' },
+  });
+  expect(preview).toHaveBeenCalledOnce();
+  held = false;
+  const current = await request();
+  expect(current.status).toBe(200);
+  expect(dto.DiagnosticReport.parse(JSON.parse(current.raw))).toMatchObject({
+    review: reference,
+    fields,
+  });
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(take).not.toHaveBeenCalled();
+  expect(fixture.requests).toEqual([]);
+});
+
 it('scopes investigation search, denies implicit history and burns each proof once', async () => {
   const { key, call, pair, fixture } = await host();
   const tab = await pair();
@@ -1184,7 +1254,7 @@ it('scopes investigation search, denies implicit history and burns each proof on
     bytes: 12,
     sha256: 'f'.repeat(64),
   } as const;
-  const inspect = vi.spyOn(fixture.api, 'inspect').mockResolvedValue({
+  const observation: Awaited<ReturnType<typeof fixture.api.inspect>> = {
     timing: {
       detectedAt: 1,
       exportStart: null,
@@ -1213,7 +1283,8 @@ it('scopes investigation search, denies implicit history and burns each proof on
     manifest: 'c'.repeat(64),
     signer: 'd'.repeat(64),
     components: [entry, { ...entry, id: randomUUID(), role: 'image', requiredFor: 'full' }],
-  });
+  };
+  const inspect = vi.spyOn(fixture.api, 'inspect').mockResolvedValue(observation);
   const detail = await get('investigations/' + attempt);
   expect(detail.status).toBe(200);
   expect(dto.Investigation.parse(JSON.parse(detail.raw))).toMatchObject({
@@ -1237,6 +1308,20 @@ it('scopes investigation search, denies implicit history and burns each proof on
   expect(dto.Components.parse(JSON.parse(repeated.raw)).items).toEqual(result.items);
   expect(inspect).toHaveBeenCalledTimes(4);
   expect(inspect.mock.calls.every((call) => call[2] === native)).toBe(true);
+  // A component handle is only a reference to this entry in this manifest.
+  inspect.mockResolvedValueOnce({ ...observation, manifest: 'b'.repeat(64) });
+  const replaced = await get('components/' + component);
+  expect(replaced.status).toBe(409);
+  inspect.mockResolvedValueOnce({
+    ...observation,
+    components: observation.components.filter((item) => item.id !== source),
+  });
+  const removed = await get('components/' + component);
+  expect(removed.status).toBe(404);
+  for (const response of [replaced, removed])
+    for (const secret of [source, native, component, entry.sha256, 'manifest'])
+      expect(response.raw).not.toContain(secret);
+  expect((await get('components/' + component)).status).toBe(200);
   const plan = async (intent: object) => {
     const cap = await capabilities();
     const response = await call(
@@ -1478,6 +1563,88 @@ it('checks copy identity again before returning a database page or run history',
   await check({ handle: next, generation: 1, revision }, 200);
   expect(runs).toHaveBeenCalledTimes(5);
   expect(pages).toHaveBeenCalledTimes(5);
+  expect(fixture.requests).toEqual([]);
+});
+
+it('discards all four in-flight library views when a paired tab advances to a new revision', async () => {
+  const { pair, key, fixture, call } = await host();
+  const api = fixture.api;
+  const check = api.check;
+  api.check = async () => ({ ...(await check()), history: true, workingCopies: true });
+  const capture = randomUUID(),
+    copy = randomUUID(),
+    buildId = randomUUID();
+  supplyEnvironment(fixture, capture, copy, buildId, () => 0);
+  const environments = api.environments;
+  const tab = await pair();
+  const renew = async () =>
+    dto.Capabilities.parse(
+      JSON.parse((await call(key.message(prefix + 'capabilities', { tab }))).raw),
+    );
+  const first = await renew();
+  const routes = ['environments', 'checkpoints', 'storage', 'investigations/saved'];
+  const read = (scope: string) =>
+    Promise.all(routes.map((path) => call(key.message(prefix + path, { tab, scope }))));
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const pending = new Set<string>();
+  const delay = async (path: string, valid: () => boolean, connected: () => boolean) => {
+    if (valid() && connected()) pending.add(path);
+    await barrier;
+  };
+  api.environments = async (gate, revision, connected) => {
+    const data = await environments(gate, revision, connected);
+    await delay('environments', gate.valid, connected);
+    return data;
+  };
+  api.checkpoints = async (gate, _rev, connected) => {
+    await delay('checkpoints', gate.valid, connected);
+    return { more: false, compareRows: false, items: [] };
+  };
+  api.storage = async (gate, _rev, connected) => {
+    await delay('storage', gate.valid, connected);
+    return storageTotals();
+  };
+  api.saved = async (gate, _rev, connected) => {
+    await delay('investigations/saved', gate.valid, connected);
+    return {
+      revision: 'a'.repeat(64),
+      views: [],
+      collections: [{ name: 'Private cases', size: 1 }],
+    };
+  };
+  const replies = read(first.target);
+  try {
+    await vi.waitFor(() => expect(pending).toEqual(new Set(routes)));
+    fixture.advance();
+    const next = await renew();
+    expect(next.target).not.toBe(first.target);
+    expect(next.epoch).not.toBe(first.epoch);
+  } finally {
+    release();
+  }
+  for (const response of await replies) {
+    expect(response.status).toBe(409);
+    for (const secret of [
+      first.target,
+      capture,
+      copy,
+      buildId,
+      'Private cases',
+      'items',
+      'physical',
+    ])
+      expect(response.raw).not.toContain(secret);
+  }
+  for (const response of await read(first.target)) expect(response.status).toBe(404);
+  const fresh = await renew();
+  for (const response of await read(fresh.target)) {
+    expect(response.status).toBe(200);
+    expect(JSON.parse(response.raw)).toMatchObject({ scope: fresh.target, epoch: fresh.epoch });
+    for (const id of [capture, copy, buildId]) expect(response.raw).not.toContain(id);
+  }
   expect(fixture.requests).toEqual([]);
 });
 

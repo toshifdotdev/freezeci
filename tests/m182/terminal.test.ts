@@ -275,51 +275,7 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
     expect(active()).toBe(true);
     const ctrl = new AbortController();
     const reference = '0123456789ab';
-    const ask = (effect: Review['effect']) =>
-      answer(
-        {
-          actor: 'fixture',
-          trust: 'fixture',
-          scope: 'fixture',
-          schema: 'freezeci.web-decision/1',
-          native: null,
-          instant: Date.now(),
-          plan: randomUUID(),
-          submission: randomUUID(),
-          resources: [pick[1]!],
-          recipient: 'selected-local-library',
-          owner: {
-            home: 'fixture',
-            target: pick[1]!,
-            project: '31cf5c24-4121-4d8a-9e63-c9a0f314c066',
-            principal: randomUUID(),
-            library: randomUUID(),
-            machine: 'synthetic',
-            revision: 'synthetic',
-            epoch: 1,
-            generation: 1,
-          },
-          project: 'checkout',
-          reference,
-          digest: reference + '0'.repeat(52),
-          operation: randomUUID(),
-          session: tab,
-          effect,
-          expires: Date.now() + 60000,
-          subject:
-            effect === 'pin'
-              ? null
-              : {
-                  id: randomUUID(),
-                  digest: 'fixture',
-                  phase: 'queued',
-                  sequence: 0,
-                  expires: Date.now() + 60000,
-                  disposition: effect === 'cancel' ? null : 'absent',
-                },
-        },
-        ctrl.signal,
-      );
+    const ask = (effect: Review['effect']) => answer(question(tab, reference, effect), ctrl.signal);
     const first = ask('pin');
     expect(await ask('cancel')).toBe(false);
     send('approve 000000000000');
@@ -361,6 +317,296 @@ it('Q5 holds one terminal question, clears aborted decisions, distinguishes comm
     await job;
   }
 });
+function question(tab: string, reference: string, effect: Review['effect']): Review {
+  return {
+    actor: 'fixture',
+    trust: 'fixture',
+    scope: 'fixture',
+    schema: 'freezeci.web-decision/1',
+    native: null,
+    instant: Date.now(),
+    plan: randomUUID(),
+    submission: randomUUID(),
+    resources: [pick[1]!],
+    recipient: 'selected-local-library',
+    owner: {
+      home: 'fixture',
+      target: pick[1]!,
+      project: '31cf5c24-4121-4d8a-9e63-c9a0f314c066',
+      principal: randomUUID(),
+      library: randomUUID(),
+      machine: 'synthetic',
+      revision: 'synthetic',
+      epoch: 1,
+      generation: 1,
+    },
+    project: 'checkout',
+    reference,
+    digest: reference + '0'.repeat(52),
+    operation: randomUUID(),
+    session: tab,
+    effect,
+    expires: Date.now() + 60000,
+    subject:
+      effect !== 'cancel' && effect !== 'reconcile'
+        ? null
+        : {
+            id: randomUUID(),
+            digest: 'fixture',
+            phase: 'queued',
+            sequence: 0,
+            expires: Date.now() + 60000,
+            disposition: effect === 'cancel' ? null : 'absent',
+          },
+  };
+}
+
+it('distinguishes local writes, disclosures and temporary runs before the terminal answers', async () => {
+  const { lines, send, tab, host, signals, fixture } = setup();
+  const job = ui([...pick, '--project-history', '--working-copies']);
+  try {
+    await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+    const [, answer] = vi.mocked(openDashboard).mock.calls[0]!;
+    const target = randomUUID();
+    const copy = { copy: target, generation: 2, revision: 1 };
+    const source = { ...copy, capture: pick[1]! };
+    const effectDetails = {
+      source,
+      network: 'private loopback only',
+      effects: ['inspect'],
+      recovery: 'Check receipt',
+      destination: null,
+    };
+    const review = async (
+      effect: Review['effect'],
+      details: Partial<Review>,
+      ...required: string[]
+    ) => {
+      const reference = randomUUID().replaceAll('-', '').slice(0, 12);
+      const decision = { ...question(tab, reference, effect), ...details };
+      const offset = lines.length;
+      const pending = answer(decision, new AbortController().signal);
+      const display = lines.slice(offset).join('');
+      send('deny ' + reference);
+      expect(await pending).toBe(false);
+      for (const phrase of [
+        effect,
+        decision.operation,
+        tab,
+        decision.digest,
+        'Type approve ' + reference,
+        ...required,
+      ])
+        expect(display).toContain(phrase);
+    };
+    await review(
+      'restore-full',
+      {
+        restore: {
+          mode: 'full',
+          copy: target,
+          generation: 1,
+          manifest: 'a'.repeat(64),
+          signer: 'b'.repeat(64),
+          peakBytes: 1073741824,
+          storage: 'dedicated-plaintext-docker-volume',
+          network: 'loopback-only-private-namespace',
+          services: ['postgres', 'application'],
+          resources: {},
+          warnings: [],
+          effect: 'persist-until-explicit-removal',
+          compensation: 'unpublished-resources-only',
+          original: 'immutable',
+          idleMinutes: 0,
+        },
+      },
+      'persistent plaintext volume',
+      'No edits to the original',
+      target,
+      '1073741824',
+    );
+    await review(
+      'facts',
+      {
+        facts: {
+          ...copy,
+          verification: 'verify live copy',
+          inspection: 'local check',
+          disclosure: 'one row',
+          table: 'orders',
+          limit: 1,
+          fields: ['status'],
+        },
+      },
+      'requesting paired tab',
+      'No edits or exports',
+      target,
+      'orders',
+    );
+    await review(
+      'db query',
+      {
+        database: {
+          ...copy,
+          table: 'orders',
+          fields: ['status'],
+          filter: null,
+          order: 'asc',
+          offset: 0,
+          limit: 1,
+          continuation: null,
+        },
+      },
+      'One read, no export',
+      'Review projection and filter',
+      target,
+      'status',
+    );
+    await review(
+      'db reconcile',
+      {
+        mutation: {
+          ...copy,
+          action: 'db reconcile',
+          source,
+          edit: null,
+          pending: randomUUID(),
+          effects: ['fence'],
+          window: 'Recovery only. No DML replay.',
+        },
+      },
+      'Never modify the signed original',
+      'never a reusable ticket',
+      'No DML replay',
+      target,
+    );
+    await review(
+      'rerun',
+      {
+        run: {
+          ...effectDetails,
+          historySeal: null,
+          request: { command: 'rerun', target, from: 'captured', browser: 'chromium' },
+          profile: 'synthetic',
+          scope: 'Pinned test',
+        },
+      },
+      'Destination temporary synthetic working copy',
+      'Review the source, disclosure and effects',
+      'captured',
+      target,
+    );
+    const disclosure = { approval: 'One encrypted local archive', restoration: 'database-only' };
+    await review(
+      'exchange export',
+      { disclosure },
+      'Delivery and decryption remain unverified',
+      'No recall after disclosure',
+      'database-only',
+    );
+    await review(
+      'organize',
+      { change: { kind: 'delete-view', name: 'Test cases', revision: 'b'.repeat(64) } },
+      'encrypted change in local receipts',
+      'Test cases',
+    );
+    for (const action of ['app logs', 'app inspect'] as const)
+      await review(
+        action,
+        {
+          application: {
+            ...effectDetails,
+            action,
+            request: { command: action, target },
+            build: null,
+            disclosure: 'No daemon output',
+            impact: 'Read-only inspection',
+          },
+        },
+        action === 'app logs' ? 'one use' : 'selected synthetic project',
+        'Review the exact source',
+        target,
+      );
+    for (const action of ['checkpoint verify', 'checkpoint compare'] as const)
+      await review(
+        action,
+        {
+          checkpoint: {
+            ...effectDetails,
+            request:
+              action === 'checkpoint compare'
+                ? { command: action, target, other: randomUUID() }
+                : { command: action, target },
+            other: null,
+            dependents: [],
+            notice: 'Only approved committed rows',
+          },
+        },
+        action === 'checkpoint compare' ? 'Send the selection below once' : 'plaintext database',
+        'Original evidence stays read-only',
+        target,
+      );
+    expect(fixture.requests).toEqual([]);
+  } finally {
+    signals.emit('SIGTERM');
+    await job;
+  }
+});
+
+it('shows exactly which queued action or in-progress import an operator would cancel', async () => {
+  const { lines, send, tab, host, signals, fixture } = setup();
+  const job = ui([...pick, '--project-history', '--working-copies']);
+  try {
+    await vi.waitFor(() => expect(host.issue).toHaveBeenCalledOnce());
+    const [, answer] = vi.mocked(openDashboard).mock.calls[0]!;
+    const binding = 'a'.repeat(64);
+    type Subject = NonNullable<Review['subject']>;
+    const cases: [Partial<Subject>, string][] = [
+      [{ exportAction: true, exportBinding: binding }, 'Signed disposition still queued'],
+      [{ databaseAction: 'db edit' }, 'Selected database operation · db edit'],
+      [{ applicationAction: 'app logs' }, 'Selected application operation · app logs'],
+      [{ runAction: 'rerun' }, 'Selected experiment operation · rerun'],
+      [
+        { checkpointAction: 'checkpoint create' },
+        'Selected checkpoint operation · checkpoint create',
+      ],
+    ];
+    const destination = {
+      command: 'restore',
+      copy: randomUUID(),
+      generation: 1,
+      mode: 'full' as const,
+      plan: binding,
+      manifest: binding,
+    };
+    cases.push([
+      { phase: 'started', sequence: 1, restore: destination },
+      'The importer owns cleanup',
+    ]);
+    for (const [patch, message] of cases) {
+      const ref = randomUUID().replaceAll('-', '').slice(0, 12);
+      const decision = question(tab, ref, 'cancel');
+      const subject = { ...decision.subject!, ...patch };
+      const offset = lines.length;
+      const pending = answer({ ...decision, subject }, new AbortController().signal);
+      const display = lines.slice(offset).join('');
+      send('deny ' + ref);
+      expect(await pending).toBe(false);
+      expect(display).toContain(message);
+      expect(display).toContain(subject.id);
+      if (subject.exportAction) expect(display).toContain(binding);
+      if (subject.restore) {
+        expect(display).toContain(destination.copy);
+        expect(display).not.toContain('before it starts');
+      } else expect(display).toContain('Stop only the queued operation');
+    }
+    expect(fixture.requests).toEqual([]);
+  } finally {
+    signals.emit('SIGTERM');
+    await job;
+  }
+});
+
 it('Q1 fails closed on an unavailable companion and cleans the opened native port on listener failure', async () => {
   const { free, fixture, load, lines } = setup();
   vi.mocked(installed).mockImplementationOnce(() => {

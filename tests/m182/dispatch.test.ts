@@ -10,7 +10,8 @@ import * as space from '../../packages/storage-local/src/files.ts';
 import * as lab from '../../packages/storage-local/src/lab/operations.ts';
 import * as records from '../../packages/storage-local/src/developer/records.ts';
 import { StorageError as PackagedError } from '@freezeci/storage-local';
-import { success, failure } from '../../packages/local/src/outcomes.ts';
+import { success, failure, outcomeOf } from '../../packages/local/src/outcomes.ts';
+import { RestoreFault } from '../../packages/storage-local/src/restore/types.ts';
 import * as consent from '../../packages/storage-local/src/authorization.ts';
 import { update } from '../../packages/storage-local/src/catalog.ts';
 import * as eligibility from '../../packages/storage-local/src/restore/eligibility.ts';
@@ -1622,6 +1623,25 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   const current = await (await open()).saved(before.head, () => true);
   expect(current.collections).toEqual([{ name, size: 1 }]);
   expect(current.revision).not.toBe(initial.revision);
+  await expect(enabled.prepare(input)).rejects.toMatchObject({ reason: 'conflict' });
+  await expect(
+    enabled.prepare({
+      ...action,
+      change: { ...input.change, revision: current.revision },
+    }),
+  ).rejects.toMatchObject({ reason: 'conflict' });
+  await expect(enabled.saved(initial.revision, () => true)).rejects.toMatchObject({
+    reason: 'conflict',
+  });
+  let allowed = true;
+  await expect(
+    enabled.saved(before.head, () => {
+      const now = allowed;
+      allowed = false;
+      return now;
+    }),
+  ).rejects.toMatchObject({ reason: 'revoked' });
+  expect(await list()).toEqual(current);
   expect(JSON.stringify(await enabled.list())).not.toContain(name);
   await access(store, false, async (s) => {
     const receipt = get(s, accepted.operation);
@@ -1658,12 +1678,60 @@ it('requires project consent, exact review and one atomic encrypted receipt per 
   await save.claim(true, () => {});
   const saved = await list();
   expect(saved.views).toEqual([{ name, criteria }]);
+  for (const change of [
+    { name, kind: 'save-view', revision: saved.revision, criteria },
+    {
+      name: 'Invalid dates',
+      kind: 'save-view',
+      revision: saved.revision,
+      criteria: { ...criteria, from: 3000, through: 2000 },
+    },
+    { name, kind: 'delete-collection', revision: saved.revision },
+    { name: 'Other view', kind: 'delete-view', revision: saved.revision },
+    { name, kind: 'remove', revision: saved.revision, attempt: pick.capture },
+  ] as const) {
+    await expect(enabled.prepare({ ...action, change })).rejects.toMatchObject({
+      reason: 'conflict',
+    });
+  }
+  // Model repeated and missing authenticated rows during a read. The actual
+  // journal is untouched and remains usable on the next read.
+  const scan = records.scan;
+  for (const fault of ['duplicate', 'gap', 'wrong receipt'] as const) {
+    const read = vi.spyOn(records, 'scan').mockImplementation(function* (s) {
+      for (const row of scan(s)) {
+        if (row.kind === 'operation' && row.id === accepted.operation) {
+          if (fault === 'gap') continue;
+          if (fault === 'duplicate') yield row;
+          if (fault === 'wrong receipt' && row.result) row.result.requestId = randomUUID();
+        }
+        yield row;
+      }
+    });
+    try {
+      await expect(list()).rejects.toMatchObject({ reason: 'untrusted' });
+    } finally {
+      read.mockRestore();
+    }
+    expect(await list()).toEqual(saved);
+  }
   const deletion = await enabled.prepare({
     ...action,
     change: { name, kind: 'delete-view', revision: saved.revision },
   });
   await deletion.claim(true, () => {});
   expect((await list()).views).toEqual([]);
+  const regroup = await enabled.prepare({
+    ...action,
+    change: { ...input.change, revision: (await list()).revision },
+  });
+  expect((await regroup.claim(true, () => {})).state).toBe('complete');
+  const drop = await enabled.prepare({
+    ...action,
+    change: { name, kind: 'delete-collection', revision: (await list()).revision },
+  });
+  expect((await drop.claim(true, () => {})).state).toBe('complete');
+  expect((await list()).collections).toEqual([]);
   expect(await audit()).toEqual(before);
 });
 
@@ -1867,6 +1935,85 @@ it('cancels the signed full restore before either service can start', async () =
   restoreQueue('full'));
 it('binds database-only cancellation to the reviewed destination without authorizing an app', async () =>
   restoreQueue('database-only'));
+
+// Cross the native handoff boundary without touching a daemon. A changed
+// machine must fail before the first event. A cancellation at execution must
+// survive as a terminal receipt even if the tab subsequently withdraws.
+async function restoreHandoff(changedHost: boolean) {
+  const { store, pick, pin, audit, before } = await create();
+  const port = await openDispatch(
+    store,
+    { ...pick, history: true, workingCopies: true, reviewRestore: true },
+    {
+      success: (id, data, command) => {
+        if (command !== 'restore') throw Error('Unexpected action');
+        return outcomeOf(command, id, data);
+      },
+      failure: idle,
+    },
+  );
+  const host = vi.spyOn(eligibility, 'machine').mockResolvedValue(sha('reserved'));
+  const check = vi.spyOn(eligibility, 'preflight').mockResolvedValue({
+    doc: {
+      profileDigest: sha('profile'),
+      policy: { project: pick.project },
+      attempt: { retry: 0 },
+    },
+    db: sha('database'),
+    image: '',
+    decrypt: 1,
+  } as eligibility.Evidence);
+  const execute = vi.spyOn(engine, 'execute').mockRejectedValue(new RestoreFault('cancelled'));
+  try {
+    const ticket = await port.prepare({ ...pin, action: 'restore-database' });
+    const queued = await ticket.claim(true, () => {});
+    const guard = vi.fn();
+    if (changedHost) {
+      host.mockResolvedValue(sha('different'));
+      await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+      expect(guard).not.toHaveBeenCalled();
+      expect(execute).not.toHaveBeenCalled();
+      expect((await port.read(queued.operation)).events).toEqual([]);
+    } else {
+      await ticket.start(guard);
+      expect(guard).toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(execute.mock.calls[0]![1]).toMatchObject({
+        operation: queued.operation,
+        capture: pick.capture,
+        copy: ticket.challenge.restore!.copy,
+        generation: 1,
+        phase: 'creating',
+        mode: 'database-only',
+        manifest: input.manifest,
+      });
+      expect((await port.read(queued.operation)).events.map((e) => e.stage)).toEqual([
+        'authorized',
+        'finished',
+      ]);
+    }
+    await ticket.withdraw();
+    const settled = await port.read(queued.operation);
+    expect(settled.status).toMatchObject({
+      state: changedHost ? 'abandoned' : 'cancelled',
+      cancellable: false,
+      receipt: { id: queued.operation, result: 'cancelled', exit: 130 },
+    });
+    await expect(ticket.start(guard)).rejects.toMatchObject({ reason: 'conflict' });
+    expect(execute).toHaveBeenCalledTimes(changedHost ? 0 : 1);
+    expect(await port.read(queued.operation)).toEqual(settled);
+    expect(await audit()).toEqual(before);
+  } finally {
+    execute.mockRestore();
+    check.mockRestore();
+    host.mockRestore();
+    port.history?.close();
+  }
+}
+it('requires the originally approved host before starting a queued restore', async () =>
+  restoreHandoff(true));
+it('records a cancelled engine handoff without starting it again on withdrawal', async () =>
+  restoreHandoff(false));
 
 it('refuses mismatched signed restore plans and limits preflight errors before creating a queue entry', async () => {
   const { store, pick, pin, audit, before } = await create();

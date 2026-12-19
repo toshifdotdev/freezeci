@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { mkdirSync, rmSync, writeFileSync, symlinkSync, readFileSync, renameSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
@@ -62,6 +62,109 @@ it('starts without credentials or a project and keeps setup separate from librar
   });
   await service.close();
 });
+it('fences a pending discovery on tab withdrawal and expires tickets without extending them on reads', async () => {
+  await expect(openWelcome(undefined, () => false)).rejects.toMatchObject({ status: 401 });
+  const service = await openWelcome(undefined, () => true);
+  const time = vi.spyOn(performance, 'now').mockReturnValue(100);
+  const tab = gate();
+  try {
+    const abort = new AbortController();
+    const first = service.discover!({ ...tab, signal: abort.signal }, { source: 'checkout' });
+    const overlap = service.discover!(tab, { source: 'reservation' });
+    abort.abort();
+    await Promise.all([
+      expect(overlap).rejects.toMatchObject({ status: 429 }),
+      expect(first).rejects.toMatchObject({ status: 401 }),
+    ]);
+    const ticket = await service.discover!(tab, { source: 'checkout' });
+    time.mockReturnValue(300099);
+    expect(await service.discover!(tab, { handle: ticket.handle })).toEqual(ticket);
+    const other = gate();
+    const recent = await service.discover!(other, { source: 'reservation' });
+    time.mockReturnValue(300100);
+    service.tick();
+    await expect(service.discover!(tab, { handle: ticket.handle })).rejects.toMatchObject({
+      status: 404,
+    });
+    expect(await service.discover!(other, { handle: recent.handle })).toEqual(recent);
+    await expect(
+      service.discover!({ ...other, valid: () => false }, { handle: recent.handle }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(service.exportMode(ticket.handle)).toBeNull();
+    expect(service.canRestore(ticket.handle)).toBe(false);
+    expect(service.pairedCapture(ticket.handle)).toBe(false);
+  } finally {
+    time.mockRestore();
+    await service.close();
+  }
+  await expect(service.list()).rejects.toMatchObject({ status: 401 });
+});
+
+it('invalidates configuration previews after revocation, drift or unsupported edits without writing', async () => {
+  const root = directory();
+  const cfg = join(root, 'freezeci.yaml');
+  const original = readFileSync('docs/examples/checkout.yaml', 'utf8');
+  const tab = gate();
+  const host = await openWelcome(root, () => true);
+  const inspect = () => host.discover!(tab, { source: 'workspace' });
+  const draft = {
+    selector: null,
+    ci: 'disabled',
+    trace: 'excluded',
+    days: 3,
+    limit: 240000000,
+    timeout: 10000,
+    retry: false,
+  } as const;
+  try {
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ name: 'checkout', devDependencies: { '@playwright/test': '1', pg: '1' } }),
+    );
+    writeFileSync(
+      join(root, 'compose.yaml'),
+      'services:\n  orders:\n    image: postgres:17\n  store:\n    build: .\n',
+    );
+    const empty = await inspect();
+    await expect(
+      host.configuration!(tab, { ...draft, handle: empty.handle }),
+    ).rejects.toMatchObject({ status: 422 });
+    await expect(host.discover!(tab, { handle: empty.handle })).rejects.toMatchObject({
+      status: 404,
+    });
+    const stale = await inspect();
+    writeFileSync(cfg, original);
+    await expect(
+      host.configuration!(tab, { ...draft, handle: stale.handle }),
+    ).rejects.toMatchObject({ status: 409 });
+    const fresh = await inspect();
+    const input = { ...draft, handle: fresh.handle };
+    const pending = host.configuration!(tab, input);
+    const overlap = host.configuration!(tab, input);
+    host.revoke(tab.session);
+    await Promise.all([
+      expect(overlap).rejects.toMatchObject({ status: 429 }),
+      expect(pending).rejects.toMatchObject({ status: 404 }),
+    ]);
+    const next = await inspect();
+    await expect(
+      host.configuration!(tab, { ...draft, handle: next.handle, selector: 'another' }),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(readFileSync(cfg, 'utf8')).toBe(original);
+    const conflict = original.replace('project: checkout', 'project: another');
+    expect(conflict).not.toBe(original);
+    writeFileSync(cfg, conflict);
+    const mismatch = await inspect();
+    expect(mismatch.config).toBe('conflict');
+    await expect(
+      host.configuration!(tab, { ...draft, handle: mismatch.handle }),
+    ).rejects.toMatchObject({ status: 422 });
+    expect(readFileSync(cfg, 'utf8')).toBe(conflict);
+  } finally {
+    await host.close();
+  }
+});
+
 it('reads only bounded static declarations, rejects substitution and never exposes credentials', async () => {
   const root = directory();
   const pkg = join(root, 'package.json');

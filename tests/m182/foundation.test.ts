@@ -187,6 +187,103 @@ it('keeps project history behind explicit scope and a current history or overvie
   enrolled.select('preferences');
   await expect(enrolled.search(query)).rejects.toMatchObject(denied);
 });
+it('denies reads outside their active surface before contacting the paired client', async () => {
+  const { context, ui, cap, client } = fixture();
+  const enrolled = workspace(context, { ...cap, history: true, workingCopies: true });
+  const history = workspace(context, { ...cap, history: true });
+  const filter = { health: true, operations: false, copies: false, resources: false };
+  const handle = '00000000-0000-4000-8000-000000000001';
+  const draft: Wire['Configuration'] = {
+    handle,
+    selector: 'checkout',
+    days: 7,
+    limit: 1000000,
+    timeout: 30000,
+    ci: 'disabled',
+    trace: 'excluded',
+    retry: false,
+  };
+  const denied = { status: 404 };
+  for (const desk of [ui, history, enrolled]) {
+    desk.select('activity');
+    await expect(desk.environments()).rejects.toMatchObject(denied);
+    await expect(desk.checkpoints()).rejects.toMatchObject(denied);
+    await expect(desk.workbench(true)).rejects.toMatchObject(denied);
+    await expect(desk.diagnostics()).rejects.toMatchObject(denied);
+    await expect(desk.report(filter)).rejects.toMatchObject(denied);
+    await expect(desk.recoveryPage('')).rejects.toMatchObject(denied);
+    await expect(desk.storage()).rejects.toMatchObject(denied);
+    await expect(desk.dependencies()).rejects.toMatchObject(denied);
+    await expect(desk.saved()).rejects.toMatchObject(denied);
+    await expect(desk.discover({ handle })).rejects.toMatchObject(denied);
+    await expect(desk.configuration(draft)).rejects.toMatchObject(denied);
+    await expect(desk.attemptActivity(handle, true)).rejects.toMatchObject(denied);
+    await expect(desk.component(handle, cap.target, handle)).rejects.toMatchObject(denied);
+  }
+  enrolled.select('overview');
+  await expect(enrolled.saved()).rejects.toMatchObject(denied);
+  enrolled.select('settings');
+  await expect(enrolled.report(filter)).rejects.toMatchObject(denied);
+  await expect(enrolled.recoveryPage('')).rejects.toMatchObject(denied);
+  expect(() => history.select('environments')).toThrow(Refused);
+  expect(() => history.select('workbench')).toThrow(Refused);
+  const setup = { ...cap, reason: 'setup' as const, canPin: false };
+  expect(commands(setup)).toEqual([]);
+  await expect(workspace(context, setup).configuration(draft)).rejects.toMatchObject(denied);
+  for (const method of [
+    client.environments,
+    client.checkpoints,
+    client.list,
+    client.diagnostics,
+    client.report,
+    client.storage,
+    client.dependencies,
+    client.saved,
+    client.discover,
+    client.configuration,
+    client.component,
+    client.canSubmit,
+  ])
+    expect(method).not.toHaveBeenCalled();
+  expect(context.lost).not.toHaveBeenCalled();
+});
+
+it('keeps history independent of copy permissions and rejects an unrelated copy before reading activity', async () => {
+  const { context, client, cap, project } = fixture();
+  const attempt = '00000000-0000-4000-8000-000000000002';
+  const history = workspace(context, { ...cap, history: true });
+  history.select('investigations');
+  await expect(history.attemptActivity(attempt, false)).resolves.toEqual({
+    attempt,
+    copies: null,
+    activity: null,
+  });
+  expect(client.environments).not.toHaveBeenCalled();
+  const desk = workspace(context, { ...cap, history: true, workingCopies: true });
+  desk.select('investigations');
+  const current = { ...project, attempt, checkpoints: false, items: [], more: false };
+  client.environments
+    .mockResolvedValueOnce({ ...current, attempt: '00000000-0000-4000-8000-000000000003' })
+    .mockResolvedValue(current);
+  await expect(desk.attemptActivity(attempt, true)).rejects.toMatchObject({ status: 409 });
+  expect(client.list).not.toHaveBeenCalled();
+  client.list.mockResolvedValue({ items: [], next: null });
+  await expect(desk.attemptActivity(attempt, true)).resolves.toEqual({
+    attempt,
+    copies: current,
+    activity: { items: [], next: null },
+  });
+  expect(client.list).toHaveBeenCalledOnce();
+  desk.select('diagnostics');
+  client.canSubmit.mockReturnValue(false);
+  context.clock.mockReturnValue(4900);
+  await expect(
+    desk.report({ health: true, operations: false, copies: false, resources: false }),
+  ).rejects.toMatchObject({ status: 429 });
+  expect(context.pause).not.toHaveBeenCalled();
+  expect(client.report).not.toHaveBeenCalled();
+});
+
 it('E0 suppresses shortcuts in editors, composition and competing chords', () => {
   const key = {
     key: 'K',
