@@ -2672,6 +2672,20 @@
   min-width: 0;
   font-size: 0.875em;
 }
+.workspace #history-filters .commit-format {
+  color: var(--secondary);
+}
+@container discovery (max-width: 55.99rem) {
+  .workspace #history-filters:not([hidden]) {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+    align-items: end;
+    gap: 0.625rem 1rem;
+  }
+  .workspace #history-filters .history-tools {
+    grid-column: 1 / -1;
+    margin-block: 0;
+  }
+}
 .workspace #history-filters :is(select, input) {
   width: 100%;
   min-width: 0;
@@ -4829,6 +4843,18 @@
   color: var(--brand-ink);
   background-color: var(--tint);
   border-color: var(--accent);
+}
+.workspace .checkpoint-page article [data-review='checkpoint remove'] {
+  margin-inline-start: auto;
+}
+.workspace .checkpoint-source {
+  margin-block: 0.75em;
+  overflow-wrap: anywhere;
+}
+.workspace .checkpoint-source summary {
+  color: var(--ice);
+  cursor: pointer;
+  padding-block: 0.65em;
 }
 .workspace .checkpoint-list {
   gap: 0.35em;

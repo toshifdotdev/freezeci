@@ -108,8 +108,9 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
     case 'history': {
       const area = page.locator('.discovery');
       if (primary) {
-        const commit = area.getByPlaceholder('40 lowercase hex digits');
+        const commit = area.getByRole('textbox', { name: 'Commit · 40 lowercase hex digits' });
         await commit.fill('wrong');
+        await expect(area.locator('.commit-format')).toBeVisible();
         await button('Apply filters').click();
         await expect(area.getByRole('alert')).toContainText('Check the IDs');
         await commit.fill('');
@@ -365,7 +366,19 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const source = page.locator('.checkpoint-page article .copy-facts div').filter({
         has: page.getByText('Source copy', { exact: true }),
       });
-      await expect(source.locator('dd')).toHaveText('Unavailable in this view');
+      await expect(source.locator('dd')).toHaveText('Copy ID withheld from this tab');
+      const guide = page.locator('.checkpoint-source');
+      await guide.locator('summary').press('Enter');
+      await expect(guide.locator('p')).toBeVisible();
+      await expect(guide.locator('code')).toHaveText([
+        'freezeci checkpoint list --json',
+        'data.next',
+        '--cursor',
+        'created',
+        'source.copy',
+      ]);
+      await guide.locator('summary').press('Enter');
+      await expect(guide.locator('p')).toBeHidden();
       await expect(page.locator('.checkpoint-page article')).toContainText(
         'Revision numbers are local to each copy and generation',
       );

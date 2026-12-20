@@ -562,7 +562,7 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                 <dl className="copy-facts">
                   <div>
                     <dt>Source copy</dt>
-                    <dd>Unavailable in this view</dd>
+                    <dd>Copy ID withheld from this tab</dd>
                   </div>
                   <div>
                     <dt>When saved</dt>
@@ -602,9 +602,26 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   >
                     {tree ? 'Hide' : 'View'} lineage
                   </button>
-                  {tree && <p>{lineage(item, items)}</p>}
+                  {tree && (
+                    <p>
+                      {lineage(item, items)}. This path shows checkpoint ancestry. It does not
+                      identify the working copy.
+                    </p>
+                  )}
                 </div>
               </div>
+              <details className="checkpoint-source">
+                <summary>How to identify the source copy</summary>
+                <p>
+                  In a private terminal for this library, run{' '}
+                  <code>freezeci checkpoint list --json</code>. While <code>data.next</code> has a
+                  value, repeat with <code>--cursor</code> followed by that value. Match the capture
+                  ID used at launch, the label and the UTC time shown here (convert{' '}
+                  <code>created</code> from epoch milliseconds to the UTC second). Only read{' '}
+                  <code>source.copy</code> if exactly one record matches across all pages. Otherwise
+                  stop. Keep the output private.
+                </p>
+              </details>
               {items.length > 1 && (
                 <section className="checkpoint-pair">
                   <label>

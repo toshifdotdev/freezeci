@@ -677,7 +677,12 @@ export function Investigations({
                 .filter((k) => k !== 'term')
                 .map((k) => (
                   <label key={k}>
-                    {fields[k]}
+                    <span>
+                      {fields[k]}
+                      {k === 'revision' && (
+                        <span className="commit-format"> · 40 lowercase hex digits</span>
+                      )}
+                    </span>
                     {k in choices ? (
                       <select value={values[k]} onChange={(e) => update(k, e.currentTarget.value)}>
                         <option value="">Any</option>
@@ -694,13 +699,7 @@ export function Investigations({
                         type={k === 'from' || k === 'through' ? 'date' : 'text'}
                         maxLength={96}
                         spellCheck={false}
-                        placeholder={
-                          k === 'revision'
-                            ? '40 lowercase hex digits'
-                            : k === 'repository'
-                              ? 'Numeric ID'
-                              : undefined
-                        }
+                        placeholder={k === 'repository' ? 'Numeric ID' : undefined}
                         onChange={(e) => update(k, e.currentTarget.value)}
                       />
                     )}
