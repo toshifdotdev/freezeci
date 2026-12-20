@@ -73,8 +73,30 @@ export function protect(s: Session) {
       fail('conflict');
   };
 }
-function body(id: string, seq: number, previous: string, data: string) {
-  return Buffer.from('freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/' + data);
+function receiptPrefix(id: string, seq: number, previous: string) {
+  return 'freezeci.receipt/1/' + id + '/' + seq + '/' + previous + '/';
+}
+
+// Each authenticated traversal owns its scratch space. Encode the exact original
+// UTF-8 bytes without building a second row-sized string on every renewal.
+export function journalBytes() {
+  let buffer = Buffer.alloc(0);
+  return function use<T extends boolean | string>(
+    prefix: string,
+    data: string,
+    consume: (record: Buffer) => T,
+  ): T {
+    const size = Buffer.byteLength(prefix) + Buffer.byteLength(data);
+    if (size > buffer.length) buffer = Buffer.alloc(2 ** Math.ceil(Math.log2(size)));
+    const record = buffer.subarray(0, size);
+    try {
+      const offset = record.write(prefix);
+      if (offset + record.write(data, offset) !== size) fail('untrusted');
+      return consume(record);
+    } finally {
+      record.fill(0);
+    }
+  };
 }
 import { reduceStudy } from './lab/state.js';
 function advance(state: State, e: Event, validate = false) {
@@ -202,7 +224,7 @@ export function append(s: Session, event: Event, keysChanged = false, atomicChan
   const data = JSON.stringify(event);
   if (Buffer.byteLength(data) > 1048576) fail('quota');
   const seq = state.seq + 1;
-  const record = body(id, seq, state.hash, data);
+  const record = Buffer.from(receiptPrefix(id, seq, state.hash) + data);
   const sig = signature(ring.ledger.private, record);
   const head = sha(record);
   advance(state, event, true);
@@ -237,6 +259,7 @@ export function append(s: Session, event: Event, keysChanged = false, atomicChan
 function replay(db: DatabaseSync, ring: Ring, id: string, head: string) {
   const state = empty();
   const check = verifier(ring.ledger.pub);
+  const use = journalBytes();
   for (const row of db.prepare('SELECT seq, data, sig FROM ledger ORDER BY seq').iterate()) {
     if (
       row.seq !== state.seq + 1 ||
@@ -245,12 +268,14 @@ function replay(db: DatabaseSync, ring: Ring, id: string, head: string) {
       row.data.length > 1048576
     )
       fail('corrupt');
-    const record = body(id, row.seq, state.hash, row.data);
-    if (!check(record, String(row.sig))) fail('untrusted');
+    const next = use(receiptPrefix(id, row.seq, state.hash), row.data, (record) => {
+      if (!check(record, String(row.sig))) fail('untrusted');
+      return sha(record);
+    });
     const e: Event = JSON.parse(row.data);
     advance(state, e);
     state.seq++;
-    state.hash = sha(record);
+    state.hash = next;
   }
   if (head !== state.hash) fail('corrupt');
   return state;

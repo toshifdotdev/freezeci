@@ -22,6 +22,7 @@ import {
   bootstrap,
   session,
   projectSnapshot,
+  journalBytes,
   append,
   type Session,
 } from '../../packages/storage-local/dist/ledger.js';
@@ -400,6 +401,31 @@ it('Q6 keeps the activity witness and ledger head stable until a status projecti
       expect(writer.state.pins.size).toBe(0);
     });
   });
+});
+
+it('Q6 keeps only the current signed byte range and wipes it before yielding or throwing', () => {
+  const use = journalBytes();
+  const prefix = 'freezeci.dispatch-activity/1/library/principal/';
+  let backing: ArrayBufferLike | undefined;
+  for (const value of ['π🧊'.repeat(8192), 'a', '日本語', '']) {
+    const data = JSON.stringify({ value });
+    const expected = Buffer.from(prefix + data);
+    const digest = use(prefix, data, (record) => {
+      expect(record.equals(expected)).toBe(true);
+      if (backing) expect(record.buffer).toBe(backing);
+      backing = record.buffer;
+      return sha(record);
+    });
+    expect(digest).toBe(sha(expected));
+    expect(new Uint8Array(backing!).every((n) => n === 0)).toBe(true);
+  }
+  expect(() =>
+    use(prefix, 'discard', (record) => {
+      expect(record.buffer).toBe(backing);
+      throw Error('rejected');
+    }),
+  ).toThrow(/^rejected$/);
+  expect(new Uint8Array(backing!).every((n) => n === 0)).toBe(true);
 });
 
 it('Q6 keeps verification specific to the ledger key, bytes and signature across rows', async () => {

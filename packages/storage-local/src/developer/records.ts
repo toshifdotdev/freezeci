@@ -12,7 +12,7 @@ import {
 } from '@freezeci/contracts/v1';
 import { transaction } from '../database.js';
 import { sha, verifier, signature, descriptor } from '../keys.js';
-import { protect, type Session } from '../ledger.js';
+import { journalBytes, protect, type Session } from '../ledger.js';
 import { fail } from '../errors.js';
 
 export type OwnerStamp = {
@@ -168,9 +168,9 @@ type Grant = {
   state: 'active' | 'revoked' | 'spent';
 };
 type RecordValue = Activity | Grant;
-function bytes(s: Session, data: string, dispatch = false) {
+function activityPrefix(s: Session, dispatch: boolean) {
   const domain = dispatch ? 'freezeci.dispatch-activity/1/' : 'freezeci.activity/1/';
-  return Buffer.from(domain + s.id + '/' + s.principal + '/' + data);
+  return domain + s.id + '/' + s.principal + '/';
 }
 function table(s: Session) {
   return !!s.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='activity'").get();
@@ -180,15 +180,17 @@ function decode(
   id: string,
   row: Record<string, unknown>,
   check = verifier(s.ring.ledger.pub),
+  use = journalBytes(),
 ): RecordValue {
   if (typeof row.data !== 'string' || Buffer.byteLength(row.data) > 524288) fail('untrusted');
   // Untrusted text can only choose verification order. No field is parsed
   // until a signature verifies. Bind the verified domain to the decoded row.
   const proof = String(row.proof);
   let paired = row.data.includes('"dispatch":');
-  if (!check(bytes(s, row.data, paired), proof)) {
+  const verify = (record: Buffer) => check(record, proof);
+  if (!use(activityPrefix(s, paired), row.data, verify)) {
     paired = !paired;
-    if (!check(bytes(s, row.data, paired), proof)) fail('untrusted');
+    if (!use(activityPrefix(s, paired), row.data, verify)) fail('untrusted');
   }
   const value = JSON.parse(row.data) as RecordValue;
   if (
@@ -213,12 +215,13 @@ export function* scan(s: Session) {
   let count = 0;
   const pub = s.ring.ledger.pub;
   const check = verifier(pub);
+  const use = journalBytes();
   for (const row of s.db
     .prepare('SELECT id,data,proof FROM activity ORDER BY rowid DESC LIMIT 4097')
     .iterate()) {
     if (++count > 4096) fail('quota');
     if (s.ring.ledger.pub !== pub) fail('untrusted');
-    yield decode(s, String(row.id), row, check);
+    yield decode(s, String(row.id), row, check, use);
   }
 }
 // A terminal error can follow publication or even the durable close. Preserve
@@ -329,7 +332,10 @@ export function put(s: Session, row: RecordValue) {
     .run(
       row.id,
       data,
-      signature(s.ring.ledger.private, bytes(s, data, row.kind === 'operation' && !!row.dispatch)),
+      signature(
+        s.ring.ledger.private,
+        Buffer.from(activityPrefix(s, row.kind === 'operation' && !!row.dispatch) + data),
+      ),
     );
   seal();
 }
