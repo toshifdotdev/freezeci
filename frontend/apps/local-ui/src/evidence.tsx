@@ -358,7 +358,7 @@ export function Inspector({
       }}
     >
       <div className="inspector-line">
-        {narrow && <span className="reader-context">Evidence</span>}
+        {narrow && focused && <span className="reader-context">Evidence</span>}
         {narrow && !focused && !list && (
           <button className="jump" type="button" onClick={back}>
             ← Components
@@ -499,7 +499,7 @@ export function Inspector({
                   {tab === 'Fields' ? (
                     <>
                       <p className="field-instructions">
-                        Select a field to highlight it in JSON. Values are read-only.
+                        Select a field, then open JSON to highlight it. Values are read-only.
                       </p>
                       <div className="field-values">
                         {Object.entries(fields).map(([key, value]) => (

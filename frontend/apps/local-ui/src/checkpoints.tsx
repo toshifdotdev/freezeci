@@ -54,7 +54,7 @@ function stamp(at: number) {
   return <time dateTime={value}>{value.slice(0, 19).replace('T', ' ')} UTC</time>;
 }
 function code(item: Row) {
-  return 'CP ' + String(item.number).padStart(2, '0') + ' · ' + item.label;
+  return 'CP\u00a0' + String(item.number).padStart(2, '0') + ' · ' + item.label;
 }
 function source(copy: Copy) {
   return (
@@ -550,12 +550,6 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   </Button>
                 </div>
               </div>
-              {copy && (copy.revision !== item.revision || copy.generation !== item.generation) && (
-                <p>
-                  Saved at generation {item.generation}, revision {item.revision}. Current ·{' '}
-                  {source(copy)}.
-                </p>
-              )}
               <p>
                 History spans copies of this capture. Revision numbers are local to each copy and
                 generation.
@@ -566,6 +560,10 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
               </p>
               <div className="checkpoint-columns">
                 <dl className="copy-facts">
+                  <div>
+                    <dt>Source copy</dt>
+                    <dd>Unavailable in this view</dd>
+                  </div>
                   <div>
                     <dt>When saved</dt>
                     <dd>

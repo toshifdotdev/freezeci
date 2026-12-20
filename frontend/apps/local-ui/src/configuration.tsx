@@ -173,6 +173,7 @@ export function Configuration({
   const [draft, setDraft] = useState(base);
   const [tab, select] = useState<Tab>('Builder');
   const [section, choose] = useState<Section>('General');
+  const [allSections, showAllSections] = useState(false);
   const [review, show] = useState<Review>();
   const [error, tell] = useState('');
   const [pending, wait] = useState(false);
@@ -298,14 +299,26 @@ export function Configuration({
       )}
       <div className="policy-grid" data-mode={tab}>
         {tab === 'Builder' && (
-          <nav aria-label="Configuration settings">
+          <nav aria-label="Configuration settings" data-expanded={allSections}>
+            <button
+              type="button"
+              className="section-disclosure"
+              aria-expanded={allSections}
+              onClick={() => showAllSections(!allSections)}
+            >
+              {allSections ? 'Fewer sections' : 'More sections'}
+            </button>
             {sections.map((name) => (
               <button
                 type="button"
                 key={name}
+                data-shortcut={name === 'General' || name === 'Application'}
                 ref={section === name ? activeSection : undefined}
                 aria-current={section === name ? 'true' : undefined}
-                onClick={() => choose(name)}
+                onClick={() => {
+                  choose(name);
+                  showAllSections(false);
+                }}
               >
                 {name}
               </button>
@@ -366,7 +379,8 @@ export function Configuration({
                 <>
                   <p className="host-warning">
                     <Glyph name="warning" />
-                    Image identity is unverified. Check it on this host before capture.
+                    Image identity is unverified. Before capture, compare the local image digest for{' '}
+                    {entry.application} with the digest from your trusted build.
                   </p>
                   <dl className="service-profile">
                     <div>

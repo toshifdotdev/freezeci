@@ -312,7 +312,17 @@ function AttemptSheet({
           ? 'Time unknown'
           : new Date(d.record.timing.snapshotAt).toISOString(),
     ],
-    ['Source', (d) => d.record.origin + ' · ' + d.record.selection],
+    [
+      'Source',
+      ({ record }) =>
+        record.origin +
+        ' · ' +
+        (record.selection === 'original'
+          ? 'Direct capture'
+          : record.selection === 'full'
+            ? 'Full import'
+            : 'Database-only import'),
+    ],
   ];
   return (
     <section>
@@ -422,9 +432,13 @@ function RestoreReview({
       </div>
       <div className="restore-columns">
         <div>
-          <fieldset>
+          <fieldset aria-describedby="restore-retention">
             <legend>What to restore</legend>
-            {database && <p>Choose a mode to review disk space before terminal approval.</p>}
+            <p id="restore-retention">
+              Both modes keep a <strong>plaintext database</strong> on this machine until you remove
+              the copy.
+            </p>
+            {database && <p>Review disk space before terminal approval.</p>}
             <div className="restore-modes">
               <label>
                 <input
@@ -1115,7 +1129,7 @@ export function Investigation({
           {keys?.run && <span> · Run {keys.run}</span>}
           {keys?.revision && <code> · {keys.revision.slice(0, 8)}</code>} · Read-only
         </span>
-        {record && stamp(record.created)}
+        {record && <span>Recorded · {stamp(record.created)}</span>}
       </div>
       <div className="chapter-line">
         <div

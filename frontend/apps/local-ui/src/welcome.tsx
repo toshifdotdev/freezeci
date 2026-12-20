@@ -51,6 +51,7 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
   const found = sample ? 'Included' : 'Declared';
   return (
     <section>
+      <p>Static inspection only. No tests, service connections or writes.</p>
       <h2>{sample ? 'Sample profile' : 'Project discovery'}</h2>
       <dl>
         <Item label="Playwright" source={library}>
@@ -78,10 +79,7 @@ function Review({ entry, confirmed }: { entry: Candidate; confirmed: boolean }) 
       </dl>
       <p>Check isolation on the host before running a capture.</p>
       <h2>Data and privacy</h2>
-      <p>
-        Static inspection only. No tests, service connections or writes. Raw configuration and
-        credential references stay out of this view.
-      </p>
+      <p>Raw configuration and credential references stay out of this view.</p>
       {policy ? (
         <>
           <p>
@@ -282,7 +280,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
     <div className="welcome" data-builder={editing}>
       <div className="record-line">
         <span className="setup-count">
-          <span>Step {entry ? '3' : '2'} of 3</span>{' '}
+          <span>Paired · Step {entry ? '3' : '2'} of 3</span>{' '}
           {editing ? 'Configure' : entry ? 'Review' : 'Choose a source'}
         </span>
         <ol aria-label="Setup steps">
@@ -291,7 +289,7 @@ export function Welcome({ api, workspace }: { api: Session; workspace: boolean }
             Pair this tab
           </li>
           <li aria-current={!entry ? 'step' : undefined}>
-            <span>2</span> Choose a source
+            {entry ? <Glyph name="check" /> : <span>2</span>} Choose a source
           </li>
           <li aria-current={entry ? 'step' : undefined}>
             <span>3</span> {editing ? 'Configure' : 'Review'}

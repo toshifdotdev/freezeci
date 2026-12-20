@@ -478,7 +478,7 @@ const plateLabels = {
   log: 'Log',
 };
 const plateStates = {
-  present: 'Present by size',
+  present: 'Size checked only',
   missing: 'Missing',
   omitted: 'Not transferred',
   corrupt: 'Size mismatch',

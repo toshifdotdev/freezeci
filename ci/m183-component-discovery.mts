@@ -182,8 +182,11 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const inspector = page.locator('.inspector');
       if (primary) await button('Fields').click();
       const status = inspector.locator('[data-observed="failed"]');
-      await expect(inspector.locator('.field-instructions')).toContainText('highlight it in JSON');
-      if (!primary) await expect(inspector.locator('.reader-context')).toHaveText('Evidence');
+      await expect(inspector.locator('.field-instructions')).toContainText('then open JSON');
+      if (!primary) {
+        await expect(inspector.locator('.reader-context')).toHaveCount(0);
+        await expect(page.getByRole('tab', { name: 'Evidence', selected: true })).toBeVisible();
+      }
       await expect(inspector.locator('.reader-limit strong')).toHaveText('mismatch');
       await expect(status).toContainText('failed');
       if (primary) await status.click();
@@ -207,6 +210,17 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const database = 'New database copy';
       await expect(route).toContainText(primary ? database : full);
       await expect(route).toContainText('Plaintext volume');
+      const warning = page.locator('#restore-retention');
+      await expect(warning).toContainText('plaintext database');
+      await expect(warning).toBeVisible();
+      expect(
+        await warning.evaluate((el) => {
+          const choices = el.parentElement?.querySelector('.restore-modes');
+          return (
+            choices && el.getBoundingClientRect().bottom <= choices.getBoundingClientRect().top
+          );
+        }),
+      ).toBe(true);
       await expect(page.locator('.restore-footer')).toContainText('match the reference');
       await expect(page.locator('.restore-modes label:has(:checked)')).toContainText(
         primary ? '512 MiB peak' : '1 GiB peak',
@@ -229,16 +243,32 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
     case 'config': {
       if (primary) await button('Builder').click();
       const nav = page.getByRole('navigation', { name: 'Configuration settings' });
+      const more = nav.getByRole('button', { name: 'More sections' });
+      const choose = async (name: string) => {
+        const item = nav.getByRole('button', { name, exact: true });
+        if (!(await item.isVisible())) await more.click();
+        await item.click();
+        await expect(item).toHaveAttribute('aria-current', 'true');
+      };
+      await expect(page.locator('.welcome ol li:nth-child(2) svg')).toHaveCount(1);
       if (!primary) {
         await expect(page.locator('.policy-grid .host-warning')).toContainText(
           'Image identity is unverified',
         );
         await page.setViewportSize({ width: 320, height: 640 });
-        await expect(nav.getByRole('button')).toHaveCount(10);
+        const progress = page.locator('.welcome .setup-count');
+        await expect(progress).toBeVisible();
+        await expect(progress).toContainText('Paired · Step 3 of 3');
+        await expect(more).toHaveAttribute('aria-expanded', 'false');
+        await expect(nav.getByRole('button')).toHaveCount(3);
+        await more.press('Space');
+        await expect(nav.getByRole('button')).toHaveCount(11);
         expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await nav.getByRole('button', { name: 'Fewer sections' }).press('Enter');
+        await expect(more).toBeFocused();
         await page.setViewportSize({ width: 390, height: 844 });
       }
-      await nav.getByRole('button', { name: 'Storage' }).click();
+      await choose('Storage');
       const days = page.getByRole('spinbutton', { name: /Unpinned review age/ });
       await days.fill(primary ? '8' : '0');
       await expect(days).toHaveAttribute('aria-invalid', 'true');
@@ -257,14 +287,14 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await expect(storage).toBeInViewport({ ratio: 0.98 });
       const studio = page.locator('.policy-studio');
       const aside = studio.locator('aside');
-      await nav.getByRole('button', { name: 'Privacy' }).click();
+      await choose('Privacy');
       await expect(studio.getByLabel('Request trace eligibility')).toBeDisabled();
-      await nav.getByRole('button', { name: 'Capture' }).click();
+      await choose('Capture');
       await studio.getByLabel('Request CI capture for unexpected failures').uncheck();
       await expect(aside).toContainText('Unsaved changes');
       await expect(aside).not.toContainText('Host validated');
       if (primary) {
-        await nav.getByRole('button', { name: 'Advanced' }).click();
+        await choose('Advanced');
         const ms = studio.getByRole('spinbutton', { name: /Export timeout/ });
         await ms.fill('');
         await expect(ms).toHaveAttribute('aria-invalid', 'true');
@@ -275,7 +305,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
         await button('Builder').click();
         await ms.fill('9000');
       } else {
-        await nav.getByRole('button', { name: 'Testing' }).click();
+        await choose('Testing');
         await studio.getByLabel('Include passing retry comparisons').uncheck();
       }
       await button('YAML').press('Enter');
@@ -332,6 +362,10 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await expect(request).toHaveCount(0);
       await expect(button('Verify checkpoint')).toBeVisible();
       await expect(page.locator('.checkpoint-page article')).toContainText('Recorded means saved');
+      const source = page.locator('.checkpoint-page article .copy-facts div').filter({
+        has: page.getByText('Source copy', { exact: true }),
+      });
+      await expect(source.locator('dd')).toHaveText('Unavailable in this view');
       await expect(page.locator('.checkpoint-page article')).toContainText(
         'Revision numbers are local to each copy and generation',
       );
