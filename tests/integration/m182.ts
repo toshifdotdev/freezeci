@@ -103,7 +103,7 @@ async function disposed(origin: string) {
   assert.equal(result, 'ECONNREFUSED');
 }
 type Probe = 'before' | 'after' | 'controlBefore' | 'controlAfter';
-type HistoryAccess = boolean | 'decline-restore' | 'edit-draft';
+type HistoryAccess = boolean | 'decline-restore' | 'recover-restore' | 'edit-draft';
 async function terminal(probe?: Probe, selection = id, history: HistoryAccess = false) {
   if (history === 'edit-draft') assert(activeCopy);
   const command = [
@@ -122,7 +122,9 @@ async function terminal(probe?: Probe, selection = id, history: HistoryAccess = 
         ? ['--project-history', '--machine-summary', '--organize']
         : []),
     ...(history === 'edit-draft' ? ['--review-database', '--edit-database'] : []),
-    ...(history === 'decline-restore' ? ['--working-copies', '--review-restore'] : []),
+    ...(history === 'decline-restore' || history === 'recover-restore'
+      ? ['--working-copies', '--review-restore']
+      : []),
   ];
   assert(command.every((value) => /^[a-zA-Z0-9/@._-]+$/.test(value)));
 
@@ -260,12 +262,14 @@ async function decision(
   t: Pty,
   p: Page,
   click: string,
-  action: 'pin' | 'cancel' | 'reconcile' | 'organize' | 'restore-database',
+  action: 'pin' | 'cancel' | 'reconcile' | 'organize' | 'restore-database' | 'restore-full',
   answer: 'deny' | 'approve',
   subject?: string,
   expectedRevision?: string,
+  destination?: (copy: string) => void,
 ) {
   if (action === 'restore-database') assert.equal(answer, 'deny');
+  if (action === 'restore-full') assert(answer === 'approve' && destination);
   t.write('sessions');
   const session = Id.parse((await t.take(/Sessions ([0-9a-f-]{36})\r?\n/))[1]);
   const revision = (await reads.check()).revision;
@@ -275,7 +279,7 @@ async function decision(
   await expect(panel).toContainText('Reference');
 
   const match = await t.take(
-    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile|organize|restore-database) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
+    /Decision ([a-f0-9]{12}) · (pin|cancel|reconcile|organize|restore-database|restore-full) · (checkout|reservation)[\s\S]*?Type approve ([a-f0-9]{12}) or deny ([a-f0-9]{12})/,
   );
   const operation = match[0].match(/Operation ([0-9a-f-]{36}) /)?.[1];
   assert(operation && Id.safeParse(operation).success);
@@ -298,7 +302,7 @@ async function decision(
   assert(summary.includes('Revision ' + revision + '\n'));
   assert(
     summary.includes(
-      action === 'restore-database'
+      action === 'restore-database' || action === 'restore-full'
         ? 'Restore the selected signed capture.'
         : action === 'organize'
           ? 'Change private project organization only.'
@@ -338,7 +342,7 @@ async function decision(
       match[3] === profile,
   );
   assert(match[0].includes('Capture ' + id + ' · Project ' + approvedProject));
-  if (action === 'restore-database') {
+  if (action === 'restore-database' || action === 'restore-full') {
     assert(
       summary.includes('Destination new local working copy with a persistent plaintext volume.'),
     );
@@ -347,8 +351,35 @@ async function decision(
     const plan = JSON.parse(body);
     assert(Id.safeParse(plan.copy).success && plan.copy !== id);
     assert.equal(plan.generation, 1);
-    assert.equal(plan.mode, 'database-only');
-    assert.deepEqual(plan.services, ['postgres']);
+    const full = action === 'restore-full';
+    assert.equal(plan.mode, full ? 'full' : 'database-only');
+    assert.deepEqual(plan.services, full ? ['postgres', 'application'] : ['postgres']);
+    if (full) {
+      const original = unwrap(await sdk.investigations.overview(id));
+      assert(original.integrity === 'verified' && original.manifest && original.signer);
+      assert.equal(unwrap(await sdk.environments.list()).total, 0);
+      assert.deepEqual(plan, {
+        mode: 'full',
+        copy: plan.copy,
+        generation: 1,
+        manifest: original.manifest,
+        signer: original.signer,
+        peakBytes: 1073741824,
+        storage: 'dedicated-plaintext-docker-volume',
+        network: 'loopback-only-private-namespace',
+        services: ['postgres', 'application'],
+        resources: {
+          database: { memoryBytes: 402653184, cpuMilli: 1000, pids: 96 },
+          application: { memoryBytes: 201326592, cpuMilli: 1000, pids: 96 },
+        },
+        warnings: ['trace-unavailable', 'trusted-local-daemon', 'unpublished-cache-may-remain'],
+        effect: 'persist-until-explicit-removal',
+        compensation: 'unpublished-resources-only-within-two-minutes-after-expiry',
+        original: 'immutable',
+        idleMinutes: 0,
+      });
+      destination!(Id.parse(plan.copy));
+    }
     assert.equal(plan.network, 'loopback-only-private-namespace');
     assert.equal(plan.storage, 'dedicated-plaintext-docker-volume');
     assert.equal(plan.original, 'immutable');
@@ -600,6 +631,7 @@ async function exerciseInstalled() {
     selection = id,
     history: HistoryAccess = false,
     entry: '/' | '/overview/' = '/',
+    observe?: (page: Page) => void,
   ) => {
     pty = await terminal(probe, selection, history);
     const t = pty;
@@ -631,6 +663,7 @@ async function exerciseInstalled() {
         await route.continue();
       });
       const page = await context.newPage();
+      observe?.(page);
       page.setDefaultTimeout(12000);
       page.on('pageerror', () => foreign.push('script'));
       page.on('websocket', () => foreign.push('socket'));
@@ -1128,11 +1161,158 @@ async function exerciseInstalled() {
     }
     assert.equal(previews, 1);
     assert.equal(writes, 0);
+    if (
+      env.GITHUB_WORKFLOW_REF ===
+      'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
+    ) {
+      await recoverFullRestore();
+    }
   } finally {
     scoped.history?.close();
   }
   assert.deepEqual(await lib.list(), baseline);
   console.log('M183 history', profile, 1, 1, 1, 'restore denied');
+
+  async function recoverFullRestore() {
+    const original = unwrap(await sdk.investigations.overview(id));
+    assert(original.integrity === 'verified' && original.observation === 'mismatch');
+    assert.equal(unwrap(await sdk.environments.list()).total, 0);
+    let copy = '',
+      operation = '',
+      plans = 0,
+      submissions = 0;
+    const count = (page: Page) =>
+      page.context().on('request', (request) => {
+        if (request.method() !== 'POST') return;
+        const path = new URL(request.url()).pathname;
+        if (path === '/local/v1/plans') plans++;
+        if (path === '/local/v1/operations' || path.startsWith('/local/v1/operations/'))
+          submissions++;
+      });
+    try {
+      const session = await open(undefined, id, 'recover-restore', '/', count);
+      try {
+        const { page, t } = session;
+        await button(page, 'Investigations').click();
+        await button(page, 'Collections').click();
+        await button(page, 'Retry triage · 1').click();
+        await expect(page.locator('.discovery .attempt-row')).toHaveCount(1);
+        await page.locator('.discovery .attempt-row').click();
+        await button(page, 'Open investigation').click();
+        await expect(page.locator('.component-list')).toContainText('Signature verified');
+        await button(page, 'Review restore').click();
+        await page.getByRole('radio', { name: /App \+ database/ }).check();
+        await page.waitForResponse(
+          (r) => r.url() === t.origin + '/local/v1/capabilities' && r.status() === 200,
+        );
+        operation = await decision(
+          t,
+          page,
+          'Request terminal approval',
+          'restore-full',
+          'approve',
+          undefined,
+          undefined,
+          (value) => {
+            copy = value;
+          },
+        );
+        const [response] = await Promise.all([
+          page.waitForResponse(
+            (r) => r.url() === t.origin + '/local/v1/operations' && r.request().method() === 'POST',
+          ),
+          button(page, 'Submit approved restore').click(),
+        ]);
+        assert.equal(response.status(), 202);
+        const accepted = dto.Status.parse(await response.json());
+        assert(
+          accepted.operation === operation &&
+            accepted.action === 'restore-full' &&
+            accepted.state === 'queued' &&
+            !accepted.receipt,
+        );
+        // HTTP 202 means queued. Retain the tab's lease through the revocable
+        // window and observe authenticated import before disconnecting.
+        await expect
+          .poll(
+            async () => {
+              const row = await reads.read(operation);
+              return (
+                row.status.action === 'restore-full' &&
+                row.status.state === 'started' &&
+                row.events.some((event) => event.stage === 'import')
+              );
+            },
+            { timeout: 90000, intervals: [1000, 500, 250] },
+          )
+          .toBe(true);
+        await page.close();
+        // A terminal receipt observed before the disconnect cannot prove recovery in flight.
+        assert.equal((await reads.read(operation)).status.state, 'started');
+        await expect
+          .poll(async () => (await reads.read(operation)).status.state, {
+            timeout: 120000,
+            intervals: [1500],
+          })
+          .toBe('complete');
+      } finally {
+        await session.close();
+      }
+      const next = await open(undefined, id, false, '/', count);
+      try {
+        await parity(operation, 'complete', next.page);
+        const list = unwrap(await sdk.environments.list());
+        assert.equal(list.total, 1);
+        const first = list.items[0]!;
+        assert(
+          first.operation === operation &&
+            first.action === 'restore' &&
+            first.copy === copy &&
+            first.capture === id &&
+            first.mode === 'full' &&
+            first.generation === 1 &&
+            first.verified &&
+            first.phase === 'running' &&
+            !first.modified,
+        );
+      } finally {
+        await next.close();
+      }
+      assert.equal(plans, 1);
+      assert.equal(submissions, 1);
+    } finally {
+      const list = unwrap(await sdk.environments.list());
+      const current = list.items.find((item) => item.copy === copy);
+      if (
+        current &&
+        current.operation === operation &&
+        current.action === 'restore' &&
+        list.total === 1 &&
+        current.capture === id &&
+        current.mode === 'full' &&
+        current.generation === 1 &&
+        current.verified &&
+        !current.modified &&
+        !current.pendingEdit &&
+        current.phase === 'running' &&
+        current.result === 'complete' &&
+        operation &&
+        (await reads.read(operation)).status.state === 'complete'
+      ) {
+        const action = { command: 'env remove', target: current.copy, generation: 1 } as const;
+        const plan = unwrap(await sdk.operations.plan(action));
+        assert.deepEqual(plan.action, action);
+        const removed = await sdk.operations.execute(plan, {
+          decide: async (p) => p.id === plan.id && p.digest === plan.digest,
+        });
+        assert(removed.ok && removed.requestId === plan.id);
+      }
+      assert.equal(unwrap(await sdk.environments.list()).total, 0);
+      assert.equal(unwrap(await sdk.study.resources()).total, 0);
+      assert.deepEqual(unwrap(await sdk.investigations.overview(id)), original);
+    }
+    console.log('M183 recovery', profile, 'full 1 submit 1 reconnect 1 remaining 0');
+  }
 }
 try {
   await exerciseInstalled();

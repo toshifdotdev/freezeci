@@ -65,6 +65,7 @@ const allowed = [
   /^M182 focus (?:opened|stale|hidden(?: [01]){3}|detached|restored|(?:before|narrow|wide)(?: [01]){8})$/,
   /^M183 active (?:checkout|reservation)(?: [1-9]\d{0,9}){3} 1$/,
   /^M183 history (?:checkout|reservation) 1 1 1 restore denied$/,
+  /^M183 recovery (?:checkout|reservation) full 1 submit 1 reconnect 1 remaining 0$/,
   /^M183 presentation (?:checkout|reservation)(?: \d{1,6}){5}$/,
   /^M182 memory (?:before|after|controlBefore|controlAfter) [0-2](?: \d{1,12}){7}$/,
   /^M182 memory (?:activity(?: \d{1,6}){4}|operations(?: \d{1,6}){2})$/,
@@ -161,6 +162,7 @@ for (const source of lines) {
   )
     counters.push(line);
   if (line.startsWith('M183 history ') && label !== 'live') continue;
+  if (line.startsWith('M183 recovery ') && label !== 'live') continue;
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
   if (line.startsWith('M182 native ') && label !== 'native') continue;
   if (line.startsWith('M182 memory ') && label !== 'live') continue;
@@ -462,6 +464,14 @@ try {
             else assert(misses === 0 && high <= 2000);
           }
           once(new RegExp('^M183 history ' + project + ' 1 1 1 restore denied$'));
+          if (
+            process.env.GITHUB_WORKFLOW_REF ===
+            'toshifdotdev/freezeci/.github/workflows/m1-8-3.yml@refs/heads/main'
+          ) {
+            once(
+              new RegExp('^M183 recovery ' + project + ' full 1 submit 1 reconnect 1 remaining 0$'),
+            );
+          }
           once(new RegExp('^M183 presentation ' + project + ' '));
           for (const [task, limit] of Object.entries({
             palette: 100,
