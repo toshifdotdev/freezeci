@@ -1,6 +1,7 @@
 // Installed consumer, one real synthetic working copy. Metadata only.
 // No prompt decisions, submission, local database reads or retained frames.
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, type Page } from '@playwright/test';
 
 export async function inspectActiveCopy(
@@ -14,27 +15,58 @@ export async function inspectActiveCopy(
   const click = async (name: string) => page.getByRole('button', { name, exact: true }).click();
   const devtools = await page.context().newCDPSession(page);
   const origin = new URL(page.url()).origin;
-  const usage = async (limit: number) => {
+  const usage = async (view: 'overview' | 'detail' | 'desk', limit: number, selector: string) => {
     await page.evaluate(
       () =>
         new Promise<void>((resolve) =>
           requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
         ),
     );
-    const { usedSize } = await devtools.send('Runtime.getHeapUsage');
-    assert(Number.isSafeInteger(usedSize) && usedSize > 0 && usedSize <= limit * 1048576);
-    return usedSize;
+    // Keep the existing first-paint gate. Sample four more times in the same
+    // foreground document without forcing GC or interacting with the app.
+    const rows: number[][] = [];
+    const documentStart = await page.evaluate(() => performance.timeOrigin);
+    const started = performance.now();
+    const url = page.url();
+    const anchor = page.locator(selector).first();
+    for (let i = 0; i < 5; i++) {
+      if (i) await delay(Math.max(0, started + i * 1000 - performance.now()));
+      const elapsed = performance.now() - started;
+      assert(elapsed >= i * 1000 - 5 && elapsed < i * 1000 + 500);
+      const [{ usedSize }, { documents, nodes, jsEventListeners }] = await Promise.all([
+        devtools.send('Runtime.getHeapUsage'),
+        devtools.send('Memory.getDOMCounters'),
+      ]);
+      assert(page.url() === url && !page.workers().length && (await anchor.isVisible()));
+      assert(
+        await page.evaluate(
+          (start) => !document.hidden && performance.timeOrigin === start,
+          documentStart,
+        ),
+      );
+      const row = [usedSize, documents, nodes, jsEventListeners];
+      assert(row.every((n) => Number.isSafeInteger(n) && n > 0 && n <= 9999999999));
+      if (!i) assert(usedSize <= limit * 1048576);
+      rows.push(row);
+    }
+    const pairs = rows[0]!.flatMap((_, i) => {
+      const samples = rows.map((row) => row[i]!);
+      return [samples.slice(-3).sort((a, b) => a - b)[1]!, Math.max(...samples)];
+    });
+    console.log('M183 samples', profile, view, rows.length, ...pairs, 'workers', 0);
+    assert(pairs[0]! <= limit * 1048576);
+    return rows[0]![0]!;
   };
   try {
     await expect(page.locator('.recent .attempt-row').first()).toBeVisible();
-    const overview = await usage(60);
+    const overview = await usage('overview', 60, '.recent .attempt-row');
     await go('Investigations');
     const attempt = page.locator('.discovery .attempt-row');
     await expect(attempt).toHaveCount(1);
     await attempt.click();
     await click('Open investigation');
     await expect(page.locator('.component-list')).toContainText('Signature verified');
-    const detail = await usage(120);
+    const detail = await usage('detail', 120, '.component-list');
     await go('Environments');
     await expect(page.locator('.copy-row')).toHaveCount(1);
     await expect(page.locator('.copy-detail')).toContainText('Generation 1');
@@ -52,7 +84,7 @@ export async function inspectActiveCopy(
     await expect(bench).not.toContainText(copy);
     await expect(bench).not.toContainText(capture);
     await expect(bench.locator('.db-studio')).toHaveCount(0);
-    const desk = await usage(250);
+    const desk = await usage('desk', 250, '.workbench .bench-context');
     await go('Storage');
     await expect(page.locator('.storage-desk')).toContainText('Whole library');
     await go('Diagnostics');
@@ -62,7 +94,7 @@ export async function inspectActiveCopy(
     await click('End session');
     await expect(page.getByRole('status')).toHaveText('This tab was revoked.');
     await expect(page.locator('.workspace')).toHaveCount(0);
-    // Point-in-time observations only. Stabilized and peak samples remain separate.
+    // Preserve the point-in-time receipt for comparisons with earlier builds.
     console.log('M183 active', profile, overview, detail, desk, 1);
   } finally {
     await devtools.detach();

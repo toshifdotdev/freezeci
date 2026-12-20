@@ -153,6 +153,13 @@ for (const source of lines) {
   )
     counters.push(line);
   if (line.startsWith('M183 active ') && label !== 'live') continue;
+  if (
+    label === 'live' &&
+    /^M183 samples (?:checkout|reservation) (?:overview|detail|desk) 5(?: [1-9]\d{0,9}){8} workers 0$/.test(
+      line,
+    )
+  )
+    counters.push(line);
   if (line.startsWith('M183 history ') && label !== 'live') continue;
   if (line.startsWith('M183 presentation ') && label !== 'live') continue;
   if (line.startsWith('M182 native ') && label !== 'native') continue;
@@ -404,6 +411,18 @@ try {
         {
           once(new RegExp('^M182 live ' + project + ' '));
           once(new RegExp('^M183 active ' + project + ' '));
+          for (const [view, limit] of Object.entries({ overview: 60, detail: 120, desk: 250 })) {
+            const prefix = 'M183 samples ' + project + ' ' + view + ' 5 ';
+            const rows = counters.filter((line) => line.startsWith(prefix));
+            assert.equal(rows.length, 1);
+            const pairs = rows[0]!
+              .slice(prefix.length, -' workers 0'.length)
+              .split(' ')
+              .map(Number);
+            assert.equal(pairs.length, 8);
+            assert(pairs[0]! <= limit * 1048576);
+            for (let i = 0; i < 8; i += 2) assert(pairs[i]! <= pairs[i + 1]!);
+          }
           once(new RegExp('^M183 draft ' + project + ' '));
           for (const entry of ['root', 'overview']) {
             const prefix = 'M183 cold ' + project + ' ' + entry + ' ';
