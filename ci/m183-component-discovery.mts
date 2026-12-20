@@ -182,6 +182,8 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const inspector = page.locator('.inspector');
       if (primary) await button('Fields').click();
       const status = inspector.locator('[data-observed="failed"]');
+      await expect(inspector.locator('.field-instructions')).toContainText('highlight it in JSON');
+      if (!primary) await expect(inspector.locator('.reader-context')).toHaveText('Evidence');
       await expect(inspector.locator('.reader-limit strong')).toHaveText('mismatch');
       await expect(status).toContainText('failed');
       if (primary) await status.click();
@@ -205,6 +207,7 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       const database = 'New database copy';
       await expect(route).toContainText(primary ? database : full);
       await expect(route).toContainText('Plaintext volume');
+      await expect(page.locator('.restore-footer')).toContainText('match the reference');
       await expect(page.locator('.restore-modes label:has(:checked)')).toContainText(
         primary ? '512 MiB peak' : '1 GiB peak',
       );
@@ -217,6 +220,9 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await expect(page.locator('.restore-review')).toHaveCount(0);
       await button('Review restore').click();
       await expect(page.locator('.restore-review input:checked')).toHaveCount(0);
+      await expect(page.locator('.restore-footer')).toContainText(
+        'Choose an available restore mode',
+      );
       await expect(request).toBeDisabled();
       break;
     }
@@ -325,6 +331,10 @@ export async function exerciseDiscovery(page: Page, surface: Surface, primary: b
       await button('Back to checkpoints').click();
       await expect(request).toHaveCount(0);
       await expect(button('Verify checkpoint')).toBeVisible();
+      await expect(page.locator('.checkpoint-page article')).toContainText('Recorded means saved');
+      await expect(page.locator('.checkpoint-page article')).toContainText(
+        'Revision numbers are local to each copy and generation',
+      );
       const list = page.getByRole('group', { name: 'Saved checkpoints' }).getByRole('button');
       const peer = page.locator('.checkpoint-pair select');
       await expect(button('Review comparison')).toBeDisabled();

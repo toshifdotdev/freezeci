@@ -358,6 +358,7 @@ export function Inspector({
       }}
     >
       <div className="inspector-line">
+        {narrow && <span className="reader-context">Evidence</span>}
         {narrow && !focused && !list && (
           <button className="jump" type="button" onClick={back}>
             ← Components
@@ -367,7 +368,7 @@ export function Inspector({
           <>
             <button
               type="button"
-              className="jump"
+              className="jump reset-split"
               disabled={width === 35}
               onClick={() => setWidth(35)}
             >
@@ -496,20 +497,25 @@ export function Inspector({
               ) : (
                 <>
                   {tab === 'Fields' ? (
-                    <div className="field-values">
-                      {Object.entries(fields).map(([key, value]) => (
-                        <button
-                          type="button"
-                          key={key}
-                          aria-pressed={field === key}
-                          data-observed={key === 'recordedStatus' ? record.status : undefined}
-                          onClick={() => selectField(field === key ? '' : key)}
-                        >
-                          <span>{readable(key)}</span>
-                          <code>{value === null ? 'Not recorded' : String(value)}</code>
-                        </button>
-                      ))}
-                    </div>
+                    <>
+                      <p className="field-instructions">
+                        Select a field to highlight it in JSON. Values are read-only.
+                      </p>
+                      <div className="field-values">
+                        {Object.entries(fields).map(([key, value]) => (
+                          <button
+                            type="button"
+                            key={key}
+                            aria-pressed={field === key}
+                            data-observed={key === 'recordedStatus' ? record.status : undefined}
+                            onClick={() => selectField(field === key ? '' : key)}
+                          >
+                            <span>{readable(key)}</span>
+                            <code>{value === null ? 'Not recorded' : String(value)}</code>
+                          </button>
+                        ))}
+                      </div>
+                    </>
                   ) : (
                     <pre className="safe-json">
                       <code>

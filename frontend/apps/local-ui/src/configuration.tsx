@@ -338,8 +338,8 @@ export function Configuration({
                     {entry.name} · Schema v1 · {entry.policy ? 'Existing file' : 'New local policy'}
                   </p>
                   <p>
-                    Use the detected Playwright and PostgreSQL 17 template. Review each service
-                    independently before running an investigation.
+                    This draft uses the detected Playwright and PostgreSQL 17 template. Review each
+                    service before running an investigation.
                   </p>
                   {draft.selector !== null ? (
                     <label>
@@ -366,8 +366,7 @@ export function Configuration({
                 <>
                   <p className="host-warning">
                     <Glyph name="warning" />
-                    Image identity is unverified. Check the application image on the host before
-                    running a capture.
+                    Image identity is unverified. Check it on this host before capture.
                   </p>
                   <dl className="service-profile">
                     <div>

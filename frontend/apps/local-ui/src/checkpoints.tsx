@@ -482,19 +482,21 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
           >
             Duplicate copy
           </Button>
-          <Button
-            className="quiet-action reset-copy"
-            aria-describedby="reset-destination"
-            isDisabled={blocked}
-            data-review="reset-original"
-            onPress={() => start('env reset', true)}
-          >
-            Reset to original
-          </Button>
-          <p id="reset-destination">
-            Reset replaces Copy {String(running.number).padStart(2, '0')} with the original capture
-            after terminal approval.
-          </p>
+          <div className="reset-target">
+            <Button
+              className="quiet-action reset-copy"
+              aria-describedby="reset-destination"
+              isDisabled={blocked}
+              data-review="reset-original"
+              onPress={() => start('env reset', true)}
+            >
+              Reset to original
+            </Button>
+            <p id="reset-destination">
+              Reset replaces Copy {String(running.number).padStart(2, '0')} with the original
+              capture after terminal approval.
+            </p>
+          </div>
         </div>
       ) : (
         <p>Select a running copy without pending recovery to save, duplicate or reset.</p>
@@ -554,7 +556,14 @@ export function Checkpoints({ history, copy, expires, blocked, request, back }: 
                   {source(copy)}.
                 </p>
               )}
-              <p>{labels['checkpoint verify'][1]}</p>
+              <p>
+                History spans copies of this capture. Revision numbers are local to each copy and
+                generation.
+              </p>
+              <p>
+                Recorded means saved. Verification checks the snapshot and local prerequisites
+                without creating a copy.
+              </p>
               <div className="checkpoint-columns">
                 <dl className="copy-facts">
                   <div>

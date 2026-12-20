@@ -220,6 +220,7 @@ function Tracks({
       <div className="capture-tracks">
         <span>Test DB</span>
         <svg viewBox="0 0 100 8" aria-hidden="true" preserveAspectRatio="none">
+          <path className="track-guide" d="M8 4H92" />
           {known && (
             <>
               <path d={'M8 4H' + sourceEnd} />
@@ -236,6 +237,7 @@ function Tracks({
         </strong>
         <span>DB snapshot</span>
         <svg viewBox="0 0 100 8" aria-hidden="true" preserveAspectRatio="none">
+          <path className="track-guide" d="M8 4H92" />
           {crossed && (
             <path
               d={'M' + position(t.snapshotAt!) + ' 1v6m0 -3H' + end}
@@ -315,7 +317,6 @@ function AttemptSheet({
   return (
     <section>
       <h2>Recorded attempts</h2>
-      <p>Assertion results come from the capture. The compared values were not retained.</p>
       {checking && <p role="status">Checking the related attempt…</p>}
       <table className="attempt-sheet" aria-label="Recorded outcomes">
         <thead>
@@ -363,7 +364,7 @@ function AttemptSheet({
           : checking
             ? 'The selected attempt is shown separately.'
             : 'No unique signed comparison is available for this attempt.'}{' '}
-        Assertion values were not recorded.
+        Assertion results come from the capture. The compared values were not retained.
       </p>
     </section>
   );
@@ -437,9 +438,13 @@ function RestoreReview({
                 <span>
                   App + database
                   <small>
-                    {image
-                      ? 'Run the saved app with PostgreSQL · 1 GiB peak'
-                      : 'App image unavailable'}
+                    {image ? (
+                      <>
+                        Run the saved app with PostgreSQL · <b>1 GiB peak</b>
+                      </>
+                    ) : (
+                      'App image unavailable'
+                    )}
                   </small>
                 </span>
               </label>
@@ -453,7 +458,10 @@ function RestoreReview({
                   onChange={() => choose('database-only')}
                 />
                 <span>
-                  Database only<small>PostgreSQL without the app · 512 MiB peak</small>
+                  Database only
+                  <small>
+                    PostgreSQL without the app · <b>512 MiB peak</b>
+                  </small>
                 </span>
               </label>
             </div>
@@ -523,8 +531,11 @@ function RestoreReview({
       </div>
       <div className="restore-footer">
         <p>
-          Request approval first. When a reference appears, match it in the paired terminal before
-          submitting.
+          {!database
+            ? 'A database snapshot is needed before approval can be requested.'
+            : !ready
+              ? 'Choose an available restore mode to request terminal approval.'
+              : 'Request approval, then match the reference in the paired terminal before submitting.'}
         </p>
         <Button
           className="action"

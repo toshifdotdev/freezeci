@@ -3170,7 +3170,10 @@
     margin-block: 0.65rem;
   }
   .workspace .chapter-line [role='tablist'] {
-    gap: 0.125em 0.875em;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(5.5em, 100%), 1fr));
+    width: min(100%, 21em);
+    gap: 0.125em 0.5em;
     max-width: 100%;
   }
   .workspace .chapter-line [role='tab'] {
@@ -3273,7 +3276,7 @@
 .workspace .case-actions button {
   min-height: 2.75rem;
 }
-.workspace .reader .reader-limit {
+.workspace .reader :is(.reader-limit, .field-instructions) {
   font-size: 0.9em;
   line-height: 1.45;
   color: var(--secondary);
@@ -3291,13 +3294,19 @@
   code {
   color: var(--error);
 }
+.workspace .checkpoint-page .reset-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5em 1em;
+  flex-basis: 100%;
+}
 .workspace .checkpoint-page .action-rail .reset-copy {
-  margin-inline-start: auto;
   color: var(--error);
   border-color: currentColor;
 }
 .workspace .checkpoint-page .action-rail #reset-destination {
-  flex-basis: 100%;
+  flex: 1 1 17rem;
   margin-block: 0;
 }
 .workspace .history-query input::placeholder {
@@ -3840,6 +3849,10 @@
     vector-effect: non-scaling-stroke;
     fill: none;
   }
+  .capture-tracks .track-guide {
+    stroke: var(--edge);
+    stroke-width: 1;
+  }
   .capture-tracks :nth-child(n + 4) {
     color: var(--ice);
   }
@@ -3917,6 +3930,15 @@
   color: var(--quiet);
   cursor: default;
 }
+.workspace .inspector .reset-split {
+  padding-inline: 0.75em;
+}
+.workspace .reader-context {
+  width: 100%;
+  font-size: 0.875em;
+  font-weight: 600;
+  color: var(--secondary);
+}
 .workspace .inspector .jump[aria-pressed='true'] {
   color: var(--brand-ink);
 }
@@ -3980,7 +4002,9 @@
   color: var(--secondary);
 }
 .workspace .inspector :is(.source-tree button, .field-values button, summary):hover {
-  background: var(--surface);
+  color: var(--ice);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 .workspace .inspector :is(.source-tree button, .field-values button)[aria-pressed='true'],
 .workspace .safe-json [data-current='true'] {
@@ -4587,7 +4611,14 @@
 .workspace .restore-modes {
   display: grid;
   gap: 0.625em;
-  margin-top: 1em;
+  margin-top: 0.625em;
+}
+.workspace .restore-modes small b {
+  white-space: nowrap;
+  font-weight: 600;
+}
+.workspace .restore-review fieldset > p {
+  margin-block-end: 0;
 }
 .workspace .restore-modes label {
   display: flex;
@@ -4629,7 +4660,7 @@
   outline: none;
 }
 .workspace .restore-modes label:has(:enabled:not(:checked)):hover {
-  border-color: var(--handle);
+  background: var(--surface);
 }
 .workspace .restore-modes label:has(:checked) {
   background: var(--tint);
@@ -6203,16 +6234,16 @@
 .paired
   .policy-studio
   :is(.policy-tabs, nav)
-  button:is([aria-current='true'], [aria-pressed='true'], :hover:not(:disabled)) {
+  button:is([aria-current='true'], [aria-pressed='true']) {
   color: var(--text);
   background: var(--tint);
-}
-.paired
-  .policy-studio
-  :is(.policy-tabs, nav)
-  button:is([aria-current='true'], [aria-pressed='true']) {
   box-shadow: inset 0 -3px var(--accent);
   font-weight: 625;
+}
+.paired .policy-studio :is(.policy-tabs, nav) button:enabled:hover {
+  color: var(--ice);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
 }
 @media (forced-colors: active) {
   .paired
@@ -6268,7 +6299,8 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(8rem, 100%), 1fr));
     min-width: 0;
-    padding-block: 0.4rem;
+    padding-block: 0.25rem;
+    row-gap: 0;
   }
   .paired .policy-studio .policy-grid nav button {
     min-height: 2.75rem;
@@ -6276,7 +6308,10 @@
     padding-inline: 0.625rem;
   }
   .paired .policy-studio .policy-tabs {
-    padding-block: 0.4rem;
+    padding-block: 0.25rem;
+  }
+  .paired .policy-grid fieldset .host-warning {
+    margin-block: 0.25em;
   }
   .paired .policy-grid h2 {
     margin: 0 0 0.6em;
